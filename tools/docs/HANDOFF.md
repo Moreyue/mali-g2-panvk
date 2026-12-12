@@ -68,7 +68,7 @@ LOR 同场景，主要对比 979.2 MHz 锁频（2.14、2.20）：
 | 延迟跨队列等待 | `PANVK_G2_LAZY_WAITS`（0） | 热缓存 TOTK 约 +1.7% | 2.4 |
 | 只读缓存失效按目标阶段 | `PANVK_G2_INV_BY_STAGE`（1） | TOTK 约 +1%（2.9）；与 IRD 合计 +5%（2.11） | 2.9、2.11 |
 | IRD 片元间屏障放宽 | `PANVK_G2_IRD`（11） | 位 3 与 INV_BY_STAGE 合计：TOTK 默认 21.4–21.7 对关闭 20.08–20.70（exp23）。位 2（7）不安全 | 2.7、2.11 |
-| IRD 位 4（第一个屏障有等待者也放宽） | `PANVK_G2_IRD`（**27**，2.62 起） | 信号用推迟的 `SYNC_ADD` 时 LOR 无变化、TOTK 约 −3%（2.11）；改成共享 scoreboard 令牌后 LOR −4.5%、TOTK 持平 | 2.11、2.62 |
+| IRD 位 4（第一个屏障有等待者也放宽） | `PANVK_G2_IRD`（27，2.62–2.63 默认；**2.64 起默认 11**） | 共享 scoreboard 令牌下 LOR −4.5%、TOTK 持平，但会读到旧数据（2.64 第 6 条）；位 5（`IRD=59`）保留读缓存失效，负载测试通过，测速未完成 | 2.11、2.62、2.64 |
 | 跨队列等待走共享 scoreboard 令牌 | `PANVK_G2_BARRIER_SB`（**3**，2.62 起） | TOTK 每 quad `GPU_ACTIVE` −8.2%，LOR 每帧 −2.9%（与 IRD 位 4 一起 −7.4%，到原厂的 1.016 倍）；无迭代器时间和 MCU 降到原厂水平 | 2.62 |
 | 时间戳查询链只在推迟时遍历 | 无开关 | LOR 约 +13%（exp21 对 exp20，两边都开 ird=11） | 2.10 |
 | 普通 BO 的 memory group | `PANVK_G2_MEM_GROUP`（10，0 关闭） | 合成 texelFetch 3.29 → 1.72 ms（vendor 1.60）。LOR 游戏内（DDR 锁频）：设 0 时每帧 GPU_ACTIVE 20.8 → 24.1 M（+16%），所以默认 10 是对的 | 2.1、2.2、2.26 |
@@ -2475,6 +2475,23 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 - **`PAN_G2_KBITS`** 的 TOTK 单独效果没测，组合里看不出（§12）。
 - **SFU 增量**：来源是猜想，由 chain153 验证。
 
+### 2.64 2026-12-12 `PANVK_G2_IRD` 位 4 读到旧数据（默认改回 11，位 5 修好）；30 s 计数器窗口；tile 写回差在哪；`UNUSED_ATT`、`FBD_WRITE`、`AFBC_YTR`
+
+逐轮数字在 `tools/work/handoff-2.63-facts.md` §19–§27（本地，不进仓库）。TOTK 都是标题画面，412.8 MHz；“DDR 2750”是把 DDR 压在系统调频器实际常待的 2750 MHz。
+
+1. **`PAN_G2_UBO_PUSH` 位 2 撤掉**（chain153 只跑了回归）。之前说的 peephole select 推测不成立，LOR 上 SFU 增加的原因未知。
+2. **计数器窗口**：80–86 s 的 6 s 窗口每轮落在标题动画不同位置，单轮差 ±3–4% 分不出来。`tools/device/totkab2.sh` 从 62 s 起连取五次（约 30 s），`work/lor-if104/cntmerge.py` 合并，重复性约 0.5%（基线 41.78 / 41.56、41.76 / 41.83）。之前用 6 s 窗口得出的“跳过深度预载 −4.1%”“`AFBC_R32=7` −4% 到 −6%”都偏大。
+3. **DDR 档位**：系统调频下 DDR 在 1672–4200 MHz 之间（62–98 s 每秒采样，从不到 9600）。DDR 2750 时每三角形 `GPU_ACTIVE` 我们 41.8、原厂 30.6–30.9，**约 1.35 倍**（顶档 1.21 倍）。差在写：`L2_WR_MSG_IN_STALL` 23 对 4.8，`L2_EXT_WRITE_BEATS` 13.9 对 8.0，`BEATS_WR_TIB` 25.9 对 15.6。
+4. **tile 写回不是这些原因**（都实测排除）：transaction elimination（交换链一个 tile 都消不掉，AFBC 目标消掉的不减写拍数）；多余的深度写回（`UNUSED_ATT` 位 0 没效果，硬件本来不写没改过的深度 tile）；写使能放在 RT 还是帧描述符、RT dithering（`FBD_WRITE` 1 / 3 / 4 都不变）；LS 溢出写（不到外部内存）；`LINK_VARY`（DVS 已占可见图元约 95%）。**更正**：深度 D32F 是 AFBC（`…341`），不是 2.63 里说的没有 AFBC。
+5. **合成写回量**（`vulkan_unatt` 1024×1024，`UNATT_BENCH`，每个处理过的 tile）：噪声内容各格式我们和原厂一样；渐变内容 RGBA8 持平（128.7 对 131.2），**B10G11R11 我们多 20%**（139.4 对 115.8）。TOTK 的 800×448 B10G11R11 目标我们带 YTR（修饰符 `…351`），新开关 `PAN_G2_AFBC_YTR` 去掉 YTR 来验证，还没测。RGBA16F 两张颜色时原厂 tile 是我们的两倍大，按像素算写回量一样。
+6. **`PANVK_G2_IRD` 位 4 会读到旧数据**（exp128 起所有默认构建）。`vulkan_unatt`（第二个 pass 写完后拷出检查）在另有 8 个进程渲染时，`IRD=27` 每轮都读回第一个 pass 的整块（16×16）旧值；`IRD=11 / 3 / 1 / 0`、exp120、原厂都是 0 失败；空闲时约十轮一次。`BARRIER_SB=0`、`INV_BY_STAGE=0` 不影响。根因：位 4 放宽有等待者的屏障时把源队列的读缓存失效（`others = invalidate`）也去掉了，只有等待者是片元任务时才成立（`RUN_FRAGMENT` 自带失效）；计算队列的拷贝从纹理缓存读到预载留下的旧块。
+   - `5a52008` 把默认值改回 11：负载下 40 轮 0 失败，回归 36 / 0，TOTK 41.76 / 41.83 对 `ird=27` 41.72 / 41.92（持平），**LOR 每帧 `GPU_ACTIVE` +4.5%**（15.32 对 14.63，三轮）。
+   - `08eab0e` 加位 5（`IRD=59`）：失效保留，`FLUSH_CACHE2` 推迟到片元迭代器之后，信号和令牌再推迟到它之后，片元队列仍不排空。负载下 48 轮 0 失败，对照 `ird=27` 7/8 失败。**默认值仍是 11**；`ird=59` 的回归、TOTK、LOR 测速（chain167）收工时中断，没有结果。
+   - LOR 槽里现在还是 exp128（带这个问题）。
+7. **新开关（都默认关）**：`PANVK_G2_UNUSED_ATT`（pass 结束时去掉没人用的附件的预载 / 写回；位 3 在 `08eab0e` 修正前不会触发；`vulkan_unatt` 里位 2 不触发是因为那两张图带 CRC 表）、`PANVK_G2_FBD_WRITE`、`PAN_G2_AFBC_YTR`、`PANVK_G2_IRD` 位 5。`UNUSED_ATT=7` 在 TOTK 上 −0.7%，噪声边上。
+8. **`AFBC_R32=7`**（30 s 窗口，DDR 2750）：40.74 / 41.14 对 41.79，−2%，纹理外部读 26.3 → 23.4。截图大小正常，画面没看。
+9. **回归的覆盖**：回归是单进程、空闲 GPU，看不到第 6 条；回归的 5045 个 pass 也一个都没被 `UNUSED_ATT` 抓到。改屏障或附件写回的开关要加 `vulkan_unatt`（多进程负载）一起验证。
+
 ## 3. 差距目前的结论
 
 **TOTK（2.63 的现状，每三角形，`ea91cc8` 默认）**：锁频 412.8 MHz、DDR 顶档下每三角形 `GPU_ACTIVE` 30.28 / 30.79 对原厂 25.0–25.1，约 1.22 倍（旧默认 32.84 / 32.61，约 1.31 倍，2.63 §14）。系统调频器（不锁频）下 21.34 / 20.49 fps 对原厂 22.65 / 22.15。帧时间里游戏线程 CPU 约 25 ms/帧是大头（2.63 §5）。`GPU_ACTIVE` 的剩余差距（2.63 §15，旧默认的计数器）来自指令数（CVT）、写回和 transaction elimination、LSC 读写、原厂的 pre-pass / HSR buffer，以及 tiler。
@@ -2499,6 +2516,7 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 
 （2026-12-12 更新，依据 2.63 §15。2.62 及更早的下一步列表已被替换，修改前的版本在 git 历史中。仍然有效的旧项目列在本节末尾。平板检查单剩余的 MSAA、多 RT、alpha test 等仍见 0.5，等用户决定的项目见 0.6。）
 
+- **2.64 接着做**：（a）跑完 chain167（`tools/work/lor-if104/chain167.sh exp146`）：`ird=59` 的回归、TOTK、LOR；LOR 回到 −4.5% 且回归干净就把默认改成 59，并把 LOR 槽换成新构建。（b）`PAN_G2_AFBC_YTR=1 / 3` 的合成写回量和 TOTK A/B（同一条链）。（c）tile 写回剩下的差距：用原厂 TOTK 的 RT 描述符逐个目标对格式、修饰符、YTR。
 0. **TOTK 的 CPU 和 GPU 要一起量**（2.63 §5）。帧时间 ≈ 游戏线程 CPU（约 25 ms/帧）+ 等 GPU 的时间。A/B 同时记 CPU 簇频率，帧率只在同一状态内比较，GPU 成本看每三角形计数器。
 1. **CVT 指令是原厂的 2.26 倍**（2.63 §15，旧默认：每三角形 `EXEC_INSTR_CVT` 88.3 对 39.0）。先做 fs-48 的 `textureSize()` 序列：我们每个调用是 `LD_PKA` 读描述符加转换，原厂直接从 FAU 读浮点尺寸和算好的倒数。`PAN_G2_TEX_SIZE_FAU` 能去掉读描述符那一段，TOTK 上没测过。然后是常量搬运（2.63 §3：fs-63 原厂用 127 个 FAU word，我们 120 个；纹理操作每个多两条 MOV）。
 2. **tile 写回 1.59 倍和 transaction elimination**（2.63 §15：`BEATS_WR_TIB` 25.3 对 15.9；`FRAG_TRANS_ELIM` 我们为 0，原厂 0.058，约 24% 的 tile 被跳过）。
@@ -2572,7 +2590,10 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_BARRIER_SB_E7` | 7 | 探针：compute→FRAG 换用的 entry |
 | `PANVK_G2_INV_BY_STAGE` | 1 | 屏障的只读缓存失效只放在跑目标阶段的子队列上（2.9、2.11） |
 | `PANVK_G2_HOST_BY_STAGE` | 0 | 1 时 MEMORY_READ/WRITE 只在屏障阶段含 HOST 时才按主机访问处理。文档没有记录结果 |
-| `PANVK_G2_IRD` | **27**（2.62 起；之前 11） | 位 0：片元任务填 IRD 缓冲指针和 FLAGS_3；位 1：片元间屏障推迟排空，目标相同的 pass 才跳过；位 2（=7，含 0、1）不检查目标，**不安全**，vendor 行为；位 3（=11）目标不同且只有一个任务在途时用 IRD tile writeback wait 代替排空；位 4（=27）第一个屏障有等待者也放宽，信号挂在片元迭代器上异步发；配合 `BARRIER_SB` 时 LOR −4.5%、TOTK 持平（2.62），用 sync object 发信号时 TOTK 约 −3%（2.11）。设 0 关闭，设 11 回到 2.62 之前 |
+| `PANVK_G2_IRD` | **11**（2.64 起；2.62–2.63 为 27） | 位 0：片元任务填 IRD 缓冲指针和 FLAGS_3；位 1：片元间屏障推迟排空，目标相同的 pass 才跳过；位 2（=7，含 0、1）不检查目标，**不安全**，vendor 行为；位 3（=11）目标不同且只有一个任务在途时用 IRD tile writeback wait 代替排空；位 4（=27）第一个屏障有等待者也放宽，信号挂在片元迭代器上异步发，**单用不安全**（丢掉读缓存失效，2.64 第 6 条）；位 5（=59，含位 4）失效保留、推迟到迭代器之后再发信号。设 0 关闭 |
+| `PANVK_G2_UNUSED_ATT` | 0 | pass 结束时：位 0 没被改过的深度 / 模板不写回；位 1 另外没人测试就不跑深度预载；位 2 没有 draw 读写的颜色附件不预载不写回（带 CRC 表的跳过）；位 3 loadOp DONT_CARE 且没人读写的颜色附件不写回（2.64） |
+| `PANVK_G2_FBD_WRITE` | 0 | 位 0 颜色写使能挪到帧描述符；位 1 clean-tile 写使能挪到帧描述符；位 2 关 RT dithering。TOTK 上都无效果（2.64） |
+| `PAN_G2_AFBC_YTR` | 0 | AFBC 图像不用 YUV 变换：位 0 R11G11B10F，位 1 其他浮点格式，位 2 全部（2.64，未测） |
 | `PANVK_G2_AFBC_CRC` | 0 | 1 时 v15 的 AFBC 渲染目标也开 CRC（transaction elimination）。TOTK 略慢，LOR 无变化（2.6、2.14、2.29） |
 | `PANVK_G2_CRC_BPP` | 4 | 建 CRC 表的像素字节数上限。8 时 RGBA16F 目标也有 CRC（AFBC 目标还要 `AFBC_CRC=1`）。合成测试持平原厂，LOR 整帧 +2.8%（2.28、2.29） |
 | `PANVK_G2_CRC_INTERSECT` | 0 | 1 时 `force_clean_tile` 不再因为有 CRC 把 INTERSECT 改成 ALWAYS（去掉 `has_crc` 项）；只和 `PANVK_G2_AFBC_CRC=1`、`PANVK_G2_CRC_BPP=8` 一起开才有意义。默认关（2.41）。上机结果见 2.43 A |
