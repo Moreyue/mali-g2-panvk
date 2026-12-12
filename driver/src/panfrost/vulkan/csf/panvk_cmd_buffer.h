@@ -246,6 +246,9 @@ struct panvk_cs_deps {
     * (PANVK_G2_IRD bit 4), instead of waiting for them in the command stream
     * first. */
    uint32_t g2_signal_defer_sb[PANVK_SUBQUEUE_COUNT];
+   /* PANVK_G2_IRD bit 5: the read-only cache invalidation such a signal still needs, issued
+    * on the same scoreboards before it. */
+   enum mali_cs_other_flush_mode g2_defer_others[PANVK_SUBQUEUE_COUNT];
 
    struct panvk_cs_crc_deps crc;
 };

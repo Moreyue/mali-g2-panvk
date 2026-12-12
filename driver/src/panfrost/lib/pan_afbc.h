@@ -503,6 +503,7 @@ pan_afbc_unswizzled_format(unsigned arch, enum pipe_format format)
  * cannot be compressed. */
 
 unsigned pan_g2_afbc_r32(void);
+bool pan_g2_afbc_no_ytr(enum pipe_format format);
 
 static inline enum pan_afbc_mode
 pan_afbc_format(unsigned arch, enum pipe_format format, unsigned plane_idx)

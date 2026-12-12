@@ -39,10 +39,13 @@
 #define SALT_HA 0x4444u
 #define SALT_HB 0x5555u
 #define CLEAR_WORD 0x40f08010u
-#define COLOR_FORMAT VK_FORMAT_R8G8B8A8_UNORM
+/* UNATT_FMT (only with UNATT_BENCH, nothing is read back): colour format of A and B,
+ * 0 R8G8B8A8_UNORM (default), 1 B10G11R11_UFLOAT, 2 R16G16B16A16_SFLOAT. */
+static VkFormat color_format = VK_FORMAT_R8G8B8A8_UNORM;
+#define COLOR_FORMAT color_format
 #define DEPTH_FORMAT VK_FORMAT_D32_SFLOAT
 
-struct params { uint32_t k; float w, h, z; float rect[4]; };
+struct params { uint32_t k; float w, h, z; float rect[4]; uint32_t smooth; };
 
 static uint32_t
 hash(uint32_t v)
@@ -154,6 +157,15 @@ main(int argc, char **argv)
     * work), 2 none. */
    const char *ba_env = getenv("UNATT_BARRIER");
    const unsigned pass_barrier = ba_env ? strtoul(ba_env, NULL, 10) : 0;
+   /* UNATT_SMOOTH=1: gradients instead of noise (content AFBC can compress); with UNATT_BENCH. */
+   const char *sm_env = getenv("UNATT_SMOOTH");
+   const uint32_t smooth = bench && sm_env ? strtoul(sm_env, NULL, 10) : 0;
+   const char *fmt_env = getenv("UNATT_FMT");
+   if (bench && fmt_env) {
+      static const VkFormat fmts[] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+                                      VK_FORMAT_R16G16B16A16_SFLOAT};
+      color_format = fmts[strtoul(fmt_env, NULL, 10) % 3];
+   }
    const char *bm = getenv("UNATT_BMASK");
    const VkColorComponentFlags bmask = bm && !strcmp(bm, "full") ? 0xf : 0;
    const uint32_t hx = w / 2, hy = h / 2; /* left half is x < hx, top half is y < hy */
@@ -380,7 +392,7 @@ main(int argc, char **argv)
 #define DRAW(pipe, zz, x0, y0, x1, y1) do { \
    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, (pipe)); \
    vkCmdSetViewport(cmd, 0, 1, &vp); vkCmdSetScissor(cmd, 0, 1, &area); \
-   struct params p = {k, (float)w, (float)h, (zz), {(float)(x0), (float)(y0), (float)(x1), (float)(y1)}}; \
+   struct params p = {k, (float)w, (float)h, (zz), {(float)(x0), (float)(y0), (float)(x1), (float)(y1)}, smooth}; \
    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, \
                       0, sizeof(p), &p); \
    vkCmdDraw(cmd, 6, 1, 0, 0); } while (0)

@@ -17,6 +17,25 @@ pan_g2_afbc_r32(void)
    return debug_get_option_pan_g2_afbc_r32();
 }
 
+/* PAN_G2_AFBC_YTR (debug.mesa.pan.g2.afbc.ytr), experiment, default 0: AFBC images of these
+ * formats are made without the YUV transform. Bit 0 R11G11B10_FLOAT, bit 1 the other float
+ * formats (R16G16B16A16_FLOAT and the like), bit 2 everything. */
+DEBUG_GET_ONCE_NUM_OPTION(pan_g2_afbc_ytr, "PAN_G2_AFBC_YTR", 0)
+
+bool
+pan_g2_afbc_no_ytr(enum pipe_format format)
+{
+   const unsigned opt = debug_get_option_pan_g2_afbc_ytr();
+
+   if (!opt)
+      return false;
+   if (opt & 4)
+      return true;
+   if (format == PIPE_FORMAT_R11G11B10_FLOAT)
+      return opt & 1;
+   return (opt & 2) && util_format_is_float(format);
+}
+
 #if DETECT_ARCH_AARCH64 || (DETECT_ARCH_ARM && !defined(__SOFTFP__))
 /* armhf builds default to VFP, not NEON, and refuses to compile NEON
  * intrinsics unless you tell it "no really". */

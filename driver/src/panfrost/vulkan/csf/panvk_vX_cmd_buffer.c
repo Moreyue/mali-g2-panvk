@@ -397,12 +397,18 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_owed_compute, "PANVK_G2_OWED_COMPUTE", 0)
  * back the previous pass in whole blocks in every run with 27 and in none with
  * 11, 3, 1, 0 or the vendor driver, whichever way the signal is sent
  * (PANVK_G2_BARRIER_SB 3 or 0); idle it shows in about one run in ten. */
+/* Bit 5 (with bit 4): keep the barrier's read-only cache invalidation (texture and other
+ * caches the waiter reads through), issued asynchronously after the fragment iterators and
+ * before the deferred signal, instead of dropping it. Bit 4 dropped it as if only fragment
+ * jobs waited, which get it implicitly from RUN_FRAGMENT; a compute copy does not. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_ird, "PANVK_G2_IRD", 11)
 
 unsigned
 panvk_per_arch(g2_ird_mode)(void)
 {
    unsigned mode = debug_get_option_g2_ird();
+   if (mode & 32)
+      mode |= 16;
    if (mode & 28)
       mode |= 2;
    if (mode & 2)
@@ -1474,6 +1480,16 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
          struct cs_async_op signal_async = cs_now();
 
 #if PAN_ARCH == 15
+         if (deps.g2_signal_defer_sb[i] &&
+             deps.g2_defer_others[i] != MALI_CS_OTHER_FLUSH_MODE_NONE) {
+            struct cs_index flush_id = cs_scratch_reg32(b, 0);
+
+            cs_move32_to(b, flush_id, 0);
+            cs_flush_caches(b, MALI_CS_FLUSH_MODE_NONE, MALI_CS_FLUSH_MODE_NONE,
+                            deps.g2_defer_others[i], flush_id,
+                            cs_defer(deps.g2_signal_defer_sb[i], SB_ID(DEFERRED_FLUSH)));
+            deps.g2_signal_defer_sb[i] = SB_MASK(DEFERRED_FLUSH);
+         }
          if (deps.g2_signal_defer_sb[i])
             signal_async = cs_defer(deps.g2_signal_defer_sb[i], SB_ID(DEFERRED_SYNC));
          assert(deps.src[i].wait_sb_mask || deps.g2_signal_defer_sb[i]);
@@ -1735,8 +1751,11 @@ g2_ird_relax_barrier(struct panvk_cmd_buffer *cmdbuf,
       return;
    }
 
-   if (defer_signal)
+   if (defer_signal) {
       deps->g2_signal_defer_sb[frag] = deps->src[frag].wait_sb_mask & iters;
+      if (panvk_per_arch(g2_ird_mode)() & 32)
+         deps->g2_defer_others[frag] = deps->src[frag].cache_flush.others;
+   }
    else if (owe)
       g2_owe_compute(cmdbuf, deps);
    deps->src[frag].wait_sb_mask &= ~iters;

@@ -4021,8 +4021,9 @@ g2_find_unused_attachments(struct panvk_cmd_buffer *cmdbuf)
          const struct pan_fb_load_target *l = &load->rts[rt];
          const struct pan_fb_store_target *s = &store->rts[rt];
 
-         const bool load_none = l->in_bounds_load == PAN_FB_LOAD_NONE &&
-                                l->border_load == PAN_FB_LOAD_NONE;
+         /* The border (outside the render area) is always loaded from the image; with no
+          * write-back at all it keeps its contents anyway. */
+         const bool load_none = l->in_bounds_load == PAN_FB_LOAD_NONE;
 
          if (render->fb.layout.rt_formats[rt] == PIPE_FORMAT_NONE ||
              (touched & BITFIELD_BIT(rt)) || render->fb.resolve.rts[rt].iview ||

@@ -250,8 +250,11 @@ pan_mod_afbc_test_props(const struct pan_kmod_dev_props *dprops,
       return PAN_MOD_NOT_OPTIMAL;
 
    /* Prefer YTR when available. */
-   if (pan_afbc_can_ytr(iprops->format) &&
+   const bool g2_no_ytr = PAN_ARCH == 15 && pan_g2_afbc_no_ytr(iprops->format);
+   if (pan_afbc_can_ytr(iprops->format) && !g2_no_ytr &&
        !(iprops->modifier & AFBC_FORMAT_MOD_YTR))
+      return PAN_MOD_NOT_OPTIMAL;
+   if (g2_no_ytr && (iprops->modifier & AFBC_FORMAT_MOD_YTR))
       return PAN_MOD_NOT_OPTIMAL;
 
    if (PAN_ARCH == 15 && (pan_g2_afbc_r32() & 4) &&
