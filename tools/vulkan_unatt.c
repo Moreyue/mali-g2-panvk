@@ -149,6 +149,11 @@ main(int argc, char **argv)
     * the iteration before left). */
    const char *be = getenv("UNATT_BENCH");
    const unsigned bench = be ? strtoul(be, NULL, 10) : 0;
+   /* UNATT_BARRIER, the barrier between pass 1 and pass 2: 0 (default) a memory barrier from
+    * all commands to all commands, 1 attachment stages only (fragment work after fragment
+    * work), 2 none. */
+   const char *ba_env = getenv("UNATT_BARRIER");
+   const unsigned pass_barrier = ba_env ? strtoul(ba_env, NULL, 10) : 0;
    const char *bm = getenv("UNATT_BMASK");
    const VkColorComponentFlags bmask = bm && !strcmp(bm, "full") ? 0xf : 0;
    const uint32_t hx = w / 2, hy = h / 2; /* left half is x < hx, top half is y < hy */
@@ -390,8 +395,21 @@ main(int argc, char **argv)
       VkMemoryBarrier all = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
          .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
          .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
-      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                           VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &all, 0, NULL, 0, NULL);
+      const VkPipelineStageFlags att_stages = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                              VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                              VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+      VkMemoryBarrier att = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+         .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                          VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+         .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                          VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                          VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                          VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
+      if (pass_barrier == 0)
+         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &all, 0, NULL, 0, NULL);
+      else if (pass_barrier == 1)
+         vkCmdPipelineBarrier(cmd, att_stages, att_stages, 0, 1, &att, 0, NULL, 0, NULL);
 
       /* Pass 2: all attachments LOAD/STORE. */
       for (int i = 0; i < 2; i++)

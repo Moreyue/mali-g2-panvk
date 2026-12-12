@@ -391,10 +391,13 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_owed_compute, "PANVK_G2_OWED_COMPUTE", 0)
  * its direct predecessor). */
 /* Bit 4 (with bit 1): such barriers are relaxed too when other subqueues
  * wait on the fragment subqueue; their signal is deferred on the fragment
- * iterators instead of draining first. On by default since the signal became a
- * shared scoreboard token (PANVK_G2_BARRIER_SB): with a deferred SYNC_ADD it cost
- * as much firmware time as the drain it saved. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_ird, "PANVK_G2_IRD", 27)
+ * iterators instead of draining first. Unsafe, off by default (27 turns it on):
+ * while other processes render, the waiter runs before the fragment job has
+ * written its targets. vulkan_unatt with eight other processes rendering reads
+ * back the previous pass in whole blocks in every run with 27 and in none with
+ * 11, 3, 1, 0 or the vendor driver, whichever way the signal is sent
+ * (PANVK_G2_BARRIER_SB 3 or 0); idle it shows in about one run in ten. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_ird, "PANVK_G2_IRD", 11)
 
 unsigned
 panvk_per_arch(g2_ird_mode)(void)
