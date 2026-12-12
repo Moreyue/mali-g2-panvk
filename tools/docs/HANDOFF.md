@@ -14,7 +14,7 @@ Policy marker: biblioklept
 
 | 项目 | 值 |
 | --- | --- |
-| 代码 HEAD | 以 `git log -- driver` 为准。最近的驱动改动是 `PANVK_G2_CRC_BPP`（`f3fcb6b`，2.28，构建 exp72） |
+| 代码 HEAD | 以 `git log -- driver` 为准。2.63 写完时是 `ea91cc8`（构建 exp137：三项默认值，见 2.63） |
 | 日常包 | 文档里没有写 HEAD 对应的推荐包。test74（`cbb43fc`，`tools/artifacts/test74/`）的默认行为等同 test68 `flagsonly`（`647ee73`）。**2.5 和 2.11 之后多项默认已经改变（见 0.3），test68 和 test74 都不代表当前 HEAD 的默认行为。当前日常包待用户指定。** |
 | 设备属性 | `debug.mesa.panvk.g2.diagnostics=0`、`kbase.max.inflight` 不设（默认 2，2.54）、`kbase.group.priority=-1`、`g2.vt.no.frag.wait=0`。残留的 `debug.mesa.panvk.debug=sync` 只在诊断开启时才生效 |
 | 当前 A/B 状态 | 文档中没有记录进行中的 A/B。平板回来的检查单见 2.18，第 1、4 步已完成（2.20），其余见第 4 节 |
@@ -46,6 +46,8 @@ LOR 同场景，主要对比 979.2 MHz 锁频（2.14、2.20）：
 **2.55、2.56 的现状（2026-12-11，默认配置，不设属性）**：LOR 锁 979.2 MHz、DDR 最高档每帧 15.6 M 周期、60 fps，原厂 14.36 M（1.086 倍）。不锁频时系统的逐帧调频已经接管（2.56），GPU 定在 979 MHz，日常 54–59 fps（原厂 59；我们没有余量，系统把 DDR 放低时掉帧），拉通知栏 50–53 fps、界面和原厂一样。TOTK 标题场景不锁频 14.6 fps，原厂 22 fps；同一锁定频率下每帧 GPU 周期是原厂的 1.5–1.6 倍（2.57：412.8 MHz 21.7 对 27.7 fps），片元迭代器和无迭代器时段各占差距的约一半和四成。
 
 **2.62 的现状（2026-12-12，`PANVK_G2_BARRIER_SB` 3 和 `PANVK_G2_IRD` 27 默认开，不设属性）**：LOR 锁 979.2 MHz、DDR 最高档每帧 14.58 M 周期，原厂 14.36 M（**1.016 倍**；2.55 时 1.086 倍）。TOTK 标题场景 412.8 MHz、DDR 锁定每 quad `GPU_ACTIVE` 0.487，原厂 0.349（1.39 倍；这一节之前 0.531，1.52 倍），24.1 对 27.7 fps。LOR 剩下的差距全在片元迭代器；TOTK 是片元迭代器七成、tiler 两成。
+
+**2.63 的现状（2026-12-12，`ea91cc8` 把 `PANVK_KBASE_INFLIGHT_FRAMES`、`PAN_G2_UBO_PUSH`、`PANVK_G2_BDA_WIDEN_TRACK` 默认改为 1，不设属性；数字见 2.63 §14）**：TOTK 标题场景 412.8 MHz、DDR 锁定，每三角形 `GPU_ACTIVE` 30.28 / 30.79 对原厂 25.0–25.1（约 1.22 倍，旧默认 32.84 / 32.61），锁频 25.66 / 26.37 fps；系统调频器（不锁频）21.34 / 20.49 fps 对原厂 22.65 / 22.15。LOR 979.2 MHz、DDR 锁定仍在 60 fps 上限（59.99–60.00），20 s 窗口 `GPU_ACTIVE` 每帧略增 +0.6% 到 +1.4%，主要是 SFU（2.63 §14，猜想，chain153 验证中）。TOTK 的帧时间里游戏线程 CPU 约 25 ms/帧是大头，驱动在这条线程上约占 16%（约 4.4 ms/帧，2.63 §11）。
 
 **2.28、2.29**（979 MHz、DDR 锁最高档、每帧 GPU_ACTIVE）：五个开关一起是 18.37 M，原厂 14.22 M（1.29 倍）；再加 `PAN_G2_BDA_PUSH=5` 是 17.07 M（1.20 倍）。差的 4.15 M 里阴影 1.35、AO 0.48、bloom 等后处理 0.49、其余 1.83。阴影一项按另一种换算是 2.4，其余相应是 0.8（2.29）。TOTK 锁 DDR 后默认配置和原厂在 2% 以内（28.46 对 28.97 fps，没有交替跑）。LOR 两种配置扣除 GPU 忙时各剩 5.6 和 10.5 ms。若保留这样的空档，GPU 成本追平原厂时约为 40–50 fps（2.30）。
 
@@ -83,6 +85,8 @@ LOR 同场景，主要对比 979.2 MHz 锁频（2.14、2.20）：
 | `x * frag_w * (1/frag_w)` 折成 `x` | `PAN_G2_FOLD_FRAG_W`（**1**，2.61 起） | TOTK 每 quad `GPU_ACTIVE` −2.2%，指令 −4.4%，FMA −8.3%；LOR 的 shader 不命中 | 2.61 |
 | 三输入按位逻辑按真值表重建 | `PAN_G2_LUT3`（**1**，2.61 起） | TOTK CVT −2%，时间在噪声内；逐位精确，回放里没有变长的 | 2.61 |
 | 不发 `ATEST` | `PAN_G2_NO_ATEST`（0） | TOTK 指令 −1%，时间看不出 | 2.61 |
+| UBO 读搬进 FAU | `PAN_G2_UBO_PUSH`（**1**，2.63 起；位 0 片元、位 1 顶点） | 与写入跟踪一起 TOTK 每三角形 `GPU_ACTIVE` −2.8%，帧率没分辨出来（2.63 §2）；`ea91cc8` 三项一起 −6.7%（2.63 §14）。LOR 的 SFU 多约 12%、整帧 `GPU_ACTIVE` +0.6–1.4%，来源是猜想，chain153 在验证 | 2.60、2.63 |
+| 写入跟踪加宽只在可能写到被预载 buffer 时 | `PANVK_G2_BDA_WIDEN_TRACK`（**1**，2.63 起） | TOTK 诊断 `bufwstat per_s widen=6082/1283`，每帧约 47 次真正加宽，细化没有把它降到个位数（2.63 §2） | 2.63 |
 | 常量偏移的 UBO 读标成可推测 | `PAN_G2_UBO_SPEC`（0） | 静态 CVT −1.9%，游戏里 TOTK +1.3%、LOR 持平偏差（拍平后原来跳过的读每个片元都执行）；位 2 变体持平 | 2.62 |
 | 条件 uniform 的 if 不拍平 | `PAN_G2_UNIFORM_IF`（0） | LOR（DDR 锁频）设 8：每帧 GPU_ACTIVE −4.4%，指令发射 −11.6%（2.26）。2.11 的“不变（1.01）”是被 DDR 波动盖住了。阈值 2 / 4 / 8 结果一样（2.27） | 2.11、2.26、2.27 |
 | uniform 重复计算提到入口块 | `PAN_G2_HOIST`（0） | 计数器不变，帧率在噪声内（2.15）。DDR 锁频重测：+0.7%，无收益（2.27） | 2.15、2.27 |
@@ -97,6 +101,7 @@ LOR 同场景，主要对比 979.2 MHz 锁频（2.14、2.20）：
 | 片元 shader 的 if 拍平上限 | `PAN_G2_SELECT_LIMIT`（0 = 沿用 64） | LOR（DDR 锁频）设 8：每帧 GPU_ACTIVE −3.8%，指令发射 −10.4%（2.26）。叠在 `UNIFORM_IF=8` 上没有额外收益，两者是同一件事（2.27） | 2.26、2.27 |
 | ADPF 性能提示会话 | `PANVK_G2_ADPF`（0）、`PANVK_G2_ADPF_THREADS`（0） | 979 MHz 锁频 +19%（exp57，32.96 对 27.68）。不锁频 19.7 → 36.5 fps。TOTK 无收益。**默认待用户决定** | 2.20 |
 | 在途数 2 | `PANVK_KBASE_MAX_INFLIGHT`（**2026-12-11 起默认 2**） | LOR 锁频 36 → 60 fps（栈 i + guard），默认配置 30 → 43；拉通知栏时界面比原厂差一档（2.56 的帧 fence 默认开以后和原厂持平） | 2.53、2.54 |
+| 按帧计的在途上限 | `PANVK_KBASE_INFLIGHT_FRAMES`（**1**，2.63 起，`ea91cc8`） | 上限 = n × 上一帧的提交次数（不低于 `MAX_INFLIGHT`，不超过 64）。锁频 TOTK 24.56 / 23.71 → 26.84 / 26.11（`=1`）；系统调频器 16.55 / 16.59 → 20.45 / 21.37 fps（+26%，原厂 22.40 / 22.18）；LOR 无变化（上限仍是 2）。与 `UBO_PUSH`、`WIDEN_TRACK` 一起，TOTK 每三角形 `GPU_ACTIVE` 旧 32.84 / 32.61 → 新 30.28 / 30.79（−6.7%，2.63 §13、§14） | 2.63 |
 | 让系统的逐帧调频接管 | `PANVK_KBASE_FRAME_FENCE`（**2026-12-11 起默认 1**） | LOR 不锁频：GPU 定在 979 MHz，54–59 fps（跟 DDR 档位走；不接管是 51 或 60 两种状态，平均相当），SoC 低 5–15 °C；拉通知栏 14 轮没有慢档（不带标志 5 轮里 2 轮 28 fps）。TOTK 系统不接管，无变化 | 2.56 |
 | 降低组优先级、缩短调度周期 | `PANVK_KBASE_GROUP_PRIORITY`（−1） | 没有收益 | 3 |
 | BO 内存标志、提交结束刷新方式 | `PANVK_KBASE_MEM_SET/CLR`、`PANVK_KBASE_FLUSH_MODE`（0） | 合成测试 4% 以内。**`FLUSH_MODE=1` 在 LOR 里第 8 次提交卡死，内核软复位 GPU，游戏里不要再用** | 3、2.26 |
@@ -166,7 +171,7 @@ LOR 同场景，主要对比 979.2 MHz 锁频（2.14、2.20）：
 ### 0.6 等用户决定
 
 - `PANVK_G2_ADPF` 和 `PANVK_G2_ADPF_THREADS` 要不要默认开（2.20）。依据：LOR 不锁频 19.7 → 36.5 fps，9 分钟持续测试 20.31 → 35.76 fps，TOTK 无收益也无变差。这是调频策略，按文档约定要先问用户。
-- 在途数：LOR 每帧提交两次（场景、呈现），在途数 1 时第二次提交要等第一次跑完，录制和 GPU 完全串行，GPU 只忙约 70%（2.26）。按 DDR 锁频后的 GPU 成本，重叠起来是 32 → 约 45 fps，但之前在途数 2 时安卓界面会卡。要不要再试（例如只按“帧”计数），由用户决定。
+- 在途数：LOR 每帧提交两次（场景、呈现），在途数 1 时第二次提交要等第一次跑完，录制和 GPU 完全串行，GPU 只忙约 70%（2.26）。按 DDR 锁频后的 GPU 成本，重叠起来是 32 → 约 45 fps，但之前在途数 2 时安卓界面会卡。要不要再试（例如只按“帧”计数），由用户决定。**2026-12-12 更正**：按帧计数已实现为 `PANVK_KBASE_INFLIGHT_FRAMES`，`ea91cc8` 把默认改为 1（2.63）；本文没有记录用户对这组默认值的接受结果。
   - 2026-12-10 按现在的成本重算（979.2 MHz）：原厂 59 fps × 14.36 M = 每秒 847 M 周期，GPU 利用率约 86%；我们开关栈 i 加 guard 在 41.6–45.8 fps × 15.84 M，利用率 67–74%。帧时间约等于 GPU 段 16.2 ms 加 CPU 录制段约 6–8 ms。把每帧成本追平原厂（−1.5 M）只到约 44–48 fps；CPU 段和 GPU 段重叠起来按现在的成本就是约 60 fps。所以现在帧率上最大的一块是重叠，不是每帧成本。当初“在途数 2 界面会卡”是在每帧 26 M 周期（锁频下 GPU 一直满载）时观察到的；现在每帧 16 M，不锁频（上限 1593.6 MHz）时 60 fps 只占约六成，界面是否还卡没有重测。这是推算，没有上机验证；做不做仍由用户决定。
   - **2026-12-10 用户同意重测**（只是重测，默认值不动）。脚本：`work/lor-if104/chain-if104.sh`（配 `sgif-p2.sh`、`device/uijank.sh`），只过了 `sh -n`。
     - **只有两档**：1（默认）和 2。`-2`（带 signal 的提交只等上一个带 signal 的提交）对 LOR 等同于 1：LOR 每帧两次提交都带 signal（`work/lor-pass37.log` 的 `submitstat`：`per_s` 等于 `signalling_per_s`），第二次还是等同一帧的第一次。对每帧提交两次的 LOR，在途数 2 正好是“领先一帧”。
@@ -209,7 +214,7 @@ LOR 同场景，主要对比 979.2 MHz 锁频（2.14、2.20）：
 - **设备连接。** 平板的无线调试端口断网后会变。用端口扫描（30000–49999）找（2.1）。2.20 时端口为 34275，2026-12-11 起为 34765，`st-send.sh` 和 `tablet-st-scan.sh` 已改。
 - **内存。** 2.14 的 CPU 采样时整机可用内存只有约 470 MB，swap 用了 5.3 GB。这种状态下的数字要注意。
 
-## 2. 实验记录（2.1–2.61）
+## 2. 实验记录（2.1–2.63）
 
 每节先给结论。旧实验的细节和原始数字见快照中同编号的章节，新增实验附有对应证据路径。
 
@@ -1840,7 +1845,7 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 - TOTK 多出来的 GPU 时间（`lor-if104/chain-totk.sh`，exp106，锁频，标题场景；两轮之间噪声有 8%）：按百万三角形归一的 `GPU_ACTIVE`，默认 52.1 / 48.3，关三个 panvk 开关 49.5 / 47.6，关六个编译器开关 47.0 / 45.6。编译器那组让 shader 工作量下降（`COMPUTE_ACTIVE` 44.6 → 40.6），但没有迭代器在跑的时间变多（13.2–13.7 → 15.6–17.2）。标题场景在游戏自己约 30 fps 的上限上，GPU 只忙 42%，帧率不受影响。是六个里的哪一个没有定位。
 - 原厂发而我们不发的 kbase ioctl 都认出来了：nr 6 `MEM_QUERY`、13 `GET_DDK_VERSION`、17 `GET_CONTEXT_ID`、24 `STREAM_CREATE`（时间线流）、54 `CONTEXT_PRIORITY_CHECK`、63 是 128 字节的建组（我们用 nr 58 的 112 字节版本，优先级同为 1）。没有一个带性能提示。游戏进程打开的设备节点和性能库两边相同。
 
-### 2.57 2026-12-11 TOTK 同频率对原厂：每帧 GPU 周期 1.5–1.6 倍是真的；CPU 不是瓶颈；热点 shader
+### 2.57 2026-12-11 TOTK 同频率对原厂：每帧 GPU 周期 1.5–1.6 倍是真的；CPU 不是瓶颈（2026-12-12 更正，见 2.63）；热点 shader
 
 脚本和数据在 `work/lor-if104/`（`chain-totk-pin.sh`、`chain-totk-cpu.sh`、`chain-totk-prof.sh`、`totkhot.py`、`sgtotk/`）。exp110，默认配置，标题场景，DDR 锁最高档（CPU 采样和热点采样两轮没锁）。
 
@@ -1863,7 +1868,7 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
   - 我们用少 6% 的 quad 着色了多 13% 的线程：原厂在 early-ZS 之后还丢掉约 18% 的 quad（FPK 或 HSR），我们约 1.5%。
   - 属性消息和短读几乎一比一，是 `LD_PKA`（动态 UBO 的 `load_ubo`，常量下标加常量偏移）。按条数只占发射指令的约 4.6%（原厂 0.7%）。
 
-**CPU 不是瓶颈**（`chain-totk-cpu.sh`，不锁频，`/proc/<pid>/task/*/schedstat` 30 秒差值，各两轮）：游戏线程（`Thread-N`）两边都占 1.35–1.5 个核（我们 89–94 ms/帧，原厂 65–66 ms/帧，随时间而不是随帧数走）；`SDLThread` 我们 7.3–8.2 ms/帧，原厂 2.2–2.3 ms/帧；原厂另有 `mali-event-hand` 1.9 ms/帧。帧率 15.05 / 14.52 对 22.87 / 22.39，GPU 378–390 MHz、占用 71–72，原厂 296–335 MHz、占用 63–65。不锁频时帧率由每帧 GPU 周期决定（调频器按占用率把频率留在低档）。脚本里的 `window_ms` 不可用（toybox `date` 没有 `%N`），按 30.3 秒算。
+**CPU 不是瓶颈**（2026-12-12 更正，见 2.63：这一条只说明驱动线程和 SDL 线程没有跑满；游戏线程 `Thread-9` 每帧约 25 ms CPU 仍在帧时间的关键路径上，2.63 §5）（`chain-totk-cpu.sh`，不锁频，`/proc/<pid>/task/*/schedstat` 30 秒差值，各两轮）：游戏线程（`Thread-N`）两边都占 1.35–1.5 个核（我们 89–94 ms/帧，原厂 65–66 ms/帧，随时间而不是随帧数走）；`SDLThread` 我们 7.3–8.2 ms/帧，原厂 2.2–2.3 ms/帧；原厂另有 `mali-event-hand` 1.9 ms/帧。帧率 15.05 / 14.52 对 22.87 / 22.39，GPU 378–390 MHz、占用 71–72，原厂 296–335 MHz、占用 63–65。不锁频时帧率由每帧 GPU 周期决定（调频器按占用率把频率留在低档）。脚本里的 `window_ms` 不可用（toybox `date` 没有 `%N`），按 30.3 秒算。
 
 **热点 shader**（`chain-totk-prof.sh`：`PANVK_G2_FS_PROFILE=5`、`PANVK_G2_DUMP_BIN=1`，14.63 fps，`skipped=1`；`totkhot.py` 按“样本数 × 静态指令数”排，不计循环和分支）
 
@@ -2207,7 +2212,272 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 
 **这一节之后 TOTK 剩下的差距**（每 quad，新默认对原厂）：`GPU_ACTIVE` 0.487 对 0.349（1.39 倍，差 0.138）；片元迭代器 0.309 对 0.213（占 70%），tiler 迭代器 0.074 对 0.047（19%），无迭代器 0.089 对 0.076（9%）。片元线程 0.746 对 0.626（多 19%），CVT 1.30 对 0.545，`ATTR_ISSUE` 0.556 对 0.050。LOR 剩下的全在片元迭代器（13.57 对 12.87 M）。
 
+### 2.63 2026-12-12 TOTK：帧时间 = 游戏线程 CPU + 等 GPU；按帧计的在途上限（`PANVK_KBASE_INFLIGHT_FRAMES`，默认 1）；UBO 预载和写入跟踪默认开（`ea91cc8`）；`PAN_G2_KBITS`；`PANVK_KBASE_WAIT_POLL` 和 latstat
+
+涉及提交：`66276ae`（`PANVK_G2_CLEAR_MERGE`，默认关）、`cfc1487`（`PANVK_G2_PK`、`PANVK_G2_FSREQ`，默认关）、`91bde17`（写入跟踪细化、`PAN_G2_KBITS`，默认关）、`e09c4ea`（`PANVK_KBASE_WAIT_POLL`，默认关；latstat）、`ea91cc8`（`PANVK_KBASE_INFLIGHT_FRAMES`、`PAN_G2_UBO_PUSH`、`PANVK_G2_BDA_WIDEN_TRACK` 的实现和默认值改为 1；`ResetDescriptorPool` 只走在用的 set）。
+
+构建：exp131（`66276ae` 之前）、exp132（写入跟踪细化）、exp133（= `91bde17`）、exp134（`WAIT_POLL`，latstat 被 `trace.after.s` 过滤掉）、exp135（= `e09c4ea`，latstat 不再被过滤）、exp136（按帧计的在途上限，当时是未提交的工作树）、exp137（= `ea91cc8`）。`PAN_G2_UBO_PUSH` 位 2 的改动（exp138）目前在工作树里未提交（`git status` 显示 `pan_compiler.c`、`panvk_vX_shader.c` 有改动），见 §14。
+
+**结论（按重要性）**
+
+1. **TOTK 的帧时间不只是 GPU 周期。** 412.8 MHz 锁频、DDR 顶档下 GPU 只忙约 62–69%。游戏线程 `Thread-9` 每帧约 25 ms CPU，其余时间在等。同一画面里，快状态只是 CPU 那边喂得更快（§5、§9）。推论：帧时间 ≈ 游戏线程 CPU 时间 + 每次同步等待的时长。这是从计数器和 profile 推出来的，没有直接测出关键路径。
+2. **按帧计的在途上限（`PANVK_KBASE_INFLIGHT_FRAMES`）。** 在途数 2 时，TOTK 每次提交在 `vkQueueSubmit` 里挡 0.53–0.62 ms，一帧提交十几次。改成按帧计（上限 = n × 上一帧的提交次数）后，锁频 24.56 / 23.71 → 26.84 / 26.11 fps（`=1`，§13）；系统调频器 16.55 / 16.59 → 20.45 / 21.37 fps（+26%，原厂 22.40 / 22.18，§13）。
+3. **`ea91cc8` 三项默认值。** `PANVK_KBASE_INFLIGHT_FRAMES`、`PAN_G2_UBO_PUSH`、`PANVK_G2_BDA_WIDEN_TRACK` 默认改为 1。chain151 的 TOTK 锁频结果：每三角形 `GPU_ACTIVE` 旧 32.84 / 32.61 → 新 30.28 / 30.79（−6.7%），fps 24.41 / 23.67 → 25.66 / 26.37；系统调频器 15.67 / 16.45 → 21.34 / 20.49 fps（+30%）。回退属性见 §14。本节没有记录用户对这组默认值的接受结果。
+4. **对原厂的剩余差距。** 锁频下每三角形 `GPU_ACTIVE` 30.28 / 30.79 对原厂 25.0–25.1（约 1.22 倍）。§15 按计数器列出了差距的来源，那些数字是旧默认（chain149 的 d1 组）测的。
+
+**1. 标题画面约 84 s 的暗帧不是驱动问题（chain142）**
+
+- exp131 五轮、原厂四轮，每秒截图的文件大小在约 84 s 都有一次下跌（chain142 日志里 exp131 第 5 轮记作 `84:21`，原厂第 4 轮 `84:52`）。两种驱动都有，是标题动画。
+- 这几轮帧率：exp131 26.0–26.5（每 4 s 截一次图的观察轮，不是基准），原厂 28.3–29.04。faults 0。
+
+**2. UBO 预载（`PAN_G2_UBO_PUSH=1`）+ 写入跟踪（`PANVK_G2_BDA_WIDEN_TRACK=1`）：每三角形 GPU 成本 −2.8%，帧率没分辨出来（chain143，exp132）**
+
+- 跟踪细化（`91bde17`）：
+  - 设备记一个粘性标志 `g2_ubo_storage_seen`：建过同时带 UNIFORM 和 STORAGE / STORAGE_TEXEL 用途的 buffer。`bufwstat` 行新增 `ubobufs=<只 uniform>/stor<也带 storage>`。
+  - compute dispatch 只在“可能写到被预载读取的 buffer”时才清掉已同步标志：meta 的 compute（拷贝、填充）看传输目标的用途（`g2_xfer_dst`：1 = 目标不会被预载读到，2 = 会）；普通 dispatch 看 `g2_bda_buffer_seen || g2_ubo_storage_seen`。
+  - 写全局内存的片元 shader（`writes_global`）同理，只在上面两个标志之一成立时清。
+  - `CmdCopyBuffer2`、`CmdFillBuffer`、`CmdUpdateBuffer` 按目标 buffer 用途（UNIFORM 或 SHADER_DEVICE_ADDRESS → 2）处理。
+- TOTK 实测（诊断轮）：`bufwstat per_s widen=6082/1283 dispatch=1458 draw=8147 draw_writes=1230 ubobufs=0/stor3`。TOTK 的三个 uniform buffer 全带 storage 用途，所以每个写内存的 draw 都算：每帧约 225 次候选、约 47 次真正加宽（和 `draw_writes` 1230/s 基本相等）。细化没有把加宽降到个位数。
+- `ubopush stage=4 ubo_loads=5 cand=5 promoted=5 words=11 runs=3`。
+- A/B，412.8 MHz、DDR 顶档，各两轮（默认 d1 / d2 对开两个开关 t1 / t2）：
+
+  | 每三角形 | 默认 d1 / d2 | 开 t1 / t2 |
+  | --- | --- | --- |
+  | fps | 24.50 / 24.51 | 24.55 / 24.38 |
+  | `GPU_ACTIVE` | 32.735 / 32.929 | 31.945 / 31.903（−2.8%） |
+  | `ITER_FRAG_ACTIVE` | 20.72 / 20.95 | 20.02 / 19.84 |
+  | `FRAG_ACTIVE` | 255.2 / 258.0 | 245.8 / 243.2 |
+  | `EXEC_ISSUE_SLOT_ANY` | 512.9 / 518.5 | 494.2 / 488.0 |
+  | `ATTR_ISSUE` | 37.45 / 37.78 | 16.65 / 16.54 |
+  | `LS_MEM_READ_SHORT` | 37.7 / 38.0 | 16.9 / 16.8 |
+  | `CSHWIF0_WAIT_BLOCKED` | 8.26 / 7.63 | 8.30 / 7.48（没变） |
+  | `MCU_ACTIVE` | 7.36 / 7.30 | 7.15 / 7.29 |
+
+  每 1000 片元线程 `EXEC_CORE_ACTIVE` 4908 / 4935 → 4638 / 4690。
+- 回归（默认配置，exp132）36 个 PASS、0 个 FAIL，faults 0。
+- 没做：开着两个开关跑回归、LOR 对照、合成的“GPU 写完再读”用例。当时默认不变，之后的默认值改动见 §14。
+- 注意：这组里默认轮的 `gpu_mhz` 都是 420、开关轮都是 412（约 2%，原因没查清），帧率差别在这个量级内分辨不出。结论写成“GPU 成本每三角形 −2.8%，帧率没分辨出来”，不要写成“无收益”。
+
+**3. FAU 表和原厂的用法（离线）**
+
+- FAU 表 128 个 word。原厂把它填满：`522a3d75`（fs-63）用 127 个，`c4c0d3cf`（fs-48）用 126 个，放不下的才留 `LD_PKA`（`c4c0d3cf` 留 47 条）。我们 fs-63 用 120 个，fs-48 只用 51 个。
+- 纹理指令的 [texture, sampler] 是一个 64 位源。FAU 里没有成对的常量时，每个纹理操作要两条 MOV（`va_lower_constants.c` 只在有空余 word 的预算内配对）。fs-63 的 17 个纹理操作里 16 个是这样。
+- `g2_promote_ubo_consts` 的预算是 `(FAU_WORD_COUNT - 8) * 2 - base_word`，按 handle / offset 排序选，不按使用次数。
+- 指令直方图（`vulkan_fsrun` 环境，我们 / 原厂）：
+  - `522a3d75`（fs-63）1073 / 643：MOV 92 / 14，LD_PKA 82 / 4，FMUL 177 / 144，LOAD 30 / 1，BRANCH 42 / 20，STORE 15 / 2。
+  - `c4c0d3cf`（fs-48）1964 / 1184：MOV_IMM 145 / 42，LD_PKA 127 / 47，BRANCH 149 / 83，MOV 89 / 24，RSHIFT 90 / 32，AND 66 / 10，LSHIFT 94 / 41，U16_TO_U32 51 / 0。
+- 两个 shader 都有原子加（把 `bit_count` 的结果用 `global_atomic iadd` 写进 SSBO，是游戏自己的计数器；原厂编成 `ATOM.i32`，我们是 `ATOM_RETURN.i32`），所以每帧约 45 个 draw 的 `info.writes_global` 为真。
+
+**4. `PAN_G2_KBITS`（默认 0，`91bde17`）**
+
+- 新 pass `pan_nir_g2_kbits`（`compiler/pan_nir_g2_kbits.c`）：沿 `ishl`、`ushr`、`iadd`、`isub`、`imul`、`iand`、`ior`、`ixor` 跟踪已知的低位（个数和值，深度 8）；32 位全已知的结果折成常量；`iadd / ior / ixor` 一个操作数已知为 0 时直接转发另一个。在 LUT3 之后跑，后面接 copy_prop / dce / cse。计入编译器 key。
+- 针对的写法：Switch 翻译出来的 shader 用字节偏移 `x = (i << 6) + 720` 索引 uniform block，再算 `(min(x >> 4, 4095) << 4) + (((x >> 2) & 3) << 2)`，其中列号那一项是编译期常量。16 位乘法的拆分（`extract_u16` / `insert_u16`）来自游戏的 SPIR-V（Switch 的 XMAD），不是我们的 lowering；原厂用 `IMUL.v2u16` 加宽移位。
+- 离线（主机 replay，157 个 TOTK shader）：65 310 → 64 626 条（−1.05%），7 个 shader 变了：fs-82 −188、fs-62 −117、fs-68 −105、fs-70 −96、fs-48 −74、fs-65 −52、fs-69 −52。fs-63、fs-109 不变。
+- fs-48 单独的数字有两个变体（`PAN_G2_GCM_VN=4` 会打两次）：第一次 1962 → 1888，最后一次 1955 → 1837。
+- 没上过平板。游戏里（§12）看不出它的单独效果，保持默认关。
+
+**5. TOTK 的帧时间结构（本节最重要的测量）**
+
+- 412.8 MHz 锁频、DDR 顶档下 **GPU 只忙约 62–69%**（c143 四个 6 s 窗口 `GPU_ACTIVE` 262–283 M/s；c139 四轮 65–68%）。原厂估算约 57%（估算，没有直接测）。
+- 游戏主线程 `Thread-9` 两种驱动下每帧都跑约 25 ms CPU，其余时间在睡（chain144，exp133 对原厂，22.9 s / 22.5 s 窗口，观察轮）：
+
+  | | 我们（24.75 fps） | 原厂（27.94 fps） |
+  | --- | --- | --- |
+  | 进程 CPU 合计 | 54.2 ms/帧（1.34 核） | 50.2 ms/帧（1.40 核） |
+  | `Thread-9` CPU | 25.47 ms/帧（63% 核） | 24.44 ms/帧（68% 核） |
+  | `Thread-9` 睡 | 约 13.9 ms/帧 | 约 10.3 ms/帧 |
+  | 驱动库（simpleperf，8 s，cpu-clock 2000 Hz） | `libvulkan_panfrost.so` 6.48%（约 3.56 ms/帧） | `libGLES_mali.so` 4.75%（约 2.46 ms/帧） |
+  | 内核 | 2.04%（约 1.12 ms/帧） | 1.45%（约 0.75 ms/帧） |
+  | libc（主要是 `__memmove_aarch64_simd`） | 14.54%（memmove 13.37%） | 14.10%（memmove 12.90%） |
+
+  原厂另有 `mali-event-hand` 1.09 ms/帧；`SDLThread` 两边都是 1.2–1.45 ms/帧。游戏的 `Thread-7` 在 vdso `__kernel_clock_gettime` 上自旋（这轮占全部样本的 18.99%）。
+- 4.6 ms 的帧时间差里约 3.6 ms 是多等，约 1 ms 是 `Thread-9` 多用的 CPU。
+- 游戏每帧提交约 12.5 次，全部带信号。每帧约 13.5 个 ALL_COMMANDS→HOST、MEMORY_WRITE→HOST_READ 的屏障（`10000>4000:10000>2000`），后面跟着 3–10 ms 的录制空档：游戏一帧里多次 flush 并等 GPU。
+- c137 的 trace（带逐事件跟踪，录制时间被放大）：59 帧 2.211 s 的密集段，每帧 8.7 个录制段；≥300 µs 的空档每帧 16.8 ms。按“段尾事件”分：以 HOST_READ 屏障结尾、含多个 pass 和 dispatch 的段每帧 1.98 个，后面的空档平均 4.10 ms（每帧 8.13 ms）；普通屏障结尾的每帧 3.25 个、平均 0.95 ms（3.08 ms）；HOST_READ 结尾不含 dispatch 的每帧 1.05 个、1.91 ms（2.01 ms）。
+- **帧率有两种状态**（chain145，exp134，412.8 MHz，同一场景，和开关无关）：p1 24.03、d1 29.75、p2 29.92、d2 29.86、p3 29.19（`fps_min` 19.8，这一轮里切回去）、d3 24.36。快状态下 6 s 窗口的 `GPU_ACTIVE` 2000 M 对慢状态 1530–1540 M（利用率约 81% 对 62%），三角形 57–61 M 对 46–47 M，每三角形 `GPU_ACTIVE` 32.6–35.1 没有系统差别。即同样的画面，快状态只是 CPU 那边喂得更快。快状态 29.8 fps 高于原厂在慢状态测到的 27.9–28.7。
+- chain146 a0（慢状态）三个 CPU 簇 62–98 s 的平均频率：policy0 1375 MHz、policy4 1505 MHz、policy8 1249 MHz（上限分别是 3149、3686、4358 MHz）；governor 是 `xres`。
+- 推论（见结论 1）：TOTK 在这个场景里不是纯 GPU 周期瓶颈。2.57 的“CPU 不是瓶颈”需要改写：没有线程跑满，不等于 CPU 不在关键路径上（2.57 已加更正）。以后 TOTK 的 A/B 必须同时记 CPU 簇频率，帧率只在同一状态内比较，GPU 成本看每三角形计数器。
+
+**6. `PANVK_KBASE_WAIT_POLL`（默认 0，`e09c4ea`）和 latstat**
+
+- 我们的 fence 等待路径：`vkWaitForFences` → `ks_wait` → `ks_wait_locked` 睡在 `ks_cond` 上；完成由事件线程 `kbase_csf_thread`（poll kbase fd、唤醒 eventfd 和最老一次提交的 KCPU fence fd）看到后跑 `done` 回调 → `pan_kmod_kbase_sync_signal_submitted` → `pthread_cond_broadcast`。两次线程唤醒串联。
+- `PANVK_KBASE_WAIT_POLL=1`：等待者对 SUBMITTED、非外部、有 fd 的对象先 `poll(fd, 0)`，已完成就自己标记 SIGNALED；否则不持锁地 `poll()` 这些 fd 的 dup（最多 8 个，≤2 ms 一轮），不等事件线程转发。
+- 诊断开启时每 5 s 一行 `latstat per_s waits= wait_ms= hops= hop_us= max_hop_us= evts= evt_us= max_evt_us= csfwaits= csfwait_ms= pollhits=`：睡着的 fence 等待、事件线程收到完成到等待者醒来的延迟（hop）、内核 fence 时间戳到事件线程收走的延迟（evt）、在途数限流（`pan_kmod_kbase_csf_wait`）的等待。
+- exp134：带 `wait.poll=1` 回归 36 个 PASS、0 个 FAIL；TOTK 三轮对照同一状态内没有差别（29.92 对 29.75 / 29.86；24.03 对 24.36）。默认不变。
+- exp134 的诊断轮（事件跟踪关）：`submitstat per_s=225–245 inside_ms=0.60–0.69 blocked_ms=0.53–0.62 between_ms=3.44–3.80 blocked_share=12–15%`，`acqstat per_s=24.2–25.7`。在途数限流每次提交挡 0.53–0.62 ms（比 2.62 记的 0.17–0.20 ms 大，那是带逐事件跟踪时测的）。
+- 之前“带诊断的轮都有 26.7–27.1 fps”的现象：这次两轮诊断轮是 24.80 / 24.61，和不带诊断的一样。提交和屏障路径上的 `panvk_g2_diagnostics` 分支只做统计和日志（其余分支没逐个读）。以前那几轮偏高，推测是碰上了上面说的快状态，或者逐事件跟踪 / 截图改变了 CPU 调频状态，没有证实。
+
+**7. 工具（gitignore 下的 `tools/work/lor-if104/`）**
+
+- `cnt2.py label=file …`：计数器总量、每三角形、每 1000 片元线程（要在仓库根目录跑）。
+- `rawdis.py <file> [offset_words] [count]`：裸 v15 二进制的反汇编。
+- `replay-one.sh <outdir> <nir>… [-- ENV…]`、`replay-kb.sh`：主机 replay 单个 / 全部 shader。
+- `pcg.py`、`symaddrs.sh`、`keepsym.sh`：simpleperf 调用链样本的解析和离线符号化（未剥离的库存在 WSL `/root/unstripped-<label>.so`，build id 和平板上的库一致）。
+- `chain142.sh`–`chain148.sh`（后续为 chain149–153）。
+
+**8. 更早的三个开关（提交说明里的结果，2.62 之后、本节之前做的）**
+
+- `PANVK_G2_PK`（默认 0，`cfc1487`）：按原厂抓包里的 pixel kill 模式设 draw 和颜色预载（位 0–3）。合成用例和 TOTK（chain133–135）的线程数、`GPU_ACTIVE` 都不动，只留作测量。`earlyzs` 直方图加了 fpk 两位。
+- `PANVK_G2_FSREQ` 位 0（默认 0，`cfc1487`）：片元 shader 对某个颜色附件没有输出时，该附件不再让 shader 成为必需；带颜色附件的 pass 里只清深度 / 模板的 `vkCmdClearAttachments` 不再起片元线程。平板验证没做完，默认关。
+- `PANVK_G2_CLEAR_MERGE`（默认 0，`66276ae`）：pass 里第一个 draw 之前的整幅、全层 `vkCmdClearAttachments` 直接改写附件的 load 状态，不画带片元 shader 的矩形。TOTK 标题画面每帧约 12 次。exp131：回归开关两种都是 36 / 36；`vulkan_fsrun` 的 `FSRUN_CCLEAR=1|2|3` 开关前后 hash 相同。TOTK 412.8 MHz 两轮：每三角形 `FRAG_SHADER_THREADS` 50.98 / 49.02 → 48.23 / 47.04，`GPU_ACTIVE` 33.39 / 32.18 → 32.94 / 32.79（在噪声内），所以默认不开。
+- `vulkan_fsrun` 新增 `FSRUN_DRAWS`、`FSRUN_DEPTH`、`FSRUN_DSCLEAR`、`FSRUN_CCLEAR`，结果行加 `zero=`；`fixtures/fsrun_slow.frag`、`fsrun_slowdisc.frag`。
+
+**9. chain146：CPU 频率、诊断标志、ADPF；系统调频器下的实际帧率（exp134）**
+
+- 412.8 MHz 锁频、DDR 顶档（62–98 s 的平均，CPU 三个簇 policy0 / policy4 / policy8，单位 MHz）：
+
+  | 轮 | fps | GPU util | CPU 簇频率 |
+  | --- | --- | --- | --- |
+  | a0 默认 | 24.30 | 67% | 1375 / 1505 / 1249 |
+  | a1 `diagnostics=1`（逐事件跟踪关） | 24.47 | 68% | 1484 / 1493 / 1200 |
+  | a2 `ADPF=30` + `ADPF_THREADS=6` | 24.27 | 66% | 1608 / 1424 / 1153 |
+
+  诊断标志和 ADPF 在 TOTK 上都没有作用。logcat 里驱动的会话建成了（`ADPF: thread … added … target 33333333 ns: ok`、`6 threads in the session: ok`）。TOTK 这个 app 自己也有一个 hint 会话（logcat：`TOTKRecompAndroid: [android] performance hint session: 10 threads (the game's busiest too): ok`）。CPU 簇上限是 3149 / 3686 / 4358 MHz，governor `xres`；policy8（两个最大核）几乎一直停在最低档 1113.6 MHz。
+- **系统调频器（不锁 GPU、不锁 DDR，用户实际玩的状态）**：
+
+  | 轮 | fps | GPU 平均频率 | GPU util | CPU 簇频率 |
+  | --- | --- | --- | --- | --- |
+  | g01 我们 | 20.58 | 318 MHz | 76% | 1678 / 1450 / 2208 |
+  | g02 我们 | 15.99 | 332 MHz | 73% | 1852 / 1715 / 1143 |
+  | g11 我们 + ADPF | 16.40 | 309 MHz | 71% | 1782 / 1549 / 1238 |
+  | g12 我们 + ADPF | 16.24 | 332 MHz | 75% | 1811 / 1513 / 1204 |
+  | gv1 原厂 | 22.33 | 312 MHz | 70% | 1662 / 1807 / 1114 |
+  | gv2 原厂 | 21.84 | 345 MHz | 65% | 1841 / 2055 / 1173 |
+
+  GPU 调频器把利用率维持在 75–85% 附近，频率在 238–364 MHz 之间跳（上限 1593.6 MHz）；升到 576 MHz 时利用率掉到约 47%，随即降回去。g01 比 g02 快的那一轮 policy8 有一部分时间在 2.7–3.6 GHz。
+- 按 `GPU_ACTIVE = util × 帧时间 × 频率` 估：我们每帧约 13 M 周期，原厂约 10 M（1.3 倍），和每三角形的比值一致。实际游玩状态下帧率差别仍然来自 GPU 周期数，另外受 CPU 簇频率的状态影响很大。
+
+**10. chain147：在途数 2 对 16（exp135，412.8 MHz、DDR 顶档）**
+
+- 在途数 2（默认）：24.91 / 24.01 / 24.80 fps，GPU util 65–67%。
+- `kbase.max.inflight=16`：26.62 / 26.54 / 26.51 fps（约 +8%，这个百分比只对应 `max.inflight=16`，不是按帧计的开关），GPU util 71–73%。
+- 16 的诊断轮（25.99 fps）：`submitstat per_s=224–229 inside_ms=0.06–0.08 blocked_ms=0.00 between_ms=4.30–4.39`；`latstat per_s waits=90–102 wait_ms=1.84–2.05 hops=90–102 hop_us=74–96 max_hop_us=444–764 evts=54–59 evt_us=223–291 max_evt_us=3669–3906 csfwaits=0 pollhits=0`。
+  - fence 等待每帧约 3.7 次、每次约 1.95 ms（每帧约 7.2 ms）。
+  - 事件线程转发给等待者的延迟只有 74–96 µs，每帧合计约 0.3 ms：`WAIT_POLL` 没有可省的空间，这条线关掉。
+  - 默认在途数 2 时每次提交在 `vkQueueSubmit` 里挡 0.53–0.62 ms，每帧 12.5 次提交约 7 ms：TOTK 一帧提交十几次，按“提交个数”算的上限 2 把同一帧里本来可以和 GPU 重叠的录制时间挤掉了。LOR 每帧只提交两次（2.54），上限 2 对它等于一帧。
+- 由此做了 `PANVK_KBASE_INFLIGHT_FRAMES=<n>`（默认 0，exp136，未提交时的工作树）：上限 = n × 上一帧的提交次数（帧以 `QueueSignalReleaseImageANDROID` 为界），不低于 `PANVK_KBASE_MAX_INFLIGHT`，不超过 64；不 present 的程序保持原来的上限。`latstat` 行加了 `inflight_limit=`。
+
+**11. chain148：`Thread-9` 的调用链 profile（exp135，默认配置，24.21 fps，观察轮）**
+
+- simpleperf `-t <tid> -e cpu-clock -f 4000 --call-graph fp` 10 s，26 397 个样本（线程约 66% 时间在跑，约 27 ms/帧）。驱动的地址离线对 `/root/unstripped-exp135.so` 符号化（build id 一致）。
+- 按叶子所在的库：`libmain.so` 53.8%（约 14.5 ms/帧），`libc.so` 29.3%（约 7.9 ms/帧，几乎全是游戏自己的 memmove，经过驱动的只有 0.7%），`libvulkan_panfrost.so` 12.9%（约 3.5 ms/帧），内核 3.3%。
+- 经过驱动的样本合计 16.4%（约 4.4 ms/帧，含驱动调进内核的 2.4%）。按入口：`CmdDrawIndexed` 4.19%（1.13 ms/帧），`QueueSubmit2` 2.95%（0.79 ms，大半在内核的 ioctl 和 fence fd），`ResetDescriptorPool` 1.57%（0.42 ms），`CmdBeginRenderPass` 1.23%，`CmdEndRenderPass` 0.93%，`EndCommandBuffer` 0.80%（主要是 `util_flush_range_no_fence` 0.48%），`CmdPipelineBarrier2` 0.72%，pipeline bind 0.53%，`CmdClearAttachments` 0.51%。
+- 自身时间最高的是 `panvk_desc_pool_free_set` 1.35%：`ResetDescriptorPool` 对 `max_sets` 个槽逐个调用。已改成只走位图里在用的 set（exp137 起，即 `ea91cc8`）。其余开销很分散，没有第二个大头。
+- 结论：驱动在游戏线程上约 4.4 ms/帧（原厂的库加内核约 3.2 ms/帧），能省的在 1 ms 以内；游戏自己的 CPU（约 22 ms/帧）在 1.2–1.6 GHz 的簇频率下才是帧时间的主体。
+
+**12. chain149：`UBO_PUSH=1` + `WIDEN_TRACK=1` + `KBITS=1` 三个一起（exp135）**
+
+- 回归 36 个 PASS、0 个 FAIL；`vulkan_bdawrite` 三种路径（compute 写、pass 外写、默认）带 `BDA_PUSH=5` 各 2000 帧无坏帧；faults 0。
+- TOTK 412.8 MHz、DDR 顶档，默认 d1 / d2 对三个开关 s1 / s2：fps 23.61 / 24.10 对 24.06 / 24.82；每三角形 `GPU_ACTIVE` 33.32 / 33.00 → 32.21 / 32.43（−2.5%），`ITER_FRAG_ACTIVE` 21.02 / 20.93 → 20.09 / 20.23，`EXEC_ISSUE_SLOT_ANY` 520.5 / 518.3 → 490.9 / 497.9，`EXEC_INSTR_CVT` 88.3 / 88.1 → 85.2 / 86.4，`ATTR_ISSUE` 37.9 / 37.7 → 16.6 / 16.7。和只开前两个（§2，−2.8%）一样，`KBITS` 在游戏里看不出来，保持默认关。
+- LOR 979.2 MHz、DDR 锁定（这个场景现在 59.97–60.00 fps，到了上限）：20 s 的 `GPU_ACTIVE` 默认 5265 / 5268 M，三个开关 5279 / 5326 M（+0.3% / +1.1%）；`ATTR_ISSUE` 4974 → 4443 M（−10.7%），`EXEC_INSTR_SFU` 1875 → 2109 M（+12%，是哪个开关加的没拆），`EXEC_INSTR_CVT` +1.4%。LOR 基本持平略差。
+
+**13. chain150：`PANVK_KBASE_INFLIGHT_FRAMES`（exp136，默认还是 0 的构建）**
+
+- 回归不设属性 36 个 PASS、0 个 FAIL。
+- TOTK 412.8 MHz、DDR 顶档：默认 24.56 / 23.71 fps（GPU util 64–66%）；`inflight.frames=1` 26.84 / 26.11（util 71–72%）；`=2` 25.86 / 26.31。`=1` 的诊断轮：`inflight_limit=9`，`blocked_ms=0.00`，fence 等待每秒 100–104 次、每次 1.84–2.14 ms。
+- **TOTK 系统调频器（实际游玩状态）**：
+
+  | 轮 | fps | GPU 平均频率 | util |
+  | --- | --- | --- | --- |
+  | 默认 gd1 / gd2 | 16.55 / 16.59 | 367 / 332 MHz | 71 / 73% |
+  | `inflight.frames=1` gf1 / gf2 | 20.45 / 21.37 | 410 / 431 MHz | 70 / 68% |
+  | 原厂 gv1 / gv2 | 22.40 / 22.18 | 332 / 329 MHz | 67 / 67% |
+
+  +26%（16.6 → 20.9），离原厂 22.3 还差约 6%。GPU 调频器因为重叠变多把频率抬高了一档。
+- LOR 979.2 MHz：默认 59.97 / 60.00，`=1` 59.99 / 59.97；诊断轮 `inflight_limit=2`、`submitstat per_s=120.0`（每帧两次提交），即 LOR 的上限没有变。
+
+**14. exp137 = 提交 `ea91cc8`：三项默认值一起改（chain151 验证通过）**
+
+- `PANVK_KBASE_INFLIGHT_FRAMES` 0 → 1，`PAN_G2_UBO_PUSH` 0 → 1，`PANVK_G2_BDA_WIDEN_TRACK` 0 → 1；`ResetDescriptorPool` 只走在用的 set（`~free_sets` 逐字 `ffs`，原来每次走 `max_sets` 个槽，profile 里占游戏线程 1.57%）。三项没有单独测，只测了一起。
+- 回退：`debug.mesa.panvk.kbase.inflight.frames=0`、`debug.mesa.pan.g2.ubo.push=0`、`debug.mesa.panvk.g2.bda.widen.track=0`。
+- UBO 预载的拷贝是命令流在 GPU 上执行到该 draw 时做的（顶点 / tiler 子队列），所以 CPU 在录制之后、提交之前改 buffer 内容没有问题；要防的只有别的子队列（片元、计算）的 GPU 写，靠屏障加宽。`g2_vt_synced` 在 `ExecuteCommands` 和查询拷贝之后清零，命令缓冲开头也是 0（保守）。
+- chain151（exp137；“旧”= 同一构建用三个属性关掉）：
+  - 回归不设属性 36 个 PASS、0 个 FAIL；`vulkan_bdawrite` compute 写 / pass 外写 / 默认各 2000 帧 `bad_rt1=0 bad_rt2=0`；全程 dmesg 故障 0；结束后 LOR 的库、DDR、GPU 频率范围、属性都已还原。
+  - TOTK 412.8 MHz、DDR 顶档：
+
+    | | fps | GPU util | 每三角形 `GPU_ACTIVE` | `ITER_FRAG_ACTIVE` | `ATTR_ISSUE` |
+    | --- | --- | --- | --- | --- | --- |
+    | 旧 o1 / o2 | 24.41 / 23.67 | 66 / 65% | 32.84 / 32.61 | 21.06 / 20.72 | 37.96 / 37.39 |
+    | 新 n1 / n2 | 25.66 / 26.37 | 69 / 70% | 30.28 / 30.79 | 19.93 / 20.30 | 16.65 / 16.73 |
+
+    每三角形 −6.7%（原厂 25.0–25.1，差距从 1.31 倍到 1.22 倍）。诊断轮 26.48 fps，`inflight_limit=8–10`，`blocked_ms=0.00`。
+  - TOTK 系统调频器（DDR 不锁）：
+
+    | | fps | 每三角形 `GPU_ACTIVE` |
+    | --- | --- | --- |
+    | 旧 go1 / go2 | 15.67 / 16.45 | 49.9 / 45.1 |
+    | 新 gn1 / gn2 | 21.34 / 20.49 | 39.6 / 39.0 |
+    | 原厂 gv1 / gv2 | 22.65 / 22.15 | 30.3 / 30.4 |
+
+    +30%，离原厂约 7%。DDR 不锁时两边的每三角形周期都比锁频时高（原厂 25 → 30），我们相对原厂 1.29 倍。
+  - LOR 979.2 MHz、DDR 锁定，四轮都是 59.99–60.00 fps（上限）：20 s 的 `GPU_ACTIVE` 旧 5252 / 5256 M，新 5324 / 5289 M（+1.4% / +0.6%）；`EXEC_INSTR_SFU` 1876 → 2114 M（+12.6%），`EXEC_INSTR_CVT` +1.7%，`EXEC_INSTR_FMA` +0.9%，`ATTR_ISSUE` −10.6%。诊断轮 `inflight_limit=2`、每秒 120 次提交，LOR 的在途上限没变；增量全部来自 UBO 预载。
+- LOR 的 SFU 增量是猜想（未验证）：预载以后 `load_ubo` 变成 FAU 字，原来因为里面有 `load_ubo` 而没被 `nir_opt_peephole_select` 拍平的 `if` 现在被拍平，分支里别的计算（`FRCP` 等）每个片元都跑。exp138 给 `PAN_G2_UBO_PUSH` 加了位 2（值 4）：被预载的 load 直接所在的 `if` 标成不拍平。这一项由 chain153 验证中。
+
+**15. 和原厂逐项对计数器（每三角形；我们为旧默认 chain149 d1 组，原厂为 a412v1，同场景 412.8 MHz）**
+
+最大的几项差别，按可能的来源分：
+
+- **指令数**：
+
+  | 计数器 | 我们（旧默认） | 原厂 | 备注 |
+  | --- | ---: | ---: | --- |
+  | `EXEC_INSTR_CVT` | 88.3 | 39.0 | 2.26 倍；多出的 55 条里 49 条是 CVT |
+  | `EXEC_INSTR_FMA` | 92.5 | 81.3 | |
+  | `EXEC_INSTR_SFU` | 6.97 | 4.32 | |
+  | `EXEC_INSTR_NARROW` | 0.9 | 7.7 | |
+  | `EXEC_ISSUE_SLOT_ANY` | 520 | 342 | 1.52 倍 |
+  | `EXEC_CORE_ACTIVE` | 250 | 175 | |
+
+- **写回**：
+
+  | 计数器 | 我们（旧默认） | 原厂 | 备注 |
+  | --- | ---: | ---: | --- |
+  | `BEATS_WR_TIB` | 25.3 | 15.9 | 1.59 倍 |
+  | `L2_EXT_WRITE` | 6.80 | 4.05 | |
+  | `L2_EXT_W_STALL` | 5.36 | 1.65 | |
+  | `L2_WR_MSG_IN_STALL` | 5.29 | 0.155 | |
+  | `FRAG_TRANS_ELIM` | 0 | 0.058 | 原厂的 `FRAG_PTILES` 0.237，约 24% 的 tile 被 transaction elimination 跳过 |
+
+- **load/store**：
+
+  | 计数器 | 我们（旧默认） | 原厂 | 备注 |
+  | --- | ---: | ---: | --- |
+  | `BEATS_RD_LSC` | 10.3 | 3.67 | |
+  | `BEATS_WR_LSC` | 10.4 | 3.30 | |
+  | `LS_MEM_READ_FULL` | 3.29 | 0.225 | |
+  | `LS_MEM_WRITE_FULL` | 3.40 | 0.705 | |
+  | `LS_MEM_READ_SHORT` | 38.2 | 5.5 | 开 UBO 预载后 16.9 |
+  | `ATTR_ISSUE` | 37.9 | 3.59 | 开 UBO 预载后 16.6 |
+  | `L2_RD_MSG_IN_CU` | 1.79 | 0.015 | |
+  | `L2_SNP_MSG_IN` | 1.87 | 0.096 | |
+
+- **原厂有 pre-pass / HSR buffer，我们没有**：
+
+  | 计数器 | 我们（旧默认） | 原厂 |
+  | --- | ---: | ---: |
+  | `FRAG_PRIMITIVES_OUT_PRE_PASS` | 0 | 0.165 |
+  | `FRAG_WARPS_PRE_PASS` | 0 | 0.40 |
+  | `FRAG_QUADS_HSR_BUF_EZS_UPDATE` | 0 | 6.5 |
+  | `FRAG_MAIN_PASS_STALLED_BY_PRE_…` | 0 | 14.6 |
+
+  `FRAG_SHADER_THREADS` 50.7 对 44.8（1.13 倍）。
+
+- **纹理**：`TEX_CFCH_NUM_DIRECT_PATH_OPERA…` 2.41 对 0.08（R32F 没用 AFBC；2.46 的 `PAN_G2_AFBC_R32` 对应这一项），`BEATS_RD_TEX_EXT` 25.9 对 20.9。
+- **tiler**：`ITER_TILER_ACTIVE` 4.97 对 3.36，`TILER_ACTIVE` 3.72 对 3.19，`PRIMASSY_POS_SHADER_WAIT` 2.41 对 1.94。
+- **CVT 的一个来源**（`fs-48`，`c4c0d3cf`）：我们每个 `textureSize()` 是 `LD_PKA.i64` 读描述符 + `ICMP.v2u16` + `BRANCH` + 两条 `U16_TO_U32` + 两条 `IADD_IMM` + `BRANCH` + 两条 `MOV_IMM`，后面再 `S32_TO_F32`、`FMUL`、`FRCP`；原厂直接从 FAU 读浮点尺寸和算好的倒数（`FMA r3 <- r1, u48, u218; FROUND; FADD u217; FMUL r5 <- r3, u42`）。`fs-48` 里 `U16_TO_U32` 51 条，约 25 处。`PAN_G2_TEX_SIZE_FAU`（默认 0，2.45 给 LOR 做的）能去掉读描述符那一段，TOTK 上没测过。chain152 逐个测这批 LOR 时期默认关的开关（见 §4 下一步）。
+
+**未解决、需要注意（2026-12-12）**
+
+- **2.60 的黑背景截图**：`PAN_G2_UBO_PUSH=1` 带加宽的一张截图背景全黑（2.60），当时没有复现。本节第 1 条给了解释：标题动画在约 84 s 有一次暗帧，原厂驱动同样有；2.60 的 `chain124` 里默认配置也截到过接近全黑的一张。所以这张截图不算 `UBO_PUSH` 的问题。默认开的依据是：回归 36 个 PASS、`vulkan_bdawrite` 三种路径各 2000 帧无坏帧、TOTK 和 LOR 各十几轮无故障。**没有覆盖到的**：没有“同一个 pass 里 GPU 先写 UBO 再读”的合成用例，secondary command buffer 只靠保守清零（`g2_vt_synced`）。画面出问题时先设 `debug.mesa.pan.g2.ubo.push=0` 对照。
+- **默认值的接受**：`ea91cc8` 的三项默认值是按测量结果自行决定的，用户还没有在游戏里验收。
+- **`PANVK_KBASE_INFLIGHT_FRAMES`** 对 LOR 的影响只测到上限（`inflight_limit=2`，`submitstat per_s=120.0`），没有 LOR 上的 fps 差别。
+- **`gpu_mhz`**：§2 的默认轮是 420、开关轮是 412，原因没查清。
+- **`PAN_G2_KBITS`** 的 TOTK 单独效果没测，组合里看不出（§12）。
+- **SFU 增量**：来源是猜想，由 chain153 验证。
+
 ## 3. 差距目前的结论
+
+**TOTK（2.63 的现状，每三角形，`ea91cc8` 默认）**：锁频 412.8 MHz、DDR 顶档下每三角形 `GPU_ACTIVE` 30.28 / 30.79 对原厂 25.0–25.1，约 1.22 倍（旧默认 32.84 / 32.61，约 1.31 倍，2.63 §14）。系统调频器（不锁频）下 21.34 / 20.49 fps 对原厂 22.65 / 22.15。帧时间里游戏线程 CPU 约 25 ms/帧是大头（2.63 §5）。`GPU_ACTIVE` 的剩余差距（2.63 §15，旧默认的计数器）来自指令数（CVT）、写回和 transaction elimination、LSC 读写、原厂的 pre-pass / HSR buffer，以及 tiler。
 
 **已经排除（不是主因）**
 - 片元 shader 静态编译质量：和原厂（主 shader 加 pilot）相比是 1.03 倍。数据在 `fixtures/lor-pipeline-stats-compare.txt`。静态比值的其他说法见 0.5。
@@ -2227,25 +2497,34 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 
 ## 4. 下一步
 
-（阴影依据已更新到 2.35，其余项目保留 2.28、2.29 的记录。）
+（2026-12-12 更新，依据 2.63 §15。2.62 及更早的下一步列表已被替换，修改前的版本在 git 历史中。仍然有效的旧项目列在本节末尾。平板检查单剩余的 MSAA、多 RT、alpha test 等仍见 0.5，等用户决定的项目见 0.6。）
 
-0. **TOTK 每帧 GPU 周期是原厂的 1.5–1.6 倍**（2.57，412.8 MHz、DDR 锁定下 14.1 M 对 8.9 M，21.7 对 27.7 fps）。差的 5.26 M 里片元迭代器 2.59、无迭代器时段 2.06、tiler 0.51。2.58 之后默认配置是 12.8 M（22.6 fps，约 1.45 倍）：`BDA_PUSH` 的屏障加宽对没建过 device address buffer 的设备不再生效（−6%）。片元侧：三个只读 `gl_FragCoord` 的热点 shader 单独跑和原厂持平（1.0–1.15 倍），不是来源；下一步用 `PANVK_G2_SKIP_FS_HASH` 量每个热点 shader 在游戏里的真实开销。我们多着色约 10% 的线程，不是 HSR 剔掉的（开 HSR 后剔除量和原厂一样），来源没查到。无迭代器侧还多约 1.2 M（原厂没有跨队列等待，`CSHWIF0_WAIT_BLOCKED` 6.0 M 对 0.28 M）。
-   - 2.61 之后（折叠和逻辑重建默认开）每 quad `GPU_ACTIVE` 0.527–0.533 对原厂 0.349；指令发射 7.6 对 4.77，其中 CVT 1.30 对 0.545 是最大的一块，FMA 1.35 对 1.13。跨队列等待的上限是每线程 −19%（`barrier.skip=1`，只测量）。下一步按这个顺序：① 用 `PANVK_G2_FS_PROFILE` 的权重算 TOTK 热 shader 执行到的 CVT 指令构成（回放 `sgtotk/nir/` 的 157 个），对着原厂代码（`sgfs3/`）找下一类；② `VAR_TEX_SINGLE`（折叠之后纹理坐标是原始 varying，`pan_nir_opt_var_tex` 现在只在 `bi_use_kraid` 时跑）；③ `UNIFORM_IF` 在 TOTK 上设 0 有 −1.6%，LOR 上 8 和 16 没差别，默认值要不要按内容区分；④ 每帧 51 次 compute dispatch 里的 buffer copy 与屏障等待（`chain127.sh` 按队列对重量）。
-   - **2.62 之后**：④ 做完了。跨队列等待改走共享 scoreboard 令牌、`IRD` 位 4 默认开，每 quad 0.487（1.39 倍），无迭代器时间 0.089 对原厂 0.076，这块基本到头。剩下的 0.138 里片元迭代器占 70%、tiler 迭代器 19%。下一步：⑤ 片元线程多 19%（0.746 对 0.626）：`chain128.sh` 已经在平板上抓了原厂和我们带 / 不带 discard 的 `vulkan_tiles` 命令流（`sgtotk/c128/cap.tgz`，99.8 MB，没拉回），对一下 discard draw 的 HSR / pixel kill / ZS update 标志；⑥ ①–③ 照旧；⑦ tiler 迭代器 0.074 对 0.047 还没有拆过。`PAN_G2_UBO_SPEC`、`PAN_G2_UBO_PUSH` 都量过，不采用（2.62）。
-1. **投影 shader 每线程的指令数。** 2.45 已分别计时：投影 10 个 draw 每帧 2.1 M，深度图 34 个 draw 0.1 M。单独复现里原厂每线程 105 条、我们 164 条，半影外每个 pass 174 µs 对 249 µs。按 2.45 的八类原因改编译器和 panvk，验收用复现的每 pass 时间和游戏里丢 B 的差。深度图那组的候选（没有颜色附件时删掉颜色输出）排在后面。
-2. **`PAN_G2_BDA_PUSH`**：旧值和分支外读取已修（2.37）。剩每个 draw 重新拷；默认开不开等用户决定。它是目前最大的一项已测收益（−7.1%）。
-3. **`CRC_BPP=8` 为什么读变多**（2.29）：先离线看 CRC 无效时的 `force_clean_tile_write` 和预载模式，再决定要不要上平板。
-4. **纹理读偏多**：2.46 查了描述符和每次过滤的读拍数。R32F / RG32F 没用 AFBC 是 direct path 和外部读偏多的来源（`PAN_G2_AFBC_R32=7` 消掉），游戏里 `BEATS_RD_TEX` 只少 0.4–0.5 M，量太小看不出片元时间变化；投影 PS 复现里读拍数 −17% 而时间不变。剩约 3.4 M 拍没有定位，这条线先放下。
-5. 等用户决定的几项见 0.6：五个开关默认开不开、ADPF、在途数。若两轮测得的 5.6–10.5 ms 空档持续存在，GPU 成本追平原厂时约为 40–50 fps（2.30）。
-6. 平板检查单（2.18）剩余项：MSAA、多 RT、alpha test；`CSEL.f32` 结果未记录；第 5、6 步未做。
-7. 2.18 和 2.19 中没修的默认路径问题（0.5），以及 blend shader 的 sample ID（r29）是否要修。
-8. 之前列的 `pow`（`FPOW`）、8 ms 空档时间线两项还没做（2.25、2.19）。
+0. **TOTK 的 CPU 和 GPU 要一起量**（2.63 §5）。帧时间 ≈ 游戏线程 CPU（约 25 ms/帧）+ 等 GPU 的时间。A/B 同时记 CPU 簇频率，帧率只在同一状态内比较，GPU 成本看每三角形计数器。
+1. **CVT 指令是原厂的 2.26 倍**（2.63 §15，旧默认：每三角形 `EXEC_INSTR_CVT` 88.3 对 39.0）。先做 fs-48 的 `textureSize()` 序列：我们每个调用是 `LD_PKA` 读描述符加转换，原厂直接从 FAU 读浮点尺寸和算好的倒数。`PAN_G2_TEX_SIZE_FAU` 能去掉读描述符那一段，TOTK 上没测过。然后是常量搬运（2.63 §3：fs-63 原厂用 127 个 FAU word，我们 120 个；纹理操作每个多两条 MOV）。
+2. **tile 写回 1.59 倍和 transaction elimination**（2.63 §15：`BEATS_WR_TIB` 25.3 对 15.9；`FRAG_TRANS_ELIM` 我们为 0，原厂 0.058，约 24% 的 tile 被跳过）。
+3. **LSC 全宽读写**（2.63 §15：`BEATS_RD_LSC` 10.3 对 3.67，`BEATS_WR_LSC` 10.4 对 3.30，`LS_MEM_READ_FULL` 3.29 对 0.225）。
+4. **原厂的 pre-pass / HSR buffer**（2.63 §15：`FRAG_QUADS_HSR_BUF_EZS_UPDATE` 6.5，`FRAG_MAIN_PASS_STALLED_BY_PRE_…` 14.6；我们全是 0）。
+5. **tiler**（2.63 §15：`ITER_TILER_ACTIVE` 4.97 对 3.36，`TILER_ACTIVE` 3.72 对 3.19）。
+6. **R32F 直连纹理**（2.63 §15：`TEX_CFCH_NUM_DIRECT_PATH_OPERA…` 2.41 对 0.08）。2.46 的 `PAN_G2_AFBC_R32` 在 TOTK 上还没有对应的 A/B。
+7. **chain152（正在跑，结果写进下一节）**：逐个测 LOR 时期默认关的开关在 TOTK 上的效果：`PAN_G2_TEX_SIZE_FAU`、`PILOT`、`ISEL=262143`、`REUSE_TEX_PAIR` + `PRELOAD_DIRECT`、`AFBC_R32=7`、`AFBC_CRC=1` + `CRC_BPP=8`、`KBITS`。
+8. **chain153（正在跑，结果写进下一节）**：`PAN_G2_UBO_PUSH` 位 2（2.63 §14 里 LOR SFU 增量的猜想）。
+
+以下是 2.63 没有涉及的旧项目，保留（原文见括号里的节）：
+
+- 投影 shader 每线程的指令数（2.45）：单独复现里原厂每线程 105 条、我们 164 条；按 2.45 的八类原因改编译器和 panvk。深度图那组排在后面。
+- `PAN_G2_BDA_PUSH`：旧值和分支外读取已修（2.37）。剩每个 draw 重新拷贝；默认开不开等用户决定（0.5、0.6）。
+- `CRC_BPP=8` 为什么读变多（2.29）：先离线看 CRC 无效时的 `force_clean_tile_write` 和预载模式。
+- 纹理读偏多（2.46）：剩约 3.4 M 拍没有定位。
+- TOTK 片元线程多 19%（0.746 对 0.626，2.62 ⑤）：对 discard draw 的 HSR / pixel kill / ZS update 标志。`sgtotk/c128/cap.tgz` 在平板上，没拉回。
+- TOTK tiler 迭代器 0.074 对 0.047（2.62 ⑦）：还没拆过。
+- 2.18、2.19 中没修的默认路径问题（0.5）；blend shader 的 sample ID（r29）是否要修。
+- 之前列的 `pow`（`FPOW`）、8 ms 空档时间线（2.25、2.19）。
 
 ## 5. 实验开关
 
 Android 上的属性名由环境变量名转换而来：全部小写，`_` 换成 `.`，再加 `debug.mesa.` 前缀，例如 `PANVK_G2_HSR` → `debug.mesa.panvk.g2.hsr`。
 
-“默认”列是代码里的默认值（2026-12-09 对 `driver/src` 核对）。其中已默认开的（`SHARED_SB`、`DISPATCH_NOSIG`、`QUIET_SKIP`、`PASS_NOSIG`、`IRD=27`、`BARRIER_SB=3`、`INV_BY_STAGE`、`MEM_GROUP=10`、`EXPERIMENTAL`）是经 A/B 确认的默认路径，不是“不改变行为”的实验开关。
+“默认”列是代码里的默认值（2026-12-09 对 `driver/src` 核对）。其中已默认开的（`SHARED_SB`、`DISPATCH_NOSIG`、`QUIET_SKIP`、`PASS_NOSIG`、`IRD=27`、`BARRIER_SB=3`、`INV_BY_STAGE`、`MEM_GROUP=10`、`EXPERIMENTAL`，以及 2.63 起的 `INFLIGHT_FRAMES=1`、`UBO_PUSH=1`、`BDA_WIDEN_TRACK=1`）是经 A/B 确认的默认路径，不是“不改变行为”的实验开关。
 
 | 开关 | 默认 | 含义 |
 | --- | --- | --- |
@@ -2268,7 +2547,9 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `MALI_G2_REPLAY_GUARD` | 未设 | `replay_nir` 打印每个片元 shader 的 discard 守卫（字、掩码、discard 条数） |
 | `PANVK_G2_VT_NO_FRAG_WAIT` | 0 | 屏障处 tiler 不等 fragment。**不安全**，只用来测量 |
 | `PANVK_KBASE_MAX_INFLIGHT` | 2 | 在途数：`vkQueueSubmit` 返回时这个队列还允许几次提交在跑。2026-12-11 从 1 改成 2（2.53、2.54）。1：每次提交等上一次跑完，界面完全不受游戏影响，LOR 帧率少 30–40%。`-2`：带 signal 的提交等上一个带 signal 的提交。其它负数：不限 |
+| `PANVK_KBASE_INFLIGHT_FRAMES` | **1**（2.63 起，`ea91cc8`） | 0 关闭。n > 0 时在途上限 = n × 上一帧的提交次数（帧以 `QueueSignalReleaseImageANDROID` 为界），不低于 `PANVK_KBASE_MAX_INFLIGHT`，不超过 64；不 present 的程序保持原来的上限。`latstat` 行有 `inflight_limit=`。属性 `debug.mesa.panvk.kbase.inflight.frames`，回退设 0（2.63 §10、§13、§14） |
 | `PANVK_KBASE_FRAME_FENCE` | 1 | 上屏时另建一个带内核私有标志的 fence，系统的帧调度服务（SchedGenius）才接管游戏的 GPU / L3 / DDR 调频（2.56）。2026-12-11 加入并默认开。`0`：不带，系统不接管，LOR 拉通知栏时会掉进慢档。`2`：每个提交 fence 都带，会在 `perf_actuator` 里留脏条目，只作对照。 |
+| `PANVK_KBASE_WAIT_POLL` | 0 | 1：fence 等待者对提交自己的 sync file 先 `poll(fd, 0)`，未完成时直接 `poll()` 这些 fd 的 dup（最多 8 个，≤2 ms 一轮），不等事件线程转发。TOTK 三轮对照无差别；带它的回归 36 个 PASS（exp134）。在途数 16 时事件线程转发延迟 `hop_us` 74–96 µs，没有可省的空间（2.63 §6、§10） |
 | `PANVK_KBASE_GROUP_PRIORITY` | −1 | kbase 组优先级原值：0 高、1 中、2 低；−1 跟随 Vulkan |
 | `PANVK_G2_TIB_SIZE` | **65536**（2.55 起） | 覆盖 tile buffer 大小。0 为不覆盖，默认 32 KiB（2.14）。代码 0 的分支未核对 |
 | `PANVK_KBASE_MEM_SET`、`PANVK_KBASE_MEM_CLR`、`PANVK_KBASE_FLUSH_MODE` | 0 | BO 内存标志、提交结束时的缓存刷新模式。合成测试中差别在 4% 以内 |
@@ -2314,13 +2595,16 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PAN_G2_RA_TIGHT` | 0 | N：片元 shader 寄存器需求只比 32/48 多不到 N 个时封顶再编，溢出少量值换低一档，进编译器 key。LOR 上无收益（2.16） |
 | `PAN_G2_FOLD_FRAG_W` | **1**（2.61 起） | 片元 shader 里 `(x * gl_FragCoord.w) * (1 / gl_FragCoord.w)` 折成 `x`，进编译器 key，只对 v15。0 关闭。见 2.61 |
 | `PAN_G2_LUT3` | **1**（2.61 起） | 至多三个输入的按位表达式按真值表重建，进编译器 key，只对 v15。0 关闭。见 2.61 |
+| `PAN_G2_KBITS` | 0 | 编译器里的已知低位常量折叠（`compiler/pan_nir_g2_kbits.c`，进编译器 key）。TOTK 离线 157 个 shader 65 310 → 64 626 条（−1.05%）。游戏里组合中看不出单独效果，保持关（2.63 §4、§12） |
 | `PAN_G2_UBO_SPEC` | 0 | 位 0 片元、位 1 其它阶段：句柄和偏移都是常量的 `load_ubo` 标成可推测，select 就能拍平包着它的分支；位 2 只标读了不止一处的字。进编译器 key，只对 v15。游戏里没有收益（2.62） |
 | `PAN_G2_NO_ATEST` | 0 | 位 0：无 discard 的片元 shader 不发 `ATEST`；位 1：有 discard 的也不发；位 2：只在管线状态确定 alpha-to-coverage 关时；位 3：有 discard 的把 `ATEST` 提到最后一个 discard 之后。`debug.mesa.panvk.g2.diagnostics=1` 时 `bufwstat` 行有 `noatest=…/a2c…/late…`。见 2.61 |
 | `PAN_G2_ISEL` 位 17、18 | 0 | 位 17（131072）：两条同种 `FMIN` / `FMAX` 合成三输入 min3 / max3；位 18 交换两个操作码，只用来验证映射。见 2.61 |
 | `PAN_G2_UNIFORM_IF` | **8**（2.55 起） | N：条件 uniform、分支体至少 N 条指令的 if 不拍平，进编译器 key。LOR（DDR 锁频）每帧 GPU_ACTIVE −4.4%（2.26）；TOTK 的 `7a11f887` 因此留了 12 个同条件的小分支，单独跑慢 18%（2.60） |
 | `PAN_G2_HOIST` | 0 | 位 0 片元、位 1 其它阶段：分支里重复的 uniform 值提到入口块再合并，进编译器 key。LOR 上无收益（2.15） |
 | `PAN_G2_BDA_PUSH` | **5**（2.55 起） | push constant 指针常量预载进 FAU：位 0 片元、位 1 顶点、位 2 允许分支里的读取（只限无条件读取的首尾字节之间），位 3 去掉这个范围限制（只用于测量）。会写内存的 shader 不提升。LOR 锁 DDR 后 `=5` 是 −7.1%（2.28，范围规则之前测的）；旧值和分支外读取已修（2.37）。配套的屏障加宽只在建过 `SHADER_DEVICE_ADDRESS` buffer 的设备上生效（2.58） |
+| `PANVK_G2_BDA_WIDEN_TRACK` | **1**（2.63 起，`ea91cc8`） | 屏障加宽只在源可能写到被预载 buffer 时做：设备记粘性标志 `g2_ubo_storage_seen`，transfer 按目标用途（`g2_xfer_dst`）判断，compute 和写内存的片元 shader 同理。`bufwstat` 行有 `ubobufs=`。属性 `debug.mesa.panvk.g2.bda.widen.track`，回退设 0（2.63 §2、§14） |
 | `PANVK_G2_BDA_WIDEN_ALWAYS` | 0 | 1 = 屏障加宽对所有设备生效（2.58 之前的行为），只用于对照 |
+| `PAN_G2_UBO_PUSH` | **1**（2.63 起） | 句柄和偏移都是常量的 32 位 `load_ubo` 改成 FAU 提升字，每个 draw 由命令流从绑定的 buffer 拷贝（和 `PAN_G2_BDA_PUSH` 共用 `fau.promo[]`）。位 0 片元、位 1 顶点。位 2（值 4）：被预载的 load 所在的 `if` 不拍平，由 exp138 加入，目前在工作树未提交，chain153 验证中。属性 `debug.mesa.pan.g2.ubo.push`，回退设 0（2.60、2.63 §2、§14） |
 | `PAN_G2_LINK_VARY` | 0 | 1：VS 和 FS 一起编译时删掉 FS 不读的 VS 输出（进编译器缓存 key）。LOR 上帧时间不变（2.22） |
 | `PAN_G2_GCM_VN` | **4**（2.55 起） | 位 0 片元、位 1 其它阶段：`bi_optimize_late` 里的 `nir_opt_gcm` 打开值编号，兄弟块里相同的值合并到最近的公共支配块（进编译器缓存 key）。LOR 每帧 GPU_ACTIVE −8.3%，TOTK 未测（2.25） |
 | `PAN_G2_PRELOAD_DIRECT` | 0 | v15 片元 shader 直接用 r0–r4 里的输入，不在开头搬寄存器；blend shader 的寄存器约定一起变，进编译器 key。LOR 帧率不变（2.18、2.20） |
@@ -2331,6 +2615,9 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PAN_G2_PILOT` | 0 | 位 0 = 片元 shader：只依赖 FAU 字的整数/布尔表达式摘出来，每个 draw 在命令流里求值。需要 `PAN_G2_BDA_PUSH`，进编译器缓存 key，只对 v15。字按能删掉的指令数排名（2.43 D；2.42 D） |
 | `PAN_G2_PILOT_CHECK` | 0 | N：改写 shader 之前用 N 组随机 FAU 字在 CPU 上比对 pilot 程序和 NIR 表达式，不一致就不改该 shader。只用于调试和回放（2.42 D） |
 | `PAN_G2_IDVS_SPEC` | **1**（2.55 起） | 1 时顶点 shader 的三份统一 IDVS 拷贝各自专门化（常量替换遍历整个 if），进编译器缓存 key 的 flags 位 16。关着时二进制逐字节不变。LOR 上顶点侧变轻、整帧不变（2.40） |
+| `PANVK_G2_CLEAR_MERGE` | 0 | pass 里第一个 draw 之前的整幅、全层 `vkCmdClearAttachments` 并进 pass 的 clear。TOTK 两轮每三角形 `GPU_ACTIVE` 33.39 / 32.18 → 32.94 / 32.79（在噪声内），默认不开（2.63 §8） |
+| `PANVK_G2_PK` | 0 | 测量用：按原厂抓包的 pixel kill 模式设 draw 和颜色预载（位 0–3）。TOTK 线程数和 `GPU_ACTIVE` 不动（2.63 §8） |
+| `PANVK_G2_FSREQ` | 0 | 位 0：颜色附件的片元没有输出时，该附件不再让 shader 成为必需；带颜色附件的 pass 里只清深度 / 模板的 `vkCmdClearAttachments` 不再起片元线程。平板验证没做完，默认关（2.63 §8） |
 | `BDAWRITE_PILOT` | — | `vulkan_bdawrite` 的环境变量，不是驱动属性。1 时片元 shader 做 13 种整数测试，和 `BDAWRITE_OUTSIDE` 互斥（2.42 E） |
 
 代码中存在、文档没有记录用途的诊断开关（未核实，这里只列名字，不说明含义）：`PANVK_G2_AFBC_DROP`、`PANVK_G2_FLAGS0_XOR`、`PANVK_G2_RT_XOR0/1/2`、`PANVK_G2_LOG_ALLOC`、`PANVK_G2_LOG_MODS`（2.43 B 用它打印图像 modifier）、`PANVK_G2_LOG_RT`、`PANVK_G2_LOG_SHADERS`、`PANVK_G2_TRACE`、`PAN_G2_TD_DEBUG`。
