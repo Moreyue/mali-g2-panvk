@@ -95,6 +95,24 @@ void pan_kmod_kbase_sync_submitted(const uint32_t *handles, unsigned count, uint
 void pan_kmod_kbase_sync_signal_submitted(const uint32_t *handles, const uint64_t *gens,
                                           unsigned count);
 void pan_kmod_kbase_sync_attach_fd(const uint32_t *handles, unsigned count, int fd);
+/* Diagnostics (PANVK_G2_DIAGNOSTICS): how long a fence wait takes to notice a finished
+ * submission. Reads and clears the counters. */
+enum pan_kmod_kbase_lat {
+   PAN_KMOD_KBASE_LAT_WAITS,     /* fence waits that had to sleep */
+   PAN_KMOD_KBASE_LAT_WAIT_NS,   /* time they slept */
+   PAN_KMOD_KBASE_LAT_HOPS,      /* of those, woken by the event thread's signal */
+   PAN_KMOD_KBASE_LAT_HOP_NS,    /* from that signal to the waiter running again */
+   PAN_KMOD_KBASE_LAT_HOP_MAX,
+   PAN_KMOD_KBASE_LAT_EVTS,      /* submissions the event thread collected with a sync file */
+   PAN_KMOD_KBASE_LAT_EVT_NS,    /* from the kernel signaling the sync file to the collection */
+   PAN_KMOD_KBASE_LAT_EVT_MAX,
+   PAN_KMOD_KBASE_LAT_CSFWAITS,  /* waits for a submission of a group that had to sleep */
+   PAN_KMOD_KBASE_LAT_CSFWAIT_NS,
+   PAN_KMOD_KBASE_LAT_POLLHITS,  /* fence waits that saw the sync file themselves (WAIT_POLL) */
+   PAN_KMOD_KBASE_LAT_COUNT,
+};
+void pan_kmod_kbase_lat_stats(uint64_t out[PAN_KMOD_KBASE_LAT_COUNT]);
+
 /* One sync file for all of handles: -1 when all are signaled, -2 when one of them has no sync
  * file to stand for it (not submitted yet, or submitted without one). */
 int pan_kmod_kbase_sync_merged_fd(const uint32_t *handles, unsigned count);

@@ -75,6 +75,30 @@ DEBUG_GET_ONCE_NUM_OPTION(kbase_import_group, "PANVK_G2_IMPORT_GROUP", 0)
  * frame was queued with). 0: none. */
 DEBUG_GET_ONCE_NUM_OPTION(kbase_frame_fence, "PANVK_KBASE_FRAME_FENCE", 1)
 
+/* PANVK_KBASE_WAIT_POLL (default 0): a fence wait looks at the sync file of the submission
+ * itself and sleeps in poll() on it. Otherwise it sleeps until the event thread has been woken
+ * by that sync file, has run the completion and has signaled the object: two wakeups in a row
+ * where one does. A game that submits and waits several times a frame pays that every time. */
+DEBUG_GET_ONCE_NUM_OPTION(kbase_wait_poll, "PANVK_KBASE_WAIT_POLL", 0)
+
+static uint64_t kb_lat[PAN_KMOD_KBASE_LAT_COUNT];
+
+static inline void
+kb_lat_add(enum pan_kmod_kbase_lat n, enum pan_kmod_kbase_lat sum, int max, uint64_t ns)
+{
+   __atomic_fetch_add(&kb_lat[n], 1, __ATOMIC_RELAXED);
+   __atomic_fetch_add(&kb_lat[sum], ns, __ATOMIC_RELAXED);
+   if (max >= 0 && ns > __atomic_load_n(&kb_lat[max], __ATOMIC_RELAXED))
+      __atomic_store_n(&kb_lat[max], ns, __ATOMIC_RELAXED);
+}
+
+void
+pan_kmod_kbase_lat_stats(uint64_t out[PAN_KMOD_KBASE_LAT_COUNT])
+{
+   for (unsigned i = 0; i < PAN_KMOD_KBASE_LAT_COUNT; i++)
+      out[i] = __atomic_exchange_n(&kb_lat[i], 0, __ATOMIC_RELAXED);
+}
+
 /* ---- kbase UAPI, recovered by measurement ------------------------------------------------- */
 
 #define KBASE_IOCTL_TYPE 0x80
@@ -1012,6 +1036,8 @@ struct ks_obj {
     * group can wait for it on the GPU (pan_kmod_kbase_sync_csf_wait_seq). */
    const void *csf_group;
    uint64_t csf_seq;
+   /* Diagnostics: when the event thread signaled it, 0 otherwise. */
+   uint64_t signal_ns;
    /* Changes with every state change, so a completion can tell that the object it was to
     * signal has since been reset, re-submitted or recycled (ks_gen_next). */
    uint64_t gen;
@@ -1061,8 +1087,11 @@ ks_set_state(struct ks_obj *o, uint8_t state, int fd)
    o->external = false;
    o->fd = fd;
    o->csf_group = NULL;
+   o->signal_ns = 0;
    o->gen = ++ks_gen_next;
 }
+
+static uint64_t ks_now(void);
 
 static int
 ks_create(struct util_sync_provider *p, uint32_t flags, uint32_t *handle)
@@ -1165,8 +1194,11 @@ pan_kmod_kbase_sync_signal_submitted(const uint32_t *handles, const uint64_t *ge
       struct ks_obj *o = ks_get(handles[i]);
       /* Not ours any more: the application reset it, a later submission signals it, or the
        * handle now names another object. A syncobj would have dropped our fence the same way. */
-      if (o && o->gen == gens[i])
+      if (o && o->gen == gens[i]) {
          ks_set_state(o, KS_SIGNALED, -1);
+         if (debug_get_option_kbase_g2_diagnostics())
+            o->signal_ns = ks_now();
+      }
    }
    pthread_cond_broadcast(&ks_cond);
    pthread_mutex_unlock(&ks_lock);
@@ -1231,6 +1263,23 @@ struct ks_sync_merge_data {
 };
 #define KS_SYNC_IOC_MERGE _IOWR('>', 3, struct ks_sync_merge_data)
 
+struct ks_sync_fence_info {
+   char obj_name[32];
+   char driver_name[32];
+   int32_t status;
+   uint32_t flags;
+   uint64_t timestamp_ns;
+};
+struct ks_sync_file_info {
+   char name[32];
+   int32_t status;
+   uint32_t flags;
+   uint32_t num_fences;
+   uint32_t pad;
+   uint64_t sync_fence_info;
+};
+#define KS_SYNC_IOC_FILE_INFO _IOWR('>', 4, struct ks_sync_file_info)
+
 int
 pan_kmod_kbase_sync_merged_fd(const uint32_t *handles, unsigned count)
 {
@@ -1280,10 +1329,16 @@ ks_wait_locked(uint32_t *handles, unsigned n, int64_t timeout_nsec, unsigned fla
 {
    const bool all = flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL;
    const bool available = flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_AVAILABLE;
+   const bool diag = debug_get_option_kbase_g2_diagnostics();
+   const bool wait_poll = debug_get_option_kbase_wait_poll() & 1;
+   uint64_t slept_from = 0;
 
    for (;;) {
       unsigned done = 0, first = UINT32_MAX;
-      bool external = false;
+      bool external = false, saw = false;
+      uint64_t signal_ns = 0;
+      struct pollfd own[8];
+      unsigned nr_own = 0;
       for (unsigned i = 0; i < n; i++) {
          struct ks_obj *o = ks_get(handles[i]);
          if (!o)
@@ -1294,19 +1349,66 @@ ks_wait_locked(uint32_t *handles, unsigned n, int64_t timeout_nsec, unsigned fla
                ks_set_state(o, KS_SIGNALED, -1);
             else
                external = true;
+         } else if (wait_poll && !available && o->state == KS_SUBMITTED && o->fd >= 0) {
+            /* The sync file of our own submission: signaled there means finished, whether
+             * the event thread has got to it or not. Its completion finds the generation
+             * changed and leaves the object alone. */
+            struct pollfd pfd = {.fd = o->fd, .events = POLLIN};
+            if (poll(&pfd, 1, 0) > 0) {
+               ks_set_state(o, KS_SIGNALED, -1);
+               saw = true;
+            } else if (nr_own < ARRAY_SIZE(own)) {
+               own[nr_own++] = pfd;
+            }
          }
          if (o->state == KS_SIGNALED || (available && o->state == KS_SUBMITTED)) {
             done++;
             first = MIN2(first, i);
+            signal_ns = MAX2(signal_ns, o->signal_ns);
          }
+      }
+      if (saw) {
+         pthread_cond_broadcast(&ks_cond);
+         if (diag)
+            __atomic_fetch_add(&kb_lat[PAN_KMOD_KBASE_LAT_POLLHITS], 1, __ATOMIC_RELAXED);
       }
       if (all ? done == n : done > 0) {
          if (first_signaled)
             *first_signaled = first == UINT32_MAX ? 0 : first;
+         if (slept_from) {
+            const uint64_t now = ks_now();
+            kb_lat_add(PAN_KMOD_KBASE_LAT_WAITS, PAN_KMOD_KBASE_LAT_WAIT_NS, -1,
+                       now - slept_from);
+            if (signal_ns >= slept_from && now >= signal_ns)
+               kb_lat_add(PAN_KMOD_KBASE_LAT_HOPS, PAN_KMOD_KBASE_LAT_HOP_NS,
+                          PAN_KMOD_KBASE_LAT_HOP_MAX, now - signal_ns);
+         }
          return 0;
       }
       if (timeout_nsec != INT64_MAX && (uint64_t)timeout_nsec <= ks_now())
          return -ETIME;
+      if (diag && !slept_from)
+         slept_from = ks_now();
+      if (nr_own && !external) {
+         /* Sleep on the sync files, without the lock. Whatever else can end the wait (a
+          * signal from the application, a reset) is picked up within two milliseconds. */
+         int ms = 2;
+         if (timeout_nsec != INT64_MAX) {
+            const uint64_t now = ks_now();
+            const uint64_t left = (uint64_t)timeout_nsec > now ? (uint64_t)timeout_nsec - now : 0;
+            ms = MIN2((left + 999999ull) / 1000000ull, 2);
+         }
+         for (unsigned i = 0; i < nr_own; i++)
+            own[i].fd = dup(own[i].fd);
+         pthread_mutex_unlock(&ks_lock);
+         poll(own, nr_own, ms);
+         for (unsigned i = 0; i < nr_own; i++) {
+            if (own[i].fd >= 0)
+               close(own[i].fd);
+         }
+         pthread_mutex_lock(&ks_lock);
+         continue;
+      }
       if (external) {
          /* An imported sync file signals without telling anyone: look again in a millisecond. */
          const uint64_t next = MIN2((uint64_t)timeout_nsec, ks_now() + 1000000ull);
@@ -2619,6 +2721,20 @@ kbase_csf_thread(void *arg)
       pthread_mutex_unlock(&c->lock);
 
       for (unsigned i = 0; i < n; i++) {
+         if (fin[i].fence_fd >= 0 && debug_get_option_kbase_g2_diagnostics()) {
+            struct ks_sync_fence_info fi[4];
+            struct ks_sync_file_info info = {.num_fences = ARRAY_SIZE(fi),
+                                             .sync_fence_info = (uintptr_t)fi};
+            if (!ioctl(fin[i].fence_fd, KS_SYNC_IOC_FILE_INFO, &info) && info.num_fences) {
+               uint64_t at = 0;
+               for (unsigned f = 0; f < MIN2(info.num_fences, ARRAY_SIZE(fi)); f++)
+                  at = MAX2(at, fi[f].timestamp_ns);
+               const uint64_t now = ks_now();
+               if (at && now >= at)
+                  kb_lat_add(PAN_KMOD_KBASE_LAT_EVTS, PAN_KMOD_KBASE_LAT_EVT_NS,
+                             PAN_KMOD_KBASE_LAT_EVT_MAX, now - at);
+            }
+         }
          if (fin[i].fence_fd >= 0)
             close(fin[i].fence_fd);
          if (fin[i].done)
@@ -3001,14 +3117,21 @@ pan_kmod_kbase_csf_wait(struct pan_kmod_kbase_csf_group *g, uint64_t seq, int64_
    struct kbase_csf_dev *c = g->kdev->csfq;
    bool done = false;
 
+   uint64_t slept_from = 0;
+
    pthread_mutex_lock(&c->lock);
    if (!seq)
       seq = g->next_seq - 1;
    for (;;) {
       if (g->done_seq >= seq) {
          done = true;
+         if (slept_from)
+            kb_lat_add(PAN_KMOD_KBASE_LAT_CSFWAITS, PAN_KMOD_KBASE_LAT_CSFWAIT_NS, -1,
+                       ks_now() - slept_from);
          break;
       }
+      if (!slept_from && debug_get_option_kbase_g2_diagnostics())
+         slept_from = ks_now();
       if (abs_timeout_ns == INT64_MAX) {
          pthread_cond_wait(&c->cond, &c->lock);
          continue;

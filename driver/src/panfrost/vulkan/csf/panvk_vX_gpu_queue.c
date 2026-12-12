@@ -1648,6 +1648,21 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      rec[PANVK_G2_REC_SBW_CAP] / secs, rec[PANVK_G2_REC_SBW_OVER] / secs,
                      rec[PANVK_G2_REC_SBW_BLOCK] / secs, rec[PANVK_G2_REC_SBW_END] / secs,
                      rec[PANVK_G2_REC_SBW_E7] / secs);
+      uint64_t lat[PAN_KMOD_KBASE_LAT_COUNT];
+      pan_kmod_kbase_lat_stats(lat);
+      panvk_g2_trace("latstat per_s waits=%.0f wait_ms=%.2f hops=%.0f hop_us=%.0f max_hop_us=%.0f "
+                     "evts=%.0f evt_us=%.0f max_evt_us=%.0f csfwaits=%.0f csfwait_ms=%.2f "
+                     "pollhits=%.0f",
+                     lat[PAN_KMOD_KBASE_LAT_WAITS] / secs,
+                     lat[PAN_KMOD_KBASE_LAT_WAIT_NS] / 1e6 / MAX2(lat[PAN_KMOD_KBASE_LAT_WAITS], 1),
+                     lat[PAN_KMOD_KBASE_LAT_HOPS] / secs,
+                     lat[PAN_KMOD_KBASE_LAT_HOP_NS] / 1e3 / MAX2(lat[PAN_KMOD_KBASE_LAT_HOPS], 1),
+                     lat[PAN_KMOD_KBASE_LAT_HOP_MAX] / 1e3, lat[PAN_KMOD_KBASE_LAT_EVTS] / secs,
+                     lat[PAN_KMOD_KBASE_LAT_EVT_NS] / 1e3 / MAX2(lat[PAN_KMOD_KBASE_LAT_EVTS], 1),
+                     lat[PAN_KMOD_KBASE_LAT_EVT_MAX] / 1e3, lat[PAN_KMOD_KBASE_LAT_CSFWAITS] / secs,
+                     lat[PAN_KMOD_KBASE_LAT_CSFWAIT_NS] / 1e6 /
+                        MAX2(lat[PAN_KMOD_KBASE_LAT_CSFWAITS], 1),
+                     lat[PAN_KMOD_KBASE_LAT_POLLHITS] / secs);
       last_report = exit_ns;
       n = sig = inside = blocked = between = max_between = max_inside = 0;
       extwait = extwaits = max_extwait = 0;
