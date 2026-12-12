@@ -702,10 +702,10 @@ DEBUG_GET_ONCE_BOOL_OPTION(g2_bda_widen_always, "PANVK_G2_BDA_WIDEN_ALWAYS", fal
 /* PANVK_G2_BDA_WIDEN_NEVER (debug.mesa.panvk.g2.bda.widen.never): measurement only, a buffer
  * written by a fragment or compute job right before a barrier may be copied too early. */
 DEBUG_GET_ONCE_BOOL_OPTION(g2_bda_widen_never, "PANVK_G2_BDA_WIDEN_NEVER", false)
-/* PANVK_G2_BDA_WIDEN_TRACK (debug.mesa.panvk.g2.bda.widen.track, default 0, experiment): a
+/* PANVK_G2_BDA_WIDEN_TRACK (debug.mesa.panvk.g2.bda.widen.track, default 1): a
  * barrier is only widened when one of its source subqueues has had buffer-writing work
  * recorded since the vertex/tiler subqueue last waited for it (state.g2_vt_synced). */
-DEBUG_GET_ONCE_BOOL_OPTION(g2_bda_widen_track, "PANVK_G2_BDA_WIDEN_TRACK", false)
+DEBUG_GET_ONCE_BOOL_OPTION(g2_bda_widen_track, "PANVK_G2_BDA_WIDEN_TRACK", true)
 
 static void
 g2_bda_push_widen_dst(struct panvk_cmd_buffer *cmdbuf,

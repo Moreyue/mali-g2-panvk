@@ -797,6 +797,7 @@ panvk_QueueSignalReleaseImageANDROID(VkQueue queue, uint32_t waitSemaphoreCount,
                                      int *pNativeFenceFd)
 {
    panvk_g2_adpf_frame();
+   __atomic_fetch_add(&panvk_g2_present_count, 1, __ATOMIC_RELAXED);
 
    /* The frame's own fence for the system frame governor, taken before the common code
     * consumes the semaphores. It signals with the same GPU work as the one it replaces. */

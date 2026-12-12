@@ -1553,6 +1553,14 @@ panvk_kbase_csf_done(void *data, bool ok)
  * application overlap with the recording of the next. -2: a signalling submission waits for the
  * previous signalling one. Negative otherwise: no limit. */
 DEBUG_GET_ONCE_NUM_OPTION(kbase_max_inflight, "PANVK_KBASE_MAX_INFLIGHT", 2)
+/* PANVK_KBASE_INFLIGHT_FRAMES=<n> (default 1, 0 off): count the in-flight limit in frames. The
+ * limit becomes n times the number of submissions the previous frame made (frames end where an
+ * image goes back to the window), never below PANVK_KBASE_MAX_INFLIGHT and never above 64. A
+ * game that submits twice a frame keeps the limit it has; one that submits a dozen times a
+ * frame is no longer held to two of those pieces, which made it wait inside vkQueueSubmit for
+ * work it would overlap with. Without presents the limit stays PANVK_KBASE_MAX_INFLIGHT. */
+DEBUG_GET_ONCE_NUM_OPTION(kbase_inflight_frames, "PANVK_KBASE_INFLIGHT_FRAMES", 1)
+static unsigned g2_inflight_limit;
 
 /* Diagnostics: where the submitting thread's time goes. blocked = waiting for an earlier
  * submission under the in-flight limit, inside = the whole submit call, between = time the
@@ -1652,7 +1660,7 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
       pan_kmod_kbase_lat_stats(lat);
       panvk_g2_trace("latstat per_s waits=%.0f wait_ms=%.2f hops=%.0f hop_us=%.0f max_hop_us=%.0f "
                      "evts=%.0f evt_us=%.0f max_evt_us=%.0f csfwaits=%.0f csfwait_ms=%.2f "
-                     "pollhits=%.0f",
+                     "pollhits=%.0f inflight_limit=%u",
                      lat[PAN_KMOD_KBASE_LAT_WAITS] / secs,
                      lat[PAN_KMOD_KBASE_LAT_WAIT_NS] / 1e6 / MAX2(lat[PAN_KMOD_KBASE_LAT_WAITS], 1),
                      lat[PAN_KMOD_KBASE_LAT_HOPS] / secs,
@@ -1662,7 +1670,7 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      lat[PAN_KMOD_KBASE_LAT_EVT_MAX] / 1e3, lat[PAN_KMOD_KBASE_LAT_CSFWAITS] / secs,
                      lat[PAN_KMOD_KBASE_LAT_CSFWAIT_NS] / 1e6 /
                         MAX2(lat[PAN_KMOD_KBASE_LAT_CSFWAITS], 1),
-                     lat[PAN_KMOD_KBASE_LAT_POLLHITS] / secs);
+                     lat[PAN_KMOD_KBASE_LAT_POLLHITS] / secs, g2_inflight_limit);
       last_report = exit_ns;
       n = sig = inside = blocked = between = max_between = max_inside = 0;
       extwait = extwaits = max_extwait = 0;
@@ -1809,13 +1817,28 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
                                  (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec + 3000000000ll);
       }
       queue->kbase_frame_seq = seq;
-   } else if (max_inflight >= 0 && seq > (uint64_t)max_inflight) {
-      struct timespec ts;
-      clock_gettime(CLOCK_MONOTONIC, &ts);
-      pan_kmod_kbase_csf_wait(queue->kbase_group, seq - max_inflight,
-                              (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec + 3000000000ll);
-      if (panvk_g2_diagnostics)
-         g2_blocked_ns += g2_now_ns() - ((uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec);
+   } else if (max_inflight >= 0) {
+      uint64_t limit = max_inflight;
+      const uint64_t frames = MAX2(debug_get_option_kbase_inflight_frames(), 0);
+      if (frames) {
+         const uint32_t present = __atomic_load_n(&panvk_g2_present_count, __ATOMIC_RELAXED);
+         if (present != queue->kbase_present_id) {
+            queue->kbase_present_id = present;
+            queue->kbase_prev_frame_subs = queue->kbase_frame_subs;
+            queue->kbase_frame_subs = 0;
+         }
+         queue->kbase_frame_subs++;
+         limit = MAX2(limit, MIN2(frames * queue->kbase_prev_frame_subs, 64));
+      }
+      g2_inflight_limit = limit; /* for the statistics line only */
+      if (seq > limit) {
+         struct timespec ts;
+         clock_gettime(CLOCK_MONOTONIC, &ts);
+         pan_kmod_kbase_csf_wait(queue->kbase_group, seq - limit,
+                                 (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec + 3000000000ll);
+         if (panvk_g2_diagnostics)
+            g2_blocked_ns += g2_now_ns() - ((uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec);
+      }
    }
 
    if (PANVK_DEBUG(SYNC) || PANVK_DEBUG(TRACE)) {

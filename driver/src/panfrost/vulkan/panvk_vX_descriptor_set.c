@@ -718,8 +718,19 @@ panvk_per_arch(ResetDescriptorPool)(VkDevice _device, VkDescriptorPool _pool,
 {
    VK_FROM_HANDLE(panvk_descriptor_pool, pool, _pool);
 
-   for (uint32_t i = 0; i < pool->max_sets; i++)
-      panvk_desc_pool_free_set(pool, &pool->sets[i]);
+   /* Only the sets in use: a game that resets a large pool every frame otherwise pays for
+    * every slot the pool could hold. The last word of ~free_sets can have bits past
+    * max_sets, hence the bound check. */
+   const unsigned words = BITSET_WORDS(pool->max_sets);
+   for (unsigned w = 0; w < words; w++) {
+      BITSET_WORD used = ~pool->free_sets[w];
+      while (used) {
+         const uint32_t i = w * BITSET_WORDBITS + (ffs(used) - 1);
+         used &= used - 1;
+         if (i < pool->max_sets)
+            panvk_desc_pool_free_set(pool, &pool->sets[i]);
+      }
+   }
 
    BITSET_SET_COUNT(pool->free_sets, 0, pool->max_sets);
    return VK_SUCCESS;

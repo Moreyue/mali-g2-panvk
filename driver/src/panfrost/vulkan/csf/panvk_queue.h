@@ -87,6 +87,11 @@ struct panvk_gpu_queue {
    bool kbase_lost;
    /* Last submission that signalled something (a frame end, usually), for the frame throttle. */
    uint64_t kbase_frame_seq;
+   /* PANVK_KBASE_INFLIGHT_FRAMES: the present count at the last submission, submissions since
+    * then, and how many the frame before made. */
+   uint32_t kbase_present_id;
+   uint32_t kbase_frame_subs;
+   uint32_t kbase_prev_frame_subs;
 
    struct panvk_tiler_heap tiler_heap;
    struct panvk_desc_ringbuf render_desc_ringbuf;

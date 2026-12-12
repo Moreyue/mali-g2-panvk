@@ -83,6 +83,8 @@ extern unsigned long panvk_g2_rec_stats[PANVK_G2_REC_COUNT];
 unsigned panvk_g2_fsreq(void);
 /* Diagnostics: buffers created with uniform usage, [1] those that also have storage usage. */
 extern unsigned panvk_g2_ubo_buffers[2];
+/* Images handed back to the window, counted for PANVK_KBASE_INFLIGHT_FRAMES. */
+extern unsigned panvk_g2_present_count;
 
 static inline void
 panvk_g2_rec_stat(enum panvk_g2_rec_stat stat)
