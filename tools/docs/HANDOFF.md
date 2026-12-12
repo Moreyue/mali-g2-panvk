@@ -2411,7 +2411,7 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 
     +30%，离原厂约 7%。DDR 不锁时两边的每三角形周期都比锁频时高（原厂 25 → 30），我们相对原厂 1.29 倍。
   - LOR 979.2 MHz、DDR 锁定，四轮都是 59.99–60.00 fps（上限）：20 s 的 `GPU_ACTIVE` 旧 5252 / 5256 M，新 5324 / 5289 M（+1.4% / +0.6%）；`EXEC_INSTR_SFU` 1876 → 2114 M（+12.6%），`EXEC_INSTR_CVT` +1.7%，`EXEC_INSTR_FMA` +0.9%，`ATTR_ISSUE` −10.6%。诊断轮 `inflight_limit=2`、每秒 120 次提交，LOR 的在途上限没变；增量全部来自 UBO 预载。
-- LOR 的 SFU 增量是猜想（未验证）：预载以后 `load_ubo` 变成 FAU 字，原来因为里面有 `load_ubo` 而没被 `nir_opt_peephole_select` 拍平的 `if` 现在被拍平，分支里别的计算（`FRCP` 等）每个片元都跑。exp138 给 `PAN_G2_UBO_PUSH` 加了位 2（值 4）：被预载的 load 直接所在的 `if` 标成不拍平。这一项由 chain153 验证中。
+- LOR 的 SFU 增量原因没找到。当时的猜想（预载以后包着 `load_ubo` 的 `if` 被 `nir_opt_peephole_select` 拍平）读代码不成立，为它加的位 2 没有提交，见 2.64 第 1 条。
 
 **15. 和原厂逐项对计数器（每三角形；我们为旧默认 chain149 d1 组，原厂为 a412v1，同场景 412.8 MHz）**
 
@@ -2507,7 +2507,7 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 5. **tiler**（2.63 §15：`ITER_TILER_ACTIVE` 4.97 对 3.36，`TILER_ACTIVE` 3.72 对 3.19）。
 6. **R32F 直连纹理**（2.63 §15：`TEX_CFCH_NUM_DIRECT_PATH_OPERA…` 2.41 对 0.08）。2.46 的 `PAN_G2_AFBC_R32` 在 TOTK 上还没有对应的 A/B。
 7. **chain152（正在跑，结果写进下一节）**：逐个测 LOR 时期默认关的开关在 TOTK 上的效果：`PAN_G2_TEX_SIZE_FAU`、`PILOT`、`ISEL=262143`、`REUSE_TEX_PAIR` + `PRELOAD_DIRECT`、`AFBC_R32=7`、`AFBC_CRC=1` + `CRC_BPP=8`、`KBITS`。
-8. **chain153（正在跑，结果写进下一节）**：`PAN_G2_UBO_PUSH` 位 2（2.63 §14 里 LOR SFU 增量的猜想）。
+8. `PAN_G2_UBO_PUSH` 位 2 已撤掉（2.64 第 1 条）；LOR 上 UBO 预载之后 SFU +12.6% 的原因还没找到。
 
 以下是 2.63 没有涉及的旧项目，保留（原文见括号里的节）：
 
@@ -2604,7 +2604,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PAN_G2_BDA_PUSH` | **5**（2.55 起） | push constant 指针常量预载进 FAU：位 0 片元、位 1 顶点、位 2 允许分支里的读取（只限无条件读取的首尾字节之间），位 3 去掉这个范围限制（只用于测量）。会写内存的 shader 不提升。LOR 锁 DDR 后 `=5` 是 −7.1%（2.28，范围规则之前测的）；旧值和分支外读取已修（2.37）。配套的屏障加宽只在建过 `SHADER_DEVICE_ADDRESS` buffer 的设备上生效（2.58） |
 | `PANVK_G2_BDA_WIDEN_TRACK` | **1**（2.63 起，`ea91cc8`） | 屏障加宽只在源可能写到被预载 buffer 时做：设备记粘性标志 `g2_ubo_storage_seen`，transfer 按目标用途（`g2_xfer_dst`）判断，compute 和写内存的片元 shader 同理。`bufwstat` 行有 `ubobufs=`。属性 `debug.mesa.panvk.g2.bda.widen.track`，回退设 0（2.63 §2、§14） |
 | `PANVK_G2_BDA_WIDEN_ALWAYS` | 0 | 1 = 屏障加宽对所有设备生效（2.58 之前的行为），只用于对照 |
-| `PAN_G2_UBO_PUSH` | **1**（2.63 起） | 句柄和偏移都是常量的 32 位 `load_ubo` 改成 FAU 提升字，每个 draw 由命令流从绑定的 buffer 拷贝（和 `PAN_G2_BDA_PUSH` 共用 `fau.promo[]`）。位 0 片元、位 1 顶点。位 2（值 4）：被预载的 load 所在的 `if` 不拍平，由 exp138 加入，目前在工作树未提交，chain153 验证中。属性 `debug.mesa.pan.g2.ubo.push`，回退设 0（2.60、2.63 §2、§14） |
+| `PAN_G2_UBO_PUSH` | **1**（2.63 起） | 句柄和偏移都是常量的 32 位 `load_ubo` 改成 FAU 提升字，每个 draw 由命令流从绑定的 buffer 拷贝（和 `PAN_G2_BDA_PUSH` 共用 `fau.promo[]`）。位 0 片元、位 1 顶点。属性 `debug.mesa.pan.g2.ubo.push`，回退设 0（2.60、2.63 §2、§14） |
 | `PAN_G2_LINK_VARY` | 0 | 1：VS 和 FS 一起编译时删掉 FS 不读的 VS 输出（进编译器缓存 key）。LOR 上帧时间不变（2.22） |
 | `PAN_G2_GCM_VN` | **4**（2.55 起） | 位 0 片元、位 1 其它阶段：`bi_optimize_late` 里的 `nir_opt_gcm` 打开值编号，兄弟块里相同的值合并到最近的公共支配块（进编译器缓存 key）。LOR 每帧 GPU_ACTIVE −8.3%，TOTK 未测（2.25） |
 | `PAN_G2_PRELOAD_DIRECT` | 0 | v15 片元 shader 直接用 r0–r4 里的输入，不在开头搬寄存器；blend shader 的寄存器约定一起变，进编译器 key。LOR 帧率不变（2.18、2.20） |
