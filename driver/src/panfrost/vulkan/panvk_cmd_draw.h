@@ -124,6 +124,16 @@ struct panvk_rendering_state {
    /* True if the last render pass was suspended. */
    bool suspended;
 
+   /* PANVK_G2_UNUSED_ATT: what the pass recorded so far does to its attachments.
+    * g2_zs_dirty: something may have changed depth or stencil (a draw with depth or stencil
+    * writes, a depth/stencil vkCmdClearAttachments, a secondary command buffer).
+    * g2_zs_used: some draw tests depth or stencil, or its shader reads them.
+    * g2_rt_dirty / g2_rt_read: colour attachments some draw's shader writes / reads. */
+   bool g2_zs_dirty;
+   bool g2_zs_used;
+   uint8_t g2_rt_dirty;
+   uint8_t g2_rt_read;
+
    /* Blocks that can patch to flip the provoking vertex mode if we need to
     * emit FBDs/TDs before we know which mode the application is using */
    struct cs_maybe *maybe_set_tds_provoking_vertex;

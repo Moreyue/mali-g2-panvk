@@ -372,6 +372,15 @@ panvk_per_arch(CmdClearAttachments)(VkCommandBuffer commandBuffer,
                                     const VkClearRect *pRects)
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+#if PAN_ARCH >= 10
+   for (uint32_t i = 0; i < attachmentCount; i++) {
+      if (pAttachments[i].aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
+         cmdbuf->state.gfx.render.g2_zs_dirty = cmdbuf->state.gfx.render.g2_zs_used = true;
+      if ((pAttachments[i].aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) &&
+          pAttachments[i].colorAttachment < MAX_RTS)
+         cmdbuf->state.gfx.render.g2_rt_dirty |= BITFIELD_BIT(pAttachments[i].colorAttachment);
+   }
+#endif
    if (panvk_g2_diagnostics)
       panvk_g2_trace("op clear_attachments n=%u rects=%u %ux%u aspect=%#x att=%u layers=%u",
                      attachmentCount, rectCount, pRects[0].rect.extent.width,

@@ -167,6 +167,26 @@ static inline uint32_t g2_flags0_xor(void) { return (uint32_t)debug_get_option_g
  * "Pre Frame 1: Intersect" when no buffer has clean-tile write. Without this, turning CRC on
  * preloads every tile of every pass that loads, which costs more than the skipped writes save. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_crc_intersect_opt, "PANVK_G2_CRC_INTERSECT", 0)
+/* PANVK_G2_UNUSED_ATT (debug.mesa.panvk.g2.unused.att), default 0. Games keep attachments
+ * bound with LOAD/STORE on passes that never touch them (the depth buffer on post-processing
+ * passes, G-buffer targets a decal pass does not write). Decided when the pass ends:
+ * bit 0: depth/stencil loaded from the image they are stored to, and nothing recorded can
+ *        change them: no write-back.
+ * bit 1: in addition no draw tests depth or stencil and nothing of them is written back: the
+ *        depth/stencil preload shader does not run.
+ * bit 2: the same for a colour attachment no draw's shader writes or reads: no preload and no
+ *        write-back for it.
+ * bit 3: a colour attachment with loadOp DONT_CARE that nothing writes or reads is not written
+ *        back either (its contents are undefined after the pass in any case). */
+DEBUG_GET_ONCE_NUM_OPTION(g2_unused_att_opt, "PANVK_G2_UNUSED_ATT", 0)
+/* PANVK_G2_FBD_WRITE (debug.mesa.panvk.g2.fbd.write), default 0. The vendor driver enables
+ * colour write-back in the frame descriptor (Fragment Flags 0, Color Write Enable, one bit per
+ * target) and leaves Write Enable in the render target descriptors off; the clean-tile write
+ * enables sit in Fragment Flags 2 the same way. We set the per-descriptor bits.
+ * bit 0: move the colour write enables to the frame descriptor.
+ * bit 1: move the colour clean-tile write enables there and set the depth/stencil ones.
+ * bit 2: Dithering Enable off in the render target descriptors (the vendor leaves it off). */
+DEBUG_GET_ONCE_NUM_OPTION(g2_fbd_write_opt, "PANVK_G2_FBD_WRITE", 0)
 static inline bool g2_crc_intersect(void) { return debug_get_option_g2_crc_intersect_opt() != 0; }
 
 static bool
@@ -1848,6 +1868,47 @@ init_layer_fragment_state(const struct pan_fb_desc_info *info,
       fbd_data.rtd_pointer = out_gpu_addr;
       assert(fbd_data.rtd_pointer % 64 == 0);
    }
+
+#if PAN_ARCH == 15
+   const unsigned fbd_write = debug_get_option_g2_fbd_write_opt();
+   if (fbd_write) {
+      /* Write Enable is bit 0, Dithering Enable bit 15 and Clean Tile Write Enable bit 31 of
+       * the second word in every render target layout. */
+      uint32_t *rtd = (uint32_t *)((uint8_t *)fbd.cpu +
+                                   ALIGN_POT(sizeof(struct panvk_fb_layer_state), 64) +
+                                   (has_zs_crc_ext ? pan_size(ZS_CRC_EXTENSION) : 0));
+      uint32_t write = 0, clean = 0;
+
+      for (unsigned rt = 0; rt < fb->rt_count; rt++, rtd += pan_size(RENDER_TARGET) / 4) {
+         if ((fbd_write & 1) && (rtd[1] & 1)) {
+            write |= BITFIELD_BIT(rt);
+            rtd[1] &= ~1u;
+         }
+         if ((fbd_write & 2) && (rtd[1] & BITFIELD_BIT(31))) {
+            clean |= BITFIELD_BIT(rt);
+            rtd[1] &= ~BITFIELD_BIT(31);
+         }
+         if (fbd_write & 4)
+            rtd[1] &= ~BITFIELD_BIT(15);
+      }
+
+      pan_unpack(&fbd_data.flags0, FRAGMENT_FLAGS_0, f0);
+      f0.color_write_enable |= write;
+      pan_pack(&fbd_data.flags0, FRAGMENT_FLAGS_0, cfg) {
+         cfg = f0;
+      }
+
+      pan_unpack(&fbd_data.flags2, FRAGMENT_FLAGS_2, f2);
+      f2.color_clean_tile_write_enable |= clean;
+      if (fbd_write & 2) {
+         f2.z_clean_tile_write_enable = ct.zs;
+         f2.s_clean_tile_write_enable = ct.s;
+      }
+      pan_pack(&fbd_data.flags2, FRAGMENT_FLAGS_2, cfg) {
+         cfg = f2;
+      }
+   }
+#endif
 
    memcpy(fbd.cpu, &fbd_data, sizeof(fbd_data));
 }
@@ -3864,10 +3925,244 @@ get_tiler_flags_override(const struct panvk_draw_info *draw)
    return flags_override;
 }
 
+#if PAN_ARCH == 15
+static bool
+g2_same_subresource(const struct pan_image_view *l, const struct pan_image_view *s,
+                    const struct pan_image *limg, const struct pan_image *simg)
+{
+   return limg && limg == simg && l->first_level == s->first_level &&
+          l->first_layer_or_z_slice == s->first_layer_or_z_slice &&
+          l->last_layer_or_z_slice == s->last_layer_or_z_slice &&
+          l->nr_samples == s->nr_samples;
+}
+
+static bool
+g2_load_is_image(const struct pan_fb_load_target *load)
+{
+   return load->in_bounds_load == PAN_FB_LOAD_IMAGE && load->border_load == PAN_FB_LOAD_IMAGE &&
+          load->msaa == PAN_FB_MSAA_COPY_ALL && load->iview;
+}
+
+static bool
+g2_zs_same_target(const struct pan_fb_load_target *load,
+                  const struct pan_fb_store_target *store, bool stencil)
+{
+   if (!g2_load_is_image(load) || !store->iview)
+      return false;
+
+   const struct pan_image_view *l = load->iview, *s = store->iview;
+
+   return g2_same_subresource(l, s,
+                              stencil ? pan_image_view_get_s_plane(l).image
+                                      : pan_image_view_get_zs_plane(l).image,
+                              stencil ? pan_image_view_get_s_plane(s).image
+                                      : pan_image_view_get_zs_plane(s).image);
+}
+
+struct g2_unused_att {
+   bool zs_nostore;
+   bool zs_nopreload;
+   uint8_t rt_nostore;
+   uint8_t rt_nopreload;
+};
+
+/* PANVK_G2_UNUSED_ATT: what the pass being ended can leave alone. Passes split over command
+ * buffers or recorded partly in secondaries are not looked at. */
+static struct g2_unused_att
+g2_find_unused_attachments(struct panvk_cmd_buffer *cmdbuf)
+{
+   const struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
+   const struct pan_fb_load *load = &render->fb.load;
+   const struct pan_fb_store *store = &render->fb.store;
+   const unsigned opt = debug_get_option_g2_unused_att_opt();
+   struct g2_unused_att u = {0};
+
+   if (!opt || (render->flags & (VK_RENDERING_RESUMING_BIT | VK_RENDERING_SUSPENDING_BIT |
+                                 VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT)))
+      return u;
+
+   const bool has_zs = render->fb.layout.z_format != PIPE_FORMAT_NONE ||
+                       render->fb.layout.s_format != PIPE_FORMAT_NONE;
+   const bool zs_plain =
+      has_zs && !render->g2_zs_dirty && !render->fb.resolve.z.iview &&
+      !render->fb.resolve.s.iview &&
+      render->z_attachment.resolve.mode == VK_RESOLVE_MODE_NONE &&
+      render->s_attachment.resolve.mode == VK_RESOLVE_MODE_NONE;
+
+   if ((opt & 1) && zs_plain && (store->zs.store || store->s.store) &&
+       !render->z_attachment.preload_iview && !render->s_attachment.preload_iview) {
+      bool ok = true;
+
+      if (store->zs.store) {
+         ok &= !store->zs.always && g2_zs_same_target(&load->z, &store->zs, false);
+
+         /* A combined depth/stencil view writes both. */
+         if (ok && render->fb.layout.s_format != PIPE_FORMAT_NONE && !store->s.store &&
+             util_format_has_stencil(util_format_description(
+                pan_image_view_get_zs_plane(store->zs.iview).image->props.format)))
+            ok &= g2_load_is_image(&load->s);
+      }
+      if (store->s.store)
+         ok &= !store->s.always && g2_zs_same_target(&load->s, &store->s, true);
+
+      u.zs_nostore = ok;
+   }
+
+   if ((opt & 2) && zs_plain && !render->g2_zs_used &&
+       (u.zs_nostore || (!store->zs.store && !store->s.store)) &&
+       (load->z.in_bounds_load == PAN_FB_LOAD_IMAGE ||
+        load->s.in_bounds_load == PAN_FB_LOAD_IMAGE))
+      u.zs_nopreload = true;
+
+   if (opt & 12) {
+      const uint8_t touched = render->g2_rt_dirty | render->g2_rt_read;
+
+      for (unsigned rt = 0; rt < render->fb.layout.rt_count; rt++) {
+         const struct pan_fb_load_target *l = &load->rts[rt];
+         const struct pan_fb_store_target *s = &store->rts[rt];
+
+         const bool load_none = l->in_bounds_load == PAN_FB_LOAD_NONE &&
+                                l->border_load == PAN_FB_LOAD_NONE;
+
+         if (render->fb.layout.rt_formats[rt] == PIPE_FORMAT_NONE ||
+             (touched & BITFIELD_BIT(rt)) || render->fb.resolve.rts[rt].iview ||
+             render->color_attachments.resolve[rt].mode != VK_RESOLVE_MODE_NONE)
+            continue;
+
+         if (load_none) {
+            if ((opt & 8) && s->store && !s->always && !s->crc_header_addr)
+               u.rt_nostore |= BITFIELD_BIT(rt);
+            continue;
+         }
+
+         if (!g2_load_is_image(l))
+            continue;
+
+         if (s->store) {
+            if (s->always || s->crc_header_addr || !s->iview ||
+                render->color_attachments.preload_iviews[rt] ||
+                !g2_same_subresource(l->iview, s->iview,
+                                     pan_image_view_get_color_plane(l->iview).image,
+                                     pan_image_view_get_color_plane(s->iview).image))
+               continue;
+            u.rt_nostore |= BITFIELD_BIT(rt);
+         }
+         u.rt_nopreload |= BITFIELD_BIT(rt);
+      }
+   }
+
+   return u;
+}
+
+/* Rewrites the frame descriptors of the pass (emitted at its first draw) for what
+ * g2_find_unused_attachments() found. The incremental-rendering descriptors keep loading and
+ * storing everything. */
+static void
+g2_skip_unused_attachments(struct panvk_cmd_buffer *cmdbuf, struct g2_unused_att u)
+{
+   const struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
+   const uint32_t count = calc_enabled_layer_count(cmdbuf);
+   const uint32_t stride = calc_fbd_size(cmdbuf);
+   const bool new_preload = u.zs_nopreload || u.rt_nopreload;
+   struct pan_fb_frame_shaders fs = {0};
+   bool force_clean_tile = false;
+
+   if (!render->fbds.cpu)
+      return;
+
+   if (new_preload) {
+      struct pan_fb_load load = render->fb.load;
+
+      if (u.zs_nopreload) {
+         load.z = (struct pan_fb_load_target){0};
+         load.s = (struct pan_fb_load_target){0};
+      }
+      u_foreach_bit(rt, u.rt_nopreload)
+         load.rts[rt] = (struct pan_fb_load_target){0};
+
+      if (panvk_per_arch(cmd_get_frame_shaders)(cmdbuf, &render->fb.layout, &load,
+                                                &render->fb.resolve, &fs) != VK_SUCCESS)
+         return;
+
+      /* Same rule as init_layer_fragment_state(), for the attachments still stored. */
+      const struct pan_fb_desc_info info = {
+         .fb = &render->fb.layout,
+         .load = &render->fb.load,
+         .store = &render->fb.store,
+      };
+      const struct pan_fb_clean_tile ct = GENX(pan_fb_get_clean_tile)(&info);
+      struct pan_fb_crc_rt_info crc_info;
+      const bool has_crc = GENX(pan_fb_get_crc_rt_info)(&info, &crc_info);
+
+      force_clean_tile = ct.rts || ct.zs || ct.s || (has_crc && !g2_crc_intersect());
+   }
+
+   const size_t rtd_offset = ALIGN_POT(sizeof(struct panvk_fb_layer_state), 64) +
+                             (render_needs_zs_crc_ext(cmdbuf) ? pan_size(ZS_CRC_EXTENSION) : 0);
+
+   for (uint32_t i = 0; i < count; i++) {
+      struct panvk_fb_layer_state *st = render->fbds.cpu + (size_t)i * stride;
+
+      if (u.zs_nostore) {
+         pan_unpack(&st->flags2, FRAGMENT_FLAGS_2, cur);
+         cur.z_write_enable = false;
+         cur.s_write_enable = false;
+         pan_pack(&st->flags2, FRAGMENT_FLAGS_2, cfg) {
+            cfg = cur;
+         }
+      }
+
+      if (new_preload || u.rt_nostore) {
+         pan_unpack(&st->flags0, FRAGMENT_FLAGS_0, cur);
+         if (new_preload) {
+            cur.pre_frame_0 = pan_fix_frame_shader_mode(fs.modes[0], force_clean_tile);
+            cur.pre_frame_1 = pan_fix_frame_shader_mode(fs.modes[1], force_clean_tile);
+            st->dcd_pointer = fs.dcd_pointer;
+         }
+         /* PANVK_G2_FBD_WRITE keeps the write enables here. */
+         cur.color_write_enable &= ~u.rt_nostore;
+         pan_pack(&st->flags0, FRAGMENT_FLAGS_0, cfg) {
+            cfg = cur;
+         }
+      }
+
+      /* Write Enable is bit 0 of the second word in every render target layout. */
+      u_foreach_bit(rt, u.rt_nostore) {
+         uint32_t *rtd = (uint32_t *)((uint8_t *)st + rtd_offset + rt * pan_size(RENDER_TARGET));
+
+         rtd[1] &= ~1u;
+      }
+   }
+}
+#endif
+
 static VkResult
 prepare_draw(struct panvk_cmd_buffer *cmdbuf,
              const struct panvk_draw_info *draw)
 {
+#if PAN_ARCH == 15
+   {
+      struct panvk_rendering_state *zr = &cmdbuf->state.gfx.render;
+      const struct vk_dynamic_graphics_state *zdyns = &cmdbuf->vk.dynamic_graphics_state;
+      const struct panvk_shader_variant *zfs = panvk_shader_only_variant(get_fs(cmdbuf));
+
+      if (!zr->g2_zs_dirty && (writes_depth(cmdbuf) || writes_stencil(cmdbuf)))
+         zr->g2_zs_dirty = true;
+      if (!zr->g2_zs_used &&
+          ((has_depth_att(cmdbuf) &&
+            (zdyns->ds.depth.test_enable || zdyns->ds.depth.bounds_test.enable)) ||
+           (has_stencil_att(cmdbuf) && zdyns->ds.stencil.test_enable) ||
+           (zdyns->rasterization_order_access &
+            (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) ||
+           (zfs && (z_attachment_read(zfs, &zdyns->ial) || s_attachment_read(zfs, &zdyns->ial)))))
+         zr->g2_zs_used = true;
+      if (zfs) {
+         zr->g2_rt_dirty |= color_attachment_written_mask(zfs, &zdyns->cal);
+         zr->g2_rt_read |= color_attachment_read_mask(
+            zfs, &zdyns->ial, zr->bound_attachments & MESA_VK_RP_ATTACHMENT_ANY_COLOR_BITS);
+      }
+   }
+#endif
    const struct panvk_shader_variant *vs =
       panvk_shader_hw_variant(cmdbuf->state.gfx.vs.shader);
    const struct panvk_shader_variant *fs =
@@ -5097,6 +5392,12 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
    /* If we're not resuming, the FBD should be NULL. */
    assert(!state->render.fbds.gpu || resuming);
 
+   /* A resumed pass keeps what the suspended part recorded. */
+   if (!resuming) {
+      state->render.g2_zs_dirty = state->render.g2_zs_used = false;
+      state->render.g2_rt_dirty = state->render.g2_rt_read = 0;
+   }
+
    panvk_per_arch(panvk_instr_begin_work)(PANVK_SUBQUEUE_VERTEX_TILER, cmdbuf,
                                           PANVK_INSTR_WORK_TYPE_RENDER);
    panvk_per_arch(panvk_instr_begin_work)(PANVK_SUBQUEUE_FRAGMENT, cmdbuf,
@@ -6239,15 +6540,44 @@ panvk_per_arch(CmdEndRendering2KHR)(
    bool suspending = cmdbuf->state.gfx.render.flags & VK_RENDERING_SUSPENDING_BIT;
    VkResult result;
 
-   if (panvk_g2_diagnostics)
-      panvk_g2_trace("endpass suspend=%d draws=%u verts=%llu nfs=%u fs=%u:%u,%u:%u,%u:%u,%u:%u",
-                     suspending, cmdbuf->state.g2_passlog.draws,
+#if PAN_ARCH == 15
+   const struct g2_unused_att unused_att =
+      !suspending && !inherits_render_ctx(cmdbuf) ? g2_find_unused_attachments(cmdbuf)
+                                                  : (struct g2_unused_att){0};
+#else
+   const struct { bool zs_nostore, zs_nopreload; uint8_t rt_nostore, rt_nopreload; } unused_att = {0};
+#endif
+
+   if (panvk_g2_diagnostics) {
+      /* Per colour attachment, one digit: load (0 none, 1 clear, 2 image) + 4 if stored + 8 if
+       * it has a CRC table. */
+      char rtops[MAX_RTS + 1] = {0};
+      const struct panvk_rendering_state *tr = &cmdbuf->state.gfx.render;
+
+      for (unsigned rt = 0; rt < tr->fb.layout.rt_count && rt < MAX_RTS; rt++) {
+         const unsigned v = (tr->fb.layout.rt_formats[rt] == PIPE_FORMAT_NONE
+                                ? 0
+                                : (unsigned)tr->fb.load.rts[rt].in_bounds_load) |
+                            (tr->fb.store.rts[rt].store ? 4 : 0) |
+                            (tr->fb.store.rts[rt].crc_header_addr ? 8 : 0);
+         rtops[rt] = "0123456789abcdef"[v & 15];
+      }
+      panvk_g2_trace("endpass suspend=%d zsdirty=%d zsused=%d zsnostore=%d zsnopre=%d rtdirty=%#x "
+                     "rtread=%#x rtnostore=%#x rtnopre=%#x rtops=%s draws=%u verts=%llu nfs=%u "
+                     "fs=%u:%u,%u:%u,%u:%u,%u:%u",
+                     suspending, cmdbuf->state.gfx.render.g2_zs_dirty,
+                     cmdbuf->state.gfx.render.g2_zs_used, unused_att.zs_nostore,
+                     unused_att.zs_nopreload, cmdbuf->state.gfx.render.g2_rt_dirty,
+                     cmdbuf->state.gfx.render.g2_rt_read, unused_att.rt_nostore,
+                     unused_att.rt_nopreload, rtops[0] ? rtops : "-",
+                     cmdbuf->state.g2_passlog.draws,
                      (unsigned long long)cmdbuf->state.g2_passlog.verts,
                      cmdbuf->state.g2_passlog.nfs,
                      cmdbuf->state.g2_passlog.fs_bytes[0], cmdbuf->state.g2_passlog.fs_regs[0],
                      cmdbuf->state.g2_passlog.fs_bytes[1], cmdbuf->state.g2_passlog.fs_regs[1],
                      cmdbuf->state.g2_passlog.fs_bytes[2], cmdbuf->state.g2_passlog.fs_regs[2],
                      cmdbuf->state.g2_passlog.fs_bytes[3], cmdbuf->state.g2_passlog.fs_regs[3]);
+   }
 
    if (!suspending) {
       /* If no draw was performed, we should ensure sample count is valid and that we emit tile size */
@@ -6282,6 +6612,11 @@ panvk_per_arch(CmdEndRendering2KHR)(
       }
 
       if (cmdbuf->state.gfx.render.fbds.gpu || inherits_render_ctx(cmdbuf)) {
+#if PAN_ARCH == 15
+         if (unused_att.zs_nostore || unused_att.zs_nopreload || unused_att.rt_nopreload ||
+             unused_att.rt_nostore)
+            g2_skip_unused_attachments(cmdbuf, unused_att);
+#endif
          flush_tiling(cmdbuf);
          issue_fragment_jobs(cmdbuf);
 
