@@ -81,6 +81,8 @@ extern unsigned long panvk_g2_rec_stats[PANVK_G2_REC_COUNT];
  * vkCmdClearAttachments inside a pass with colour attachments, or a depth-only draw of the
  * application with an empty fragment shader, then spawns no fragment threads. */
 unsigned panvk_g2_fsreq(void);
+/* Diagnostics: buffers created with uniform usage, [1] those that also have storage usage. */
+extern unsigned panvk_g2_ubo_buffers[2];
 
 static inline void
 panvk_g2_rec_stat(enum panvk_g2_rec_stat stat)

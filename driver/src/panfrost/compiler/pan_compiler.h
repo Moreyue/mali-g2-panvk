@@ -53,6 +53,9 @@ unsigned pan_g2_fold_frag_w(void);
 /* PAN_G2_LUT3 (debug.mesa.pan.g2.lut3, default 1; 0 turns it off): on v15 bitwise expressions of up to three
  * values are rebuilt from their truth table (pan_nir_g2_lut3). */
 unsigned pan_g2_lut3(void);
+/* PAN_G2_KBITS (default 0): integer values whose bits are all known at compile time, from
+ * shifts, masks and added constants, become constants (pan_nir_g2_kbits). */
+unsigned pan_g2_kbits(void);
 
 /* PAN_G2_UBO_SPEC (debug.mesa.pan.g2.ubo.spec, default 0): on v15 a load_ubo whose buffer
  * handle and offset are both constants is marked speculatable, so nir_opt_peephole_select

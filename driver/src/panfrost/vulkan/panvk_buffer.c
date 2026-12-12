@@ -7,6 +7,7 @@
 #include "panvk_device.h"
 #include "panvk_device_memory.h"
 #include "panvk_entrypoints.h"
+#include "panvk_g2_trace.h"
 
 #include "pan_props.h"
 
@@ -128,6 +129,19 @@ panvk_CreateBuffer(VkDevice _device, const VkBufferCreateInfo *pCreateInfo,
        !p_atomic_xchg(&device->g2_bda_buffer_seen, 1))
       mesa_logi("panvk g2: first buffer with a device address, fragment barriers now hold "
                 "the vertex queue too");
+
+   if (buffer->vk.usage & VK_BUFFER_USAGE_2_UNIFORM_BUFFER_BIT) {
+      if (buffer->vk.usage & (VK_BUFFER_USAGE_2_STORAGE_BUFFER_BIT |
+                              VK_BUFFER_USAGE_2_STORAGE_TEXEL_BUFFER_BIT)) {
+         panvk_g2_ubo_buffers[1]++;
+         if (!p_atomic_read(&device->g2_ubo_storage_seen) &&
+             !p_atomic_xchg(&device->g2_ubo_storage_seen, 1))
+            mesa_logi("panvk g2: first uniform buffer with storage usage (%#llx)",
+                      (unsigned long long)buffer->vk.usage);
+      } else {
+         panvk_g2_ubo_buffers[0]++;
+      }
+   }
 
    if (buffer->vk.create_flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) {
       uint64_t va_range = panvk_buffer_get_sparse_size(buffer);

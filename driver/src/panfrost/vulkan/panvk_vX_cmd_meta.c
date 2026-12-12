@@ -12,6 +12,7 @@
 #include "panvk_entrypoints.h"
 #include "panvk_meta.h"
 #include "panvk_tracepoints.h"
+#include "vk_common_entrypoints.h"
 #if PAN_ARCH >= 10
 #include "csf/panvk_instr.h"
 #endif
@@ -155,6 +156,9 @@ meta_compute_start(struct panvk_cmd_buffer *cmdbuf,
    panvk_per_arch(panvk_instr_begin_work)(PANVK_SUBQUEUE_COMPUTE, cmdbuf,
                                           PANVK_INSTR_WORK_TYPE_META);
 #endif
+#if PAN_ARCH == 15
+   cmdbuf->state.g2_meta_compute++;
+#endif
 }
 
 static void
@@ -169,6 +173,9 @@ meta_compute_end(struct panvk_cmd_buffer *cmdbuf,
    panvk_per_arch(panvk_instr_end_work_async)(
       PANVK_SUBQUEUE_COMPUTE, cmdbuf, PANVK_INSTR_WORK_TYPE_META, NULL,
       cs_defer(dev->csf.sb.all_iters_mask, 0));
+#endif
+#if PAN_ARCH == 15
+   cmdbuf->state.g2_meta_compute--;
 #endif
 
    cmdbuf->state.compute.desc_state.sets[0] = save_ctx->set0;
@@ -484,6 +491,30 @@ panvk_per_arch(CmdClearColorImage)(VkCommandBuffer commandBuffer, VkImage image,
                              view_format, pColor, rangeCount, pRanges);
    meta_gfx_end(cmdbuf, &save);
 }
+
+#if PAN_ARCH == 15
+/* PANVK_G2_BDA_WIDEN_TRACK: a buffer a promoted load can read has uniform or device address
+ * usage. Copies into other buffers (vertex data, staging) leave the vertex/tiler subqueue's
+ * view of the compute subqueue as it is. */
+static uint8_t
+g2_xfer_dst_kind(const struct panvk_buffer *dst)
+{
+   return (dst->vk.usage & (VK_BUFFER_USAGE_2_UNIFORM_BUFFER_BIT |
+                            VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT)) ? 2 : 1;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+panvk_per_arch(CmdCopyBuffer2)(VkCommandBuffer commandBuffer,
+                               const VkCopyBufferInfo2 *pCopyBufferInfo)
+{
+   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+   VK_FROM_HANDLE(panvk_buffer, dst, pCopyBufferInfo->dstBuffer);
+
+   cmdbuf->state.g2_xfer_dst = g2_xfer_dst_kind(dst);
+   vk_common_CmdCopyBuffer2(commandBuffer, pCopyBufferInfo);
+   cmdbuf->state.g2_xfer_dst = 0;
+}
+#endif
 
 VKAPI_ATTR void VKAPI_CALL
 panvk_per_arch(CmdCopyMemoryKHR)(VkCommandBuffer commandBuffer,
@@ -910,6 +941,10 @@ panvk_per_arch(CmdFillBuffer)(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
    uint64_t range = panvk_buffer_range(buffer, dstOffset, fillSize) & ~3ULL;
    if (!range)
       return;
+#if PAN_ARCH == 15
+   if (g2_xfer_dst_kind(buffer) == 2)
+      cmdbuf->state.g2_vt_synced &= ~BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
+#endif
 
    const uint32_t max_wg = phys_dev->vk.properties.maxComputeWorkGroupCount[0];
    struct panvk_precomp_ctx ctx = panvk_per_arch(precomp_cs)(cmdbuf);
@@ -956,10 +991,21 @@ panvk_per_arch(CmdUpdateBuffer)(VkCommandBuffer commandBuffer,
    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
    struct panvk_cmd_meta_compute_save_ctx save = {0};
 
+#if PAN_ARCH == 15
+   VK_FROM_HANDLE(panvk_buffer, g2_dst, dstBuffer);
+   const uint8_t g2_kind = g2_xfer_dst_kind(g2_dst);
+   cmdbuf->state.g2_xfer_dst = g2_kind;
+#endif
    meta_compute_start(cmdbuf, &save);
    vk_meta_update_buffer(&cmdbuf->vk, &dev->meta, dstBuffer, dstOffset,
                          dataSize, pData);
    meta_compute_end(cmdbuf, &save);
+#if PAN_ARCH == 15
+   /* The copy inside may have gone through CmdCopyBuffer2 with the staging buffer's kind. */
+   if (g2_kind == 2)
+      cmdbuf->state.g2_vt_synced &= ~BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
+   cmdbuf->state.g2_xfer_dst = 0;
+#endif
 }
 
 static bool

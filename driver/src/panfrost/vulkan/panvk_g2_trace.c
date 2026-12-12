@@ -27,6 +27,8 @@ bool panvk_g2_diagnostics;
 
 DEBUG_GET_ONCE_NUM_OPTION(g2_fsreq, "PANVK_G2_FSREQ", 0)
 
+unsigned panvk_g2_ubo_buffers[2];
+
 unsigned
 panvk_g2_fsreq(void)
 {

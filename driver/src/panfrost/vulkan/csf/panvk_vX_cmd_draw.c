@@ -4639,8 +4639,13 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
       }
       if (vs->info.writes_global || (fs_var && fs_var->info.writes_global))
          panvk_g2_rec_stat(PANVK_G2_REC_DRAW_WRITES);
-      if (fs_var && fs_var->info.writes_global)
-         cmdbuf->state.g2_vt_synced &= ~BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT);
+      if (fs_var && fs_var->info.writes_global) {
+         const struct panvk_device *g2_dev = to_panvk_device(cmdbuf->vk.base.device);
+
+         if (PAN_ARCH != 15 || p_atomic_read(&g2_dev->g2_bda_buffer_seen) ||
+             p_atomic_read(&g2_dev->g2_ubo_storage_seen))
+            cmdbuf->state.g2_vt_synced &= ~BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT);
+      }
 
       if (fs_var && fs_var->info.writes_global) {
          lazy->fs_storage_after = true;

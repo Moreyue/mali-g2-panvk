@@ -158,6 +158,15 @@ pan_g2_lut3(void)
    return debug_get_option_g2_lut3();
 }
 
+/* PAN_G2_KBITS (default 0): see pan_compiler.h. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_kbits, "PAN_G2_KBITS", 0)
+
+unsigned
+pan_g2_kbits(void)
+{
+   return debug_get_option_g2_kbits();
+}
+
 /* PAN_G2_UBO_SPEC (default 0): see pan_compiler.h. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_ubo_spec, "PAN_G2_UBO_SPEC", 0)
 
@@ -297,6 +306,7 @@ pan_g2_compiler_key(void)
       pan_g2_select_limit(),   pan_g2_pilot() | (pan_g2_tex_size_fau() << 8),
       pan_g2_ubo_push(),       pan_g2_no_atest(),
       pan_g2_fold_frag_w() | (pan_g2_lut3() << 8) | (pan_g2_ubo_spec() << 16),
+      pan_g2_kbits(),
    };
    return _mesa_hash_data(vals, sizeof(vals)) | 1;
 }
@@ -582,6 +592,16 @@ pan_shader_compile(nir_shader *s, struct pan_compile_inputs *inputs,
       bool rebuilt = false;
       NIR_PASS(rebuilt, s, pan_nir_g2_lut3);
       if (rebuilt) {
+         NIR_PASS(_, s, nir_opt_copy_prop);
+         NIR_PASS(_, s, nir_opt_dce);
+         NIR_PASS(_, s, nir_opt_cse);
+      }
+   }
+
+   if (arch >= 15 && pan_g2_kbits()) {
+      bool folded = false;
+      NIR_PASS(folded, s, pan_nir_g2_kbits);
+      if (folded) {
          NIR_PASS(_, s, nir_opt_copy_prop);
          NIR_PASS(_, s, nir_opt_dce);
          NIR_PASS(_, s, nir_opt_cse);

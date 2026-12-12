@@ -1633,13 +1633,14 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      rec[PANVK_G2_REC_IRD_WB] / secs, rec[PANVK_G2_REC_OWED_DEFER] / secs,
                      rec[PANVK_G2_REC_OWED_EMIT] / secs);
       panvk_g2_trace("bufwstat per_s widen=%.0f/%.0f dispatch=%.0f draw=%.0f draw_writes=%.0f "
-                     "noatest=%.0f/a2c%.0f/late%.0f nofs=%.0f/new%.0f clrmerge=%.0f",
+                     "noatest=%.0f/a2c%.0f/late%.0f nofs=%.0f/new%.0f clrmerge=%.0f ubobufs=%u/stor%u",
                      rec[PANVK_G2_REC_WIDEN_ELIG] / secs, rec[PANVK_G2_REC_WIDEN_APPLIED] / secs,
                      rec[PANVK_G2_REC_DISPATCH] / secs, rec[PANVK_G2_REC_DRAW] / secs,
                      rec[PANVK_G2_REC_DRAW_WRITES] / secs, rec[PANVK_G2_REC_NOATEST] / secs,
                      rec[PANVK_G2_REC_NOATEST_A2C] / secs, rec[PANVK_G2_REC_NOATEST_LATE] / secs,
                      rec[PANVK_G2_REC_NOFS] / secs, rec[PANVK_G2_REC_NOFS_NEW] / secs,
-                     rec[PANVK_G2_REC_CLEAR_MERGED] / secs);
+                     rec[PANVK_G2_REC_CLEAR_MERGED] / secs, panvk_g2_ubo_buffers[0],
+                     panvk_g2_ubo_buffers[1]);
       panvk_g2_trace("sbwstat per_s token=%.0f dec=%.0f ondemand=%.0f covered=%.0f cap=%.2f "
                      "over=%.2f block=%.2f end=%.0f e7=%.1f",
                      rec[PANVK_G2_REC_SBW_TOKEN] / secs, rec[PANVK_G2_REC_SBW_DEC] / secs,

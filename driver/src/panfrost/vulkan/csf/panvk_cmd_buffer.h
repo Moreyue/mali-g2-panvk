@@ -707,6 +707,11 @@ struct panvk_cmd_buffer {
        * dispatches, fragment shaders that store, query result copies, secondary command
        * buffers). Zero at the start: nothing is known about earlier command buffers. */
       uint8_t g2_vt_synced;
+      /* PANVK_G2_BDA_WIDEN_TRACK: inside a transfer command, 1 when its destination buffer
+       * cannot be read by a promoted load (no uniform and no device address usage), 2 when it
+       * can; 0 outside. g2_meta_compute counts open meta compute brackets. */
+      uint8_t g2_xfer_dst;
+      uint8_t g2_meta_compute;
 
       struct panvk_cond_render_state cond_render;
    } state;

@@ -147,6 +147,10 @@ struct panvk_device {
     * (compiled or from a cache). */
    uint32_t g2_bda_buffer_seen;
    uint32_t g2_promo_seen;
+   /* PANVK_G2_BDA_WIDEN_TRACK: set once a buffer was created that can be bound both as a
+    * uniform buffer and as a storage (texel) buffer. Until then a shader cannot write what a
+    * uniform buffer load reads, only transfer commands can. */
+   uint32_t g2_ubo_storage_seen;
 
    struct {
       bool initialized;

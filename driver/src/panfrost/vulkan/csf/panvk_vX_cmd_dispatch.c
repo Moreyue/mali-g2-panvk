@@ -439,7 +439,19 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
       return;
 
    panvk_g2_rec_stat(PANVK_G2_REC_DISPATCH);
+#if PAN_ARCH == 15
+   /* What can this dispatch write that a promoted load reads? A transfer command says so
+    * itself; a compute shader of the application only reaches such a buffer through a
+    * storage binding or a device address. */
+   const struct panvk_device *g2_dev = to_panvk_device(cmdbuf->vk.base.device);
+   if (cmdbuf->state.g2_meta_compute
+          ? cmdbuf->state.g2_xfer_dst != 1
+          : (p_atomic_read(&g2_dev->g2_bda_buffer_seen) ||
+             p_atomic_read(&g2_dev->g2_ubo_storage_seen)))
+      cmdbuf->state.g2_vt_synced &= ~BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
+#else
    cmdbuf->state.g2_vt_synced &= ~BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
+#endif
 
    const struct panvk_shader_desc_info *cs_desc_info =
       &cmdbuf->state.compute.shader->desc_info;
