@@ -90,9 +90,11 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_fs_profile, "PANVK_G2_FS_PROFILE", 0)
 /* PANVK_G2_VARY_NOFS (debug.mesa.panvk.g2.vary.nofs), experiment, default off: draws without a
  * fragment shader report VARY_SIZE 0. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_vary_nofs, "PANVK_G2_VARY_NOFS", 0)
-/* PANVK_G2_HSR_DISCARD (debug.mesa.panvk.g2.hsr.discard), experiment, default off: a fragment
- * shader that discards but writes no memory may still be culled by the HSR prepass (a hidden
- * fragment has no visible effect whether or not it would discard). */
+/* PANVK_G2_HSR_DISCARD (debug.mesa.panvk.g2.hsr.discard), experiment, default off. Bit 0: a
+ * fragment shader that discards but writes no memory may still be culled by the HSR prepass (a
+ * hidden fragment has no visible effect whether or not it would discard); the vendor driver sets
+ * HSR can-be-culled on discard + depth-write draws. Bit 1: a draw whose HSR update is late does
+ * not cull in the prepass (the prepass would have to run its shader to know its coverage). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_hsr_discard, "PANVK_G2_HSR_DISCARD", 0)
 /* PANVK_G2_PK (debug.mesa.panvk.g2.pk), measurement, default 0: pixel kill modes as the
  * vendor driver sets them. Bit 0: a draw whose depth / stencil update is late (a shader that
@@ -3636,7 +3638,7 @@ build_dcd_flags(struct panvk_cmd_buffer *cmdbuf,
             *   tex_lod operations. */
          bool late_zs = out->earlyzs.update == MALI_PIXEL_KILL_FORCE_LATE;
          cfg.hsr_can_be_culled =
-            !(debug_get_option_g2_hsr_discard() ? fs->info.writes_global
+            !((debug_get_option_g2_hsr_discard() & 1) ? fs->info.writes_global
                                                  : fs->info.fs.sidefx) &&
             !fs->info.fs.hsr.wait_or_tile_access_before_atest_zsemit &&
             !fs->info.fs.hsr.rasterizer_coverage_read &&
@@ -3649,6 +3651,9 @@ build_dcd_flags(struct panvk_cmd_buffer *cmdbuf,
          cfg.hsr_update_operation = shader_modifies_coverage || late_zs
                                        ? MALI_HSR_UPDATE_LATE
                                        : MALI_HSR_UPDATE_EARLY;
+         if ((debug_get_option_g2_hsr_discard() & 2) &&
+             cfg.hsr_update_operation == MALI_HSR_UPDATE_LATE)
+            cfg.hsr_can_cull = false;
 
          /* Since we do not allow side effects for HSR, we can always have
             * the HSR kill op follow HSR update. */
