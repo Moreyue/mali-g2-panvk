@@ -1341,12 +1341,33 @@ g2_promote_ubo_consts(nir_shader *nir, struct panvk_shader_variant *shader,
             keys[nkeys++] = l->key + c;
       }
       qsort(keys, nkeys, sizeof(uint64_t), g2_promo_cmp_u64);
+      /* Bit 3: when the distinct words do not fit the budget, keep the most used ones (ties
+       * by address) instead of the lowest addresses. uses[] counts the load components. */
+      uint32_t *uses = (mode & 8) ? calloc(nkeys, sizeof(uint32_t)) : NULL;
       unsigned u = 0;
       for (unsigned i = 0; i < nkeys; i++) {
          if (u == 0 || keys[u - 1] != keys[i])
             keys[u++] = keys[i];
+         if (uses)
+            uses[u - 1]++;
       }
       nkeys = u;
+      if (uses && nkeys > (unsigned)budget) {
+         uint64_t *ranked = malloc(nkeys * sizeof(uint64_t));
+         /* use count in the high bits, inverted address order in the low ones */
+         for (unsigned i = 0; i < nkeys; i++)
+            ranked[i] = ((uint64_t)MIN2(uses[i], 0xfffff) << 44) | (uint64_t)(nkeys - 1 - i) << 24 | 0;
+         qsort(ranked, nkeys, sizeof(uint64_t), g2_promo_cmp_u64);
+         uint64_t *kept = malloc(budget * sizeof(uint64_t));
+         for (unsigned i = 0; i < (unsigned)budget; i++)
+            kept[i] = keys[nkeys - 1 - (unsigned)((ranked[nkeys - 1 - i] >> 24) & 0xfffff)];
+         qsort(kept, budget, sizeof(uint64_t), g2_promo_cmp_u64);
+         memcpy(keys, kept, budget * sizeof(uint64_t));
+         nkeys = budget;
+         free(kept);
+         free(ranked);
+      }
+      free(uses);
 
       /* Runs of consecutive source words, a one-word hole is copied along. Keys beyond the
        * FAU budget or the run limit are dropped, their loads stay. */
