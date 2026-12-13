@@ -135,7 +135,9 @@ panvk_android_get_buffer_mem_reqs(VkDevice dev_handle, VkBuffer buf_handle,
    return VK_SUCCESS;
 }
 
-/* PANVK_G2_WSI_AFBC=1 (default 0): do not ask gralloc for linear swapchain buffers on kbase.
+/* PANVK_G2_WSI_AFBC (default 1 since 2.69; 0 asks for linear): do not ask gralloc for linear
+ * swapchain buffers on kbase. TOTK on XRing then gets the same AFBC buffers as the vendor driver
+ * (0x0800000000000071), GPU_ACTIVE -6.5%, L2 write stalls halved (chain185).
  * The buffer is then imported in whatever layout gralloc reports, and refused when that is
  * not one this driver can render to (see panvk_image_get_explicit_mod), when the layout we
  * compute does not fit in the buffer, or when the handle is one u_gralloc can only guess at.

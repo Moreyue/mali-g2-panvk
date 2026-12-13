@@ -376,13 +376,13 @@ panvk_image_anb_crc(struct panvk_image *image)
 #endif
 }
 
-/* PANVK_G2_WSI_AFBC=1 (default 0): see panvk_android.c. */
+/* PANVK_G2_WSI_AFBC (default 1 since 2.69, 0 asks for linear again): see panvk_android.c. */
 bool
 panvk_g2_wsi_afbc(void)
 {
    static int enabled = -1;
    if (enabled < 0)
-      enabled = debug_get_bool_option("PANVK_G2_WSI_AFBC", false);
+      enabled = debug_get_bool_option("PANVK_G2_WSI_AFBC", true);
    return enabled;
 }
 
