@@ -2141,12 +2141,18 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
       blob_finish(&g2_dump);
    } else if (g2_dump.data) {
       static uint32_t g2_dumped;
-      if (!g2_dump.out_of_memory && shader->info.tls_size >= 256 &&
+      /* PANVK_G2_DUMP_VS_LS: also dump vertex shaders with at least this many load/store
+       * cycles (0: only the ones with a stack); the file name carries the module name. */
+      const unsigned vs_ls = debug_get_num_option("PANVK_G2_DUMP_VS_LS", 0);
+      if (!g2_dump.out_of_memory &&
+          (shader->info.tls_size >= 256 ||
+           (vs_ls && shader->info.stats.valhall.ls >= vs_ls)) &&
           p_atomic_inc_return(&g2_dumped) <= 64) {
-         char path[128];
+         char path[160];
          snprintf(path, sizeof(path),
-                  "/storage/emulated/0/Download/panvk-vsdump/vs-%u-tls%u.nir",
-                  g2_dumped, shader->info.tls_size);
+                  "/storage/emulated/0/Download/panvk-vsdump/vs-%u-tls%u-%s.nir",
+                  g2_dumped, shader->info.tls_size,
+                  nir->info.name ? nir->info.name : "x");
          FILE *f = fopen(path, "wb");
          if (f) {
             fwrite(g2_dump.data, 1, g2_dump.size, f);
