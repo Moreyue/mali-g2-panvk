@@ -2113,11 +2113,16 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
           * vertex shader): instrs, ls, t, v, uniforms used (FAU words / 2), spills:fills. */
          const struct valhall_stats *st = &shader->info.stats.valhall;
          const struct valhall_stats *sv = &shader->info.stats_idvs_varying.valhall;
-         fprintf(f, "%u %08x %u %s i=%u ls=%.0f t=%.0f v=%.0f u=%u sp=%u:%u | i=%u ls=%.0f u=%u\n",
+         unsigned promo_words = 0;
+         for (unsigned r = 0; r < shader->fau.promo_count; r++)
+            promo_words += shader->fau.promo[r].nwords;
+         fprintf(f, "%u %08x %u %s i=%u ls=%.0f t=%.0f v=%.0f u=%u sp=%u:%u | i=%u ls=%.0f u=%u "
+                    "fau=%u promo=%u:%u\n",
                  (unsigned)nir->info.stage,
                  _mesa_hash_data(binary.data, binary.size), (unsigned)binary.size,
                  nir->info.name, st->instrs, st->ls, st->t, st->v, st->uniforms_used,
-                 st->spills, st->fills, sv->instrs, sv->ls, sv->uniforms_used);
+                 st->spills, st->fills, sv->instrs, sv->ls, sv->uniforms_used,
+                 shader->fau.total_count, shader->fau.promo_count, promo_words);
          fclose(f);
       }
    }
