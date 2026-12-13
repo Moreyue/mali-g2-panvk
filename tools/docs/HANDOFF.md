@@ -2562,6 +2562,10 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 22. **全目标 CRC 重测**（chain209，exp167，两轮）：回归 `afbc.crc=1 crc.intersect=1 crc.bpp=8` 36/0。`GPU_ACTIVE` 默认 35.00 / 34.59，c（`afbc.crc + crc.intersect`）34.89 / 34.52，k（再加 `crc.bpp=8`）35.33 / 34.91，原厂 30.75 / 30.46；跳过的 tile 0.026（原厂 0.060），`L2_WR_MSG_IN_STALL` 5.8 → 5.5。仍在波动内，保持关。
 23. **设备上只编译的 shaderdb 扫描**（chain210，exp167，`sgtotk/c210/fsweep.txt`）：123 个片元模块里 `ls` 最多的 `150da408`（1983，spill 928:895）、`4e4aace3`（698）、`6206d0fd`、`2ad53eca` 在标题场景基本不执行（2.68 §2 的 fsprof）；热点里 `c4c0d3cf` 82、`522a3d75` 43。顶点模块用 `FSRUN_VS` 编译，107 个里只有 9 个成功（其余管线建不出来），顶点侧的 UBO 读没量到。
 24. 验证范围：`UBO_PUSH` 位 2 在 LOR 上是空测（LOR 没有读 UBO 的写内存 shader），TOTK 只看了标题画面和单 draw 的 fsrun hash；回归里没有确认出现 `writes=1 promoted>0` 的 shader。
+25. **游戏内的 shader 统计**（`7763ea9`、`44d2379`、后续提交，都只用于测量，默认关）：`PANVK_G2_DUMP_SPV=1` 的 `map.txt` 每行加编译统计（`i`、`ls`、`t`、`v`、`u`、spill、`fau=` 总 FAU 槽、`promo=` 提升的段数:字数）；`PANVK_G2_DUMP_VS_LS=<n>`（诊断模式下）导出 ls ≥ n 的顶点 shader NIR，文件名带模块名；`PANVK_G2_VS_PROFILE=<秒>` 在 CPU 侧按顶点二进制记 draw、顶点×实例、indirect draw 数，追加到 `Download/panvk-fsprof/vs-<pid>.txt`。顶点 shader 是统一 IDVS 程序，`stats_idvs_varying` 恒为 0 是正常的。
+26. **顶点侧不是 `ATTR_ISSUE` 的来源**（chain211–214，`sgtotk/c211`–`c214`）：每帧约 295 个 draw、99 万个索引顶点，没有 indirect。按“静态 ls × 顶点数”排，`0cce4b8d`（模块 `6d3dd850`，395 条，ls 51，每帧 20 万顶点）占 38%，`45182217` 和 `8b9fe75f`（2672 / 2258 条，每帧各约 2 万顶点）合占 35%。`6d3dd850` 的 NIR 回放：常量 UBO 都已进 FAU（`promo=9:50`），剩下 9 个 `load_ubo` 是动态偏移（地址查找表的二分）或资源表 62 的描述符字，在很少走到的报错分支里；4 个原子加也在那个分支里。之前直方图里大量的 `LOAD.i8` / `STORE.i8` 是 IR 打印后面错解码的反汇编段，只数最终 IR 时总数与编译器的 2622 条一致。
+27. **`PANVK_G2_PROMO_IMM`**（默认 8，进编译缓存 key）：驱动提升留给编译器立即数的 FAU 槽数。chain214 里热片元 shader `c4c0d3cf` / `522a3d75` 提升 102 / 98 字，正好是 8 槽预留下的预算。chain215（exp172，回归 `promo.imm=0` 36/0，两轮）：`imm=0` 时 `522a3d75` ls 52 → 43，`c4c0d3cf` 只多 1 字；每三角形 `ATTR_ISSUE` 9.39 → 8.70、`LS_MEM_READ_SHORT` 9.44 → 8.74（都 −7.5%），但 `GPU_ACTIVE` 34.92 / 34.80 → 35.12 / 35.08（+0.7%），CVT +1%，tiler +2%；原厂 30.77 / 30.76。剩下的 UBO 读不是瓶颈，保持 8。`PAN_G2_UBO_PUSH` 位 3（超预算时按使用次数保留，exp173）写了但没有上机测，默认不开。
+28. **差距仍在指令量**：chain215 默认每三角形 `EXEC_ISSUE_SLOT_ANY` 501 对原厂 341，`EXEC_INSTR_CVT` 90 对 39，`COMPUTE_ACTIVE` 35.3 对 29.4。`c4c0d3cf` 现在 1994 条（原厂 1184，见 2.65 §3 的直方图），`522a3d75` 1067 条（原厂 643）。
 
 ## 3. 差距目前的结论
 
@@ -2615,6 +2619,9 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_HSR_DISCARD` | 0 | 位 0：有 discard 但不写内存的片元 shader 也允许被 HSR 剔除（原厂这样设）。LOR 上剔除图元但主通道变慢，见 2.23；TOTK 上配合 `HSR_PASS=2` 在波动内（2.69）。位 1：HSR 更新为 LATE 的 draw 不在预处理里遮挡（2.69，无效果） |
 | `PANVK_G2_SKIP_FS`、`PANVK_G2_SKIP_FS2` | 0 | 只用于测量：片元 shader 二进制字节数等于给定值的 draw 直接丢掉，画面会错。见 2.24 |
 | `PANVK_G2_SKIP_FS_HASH`、`PANVK_G2_SKIP_FS_HASH2` | 0 | 只用于测量：片元二进制哈希（`FS_PROFILE` / `DUMP_BIN` 打出来的）等于给定值的 draw 直接丢掉。见 2.45 |
+| `PANVK_G2_PROMO_IMM` | 8 | 驱动提升（UBO、BDA、纹理尺寸）留给编译器立即数的 FAU 槽数，进编译缓存 key。0 时 `ATTR_ISSUE` −7.5% 但 `GPU_ACTIVE` +0.7%（2.69 第 27 条） |
+| `PANVK_G2_VS_PROFILE` | 0 | 只用于测量：CPU 侧按顶点二进制记 draw、顶点×实例、indirect 数，每 N 秒追加到 `Download/panvk-fsprof/vs-<pid>.txt`（2.69 第 25 条） |
+| `PANVK_G2_DUMP_VS_LS` | 0 | 只用于测量（诊断模式下）：导出 ls ≥ N 的顶点 shader NIR 到 `Download/panvk-vsdump/`，文件名带模块名 |
 | `PANVK_G2_ZS_NODISCARD_HASH` | 0 | 只用于测量：片元二进制哈希等于给定值的 draw 按“shader 不会 discard”算 early-ZS 状态（`ZS Update` 提前、`Shader Modifies Coverage` 关），logcat 打一行 `panvk-zsnd`。shader 真的 discard 时画面会错。见 2.45 |
 | `PANVK_G2_ZS_GUARD` | **1**（2.55 起） | 片元 shader 的所有 discard 都在同一个 FAU 字的标志位测试之下时（`pan_nir_g2_discard_guard()`，LOR 是 `xeFlags` 位 0），标志位为 0 的 draw 用“不会 discard”的 early-ZS 状态（第二张表 `earlyzs_lut_nd`）。CPU 填的字在录制时判断；BDA 提升的字在命令流里从 FAU 拷贝读出来判断。1：只在 kill / update 不同的 draw 上选；2：只有覆盖率标志不同的 draw 也选；3：选法同 1，但只换 `DCD0` 的 kill / update 位（测量用，结果和 1 相同）；4：选法同 1，但只对不写深度的 draw 生效（exp100 回归门通过，游戏内对照没做完）。见 2.45、2.46、2.48 |
 | `PANVK_G2_ZS_GUARD_FPK` | 0 | 需要 `PANVK_G2_ZS_GUARD`。位 0：guard 判定不会 discard 的那份状态重新算 `Allow forward pixel to kill`（静态 `can_fpk` 只要 shader 能 discard 就是假）；位 1：1、4 档里两份状态只差这一位的 draw 也做选择。exp100 回归门通过（2.48），游戏内对照没做完。见 2.47、2.48 |
