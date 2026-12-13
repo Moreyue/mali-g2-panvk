@@ -2551,7 +2551,8 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 11. **exp161 默认验证**（chain192，锁 DDR）：回归 36/0；TOTK `GPU_ACTIVE` 35.92（同场原厂约 30.3–30.6），画面正常；exp161 装进 LOR 槽（exp159 备份为 `lor-exp159.so`），LOR 60 fps、画面正常；dmesg 0。
 12. **片元线程**（c191，不占平板）：每三角形 `FRAG_SHADER_THREADS` 53.1 对原厂 45.6（+16.5%），光栅化 quad 一样（71.0 对 71.9），EZS / LZS 剔除相近；原厂开了 HSR 预处理（`FRAG_PRIMITIVES_OUT_PRE_PASS` 0.122、`FRAG_QUADS_HSR_BUF_EZS_UPDATE` 6.5），我们没有；`QUAD_FPK_KILLER` 33.0 对 23.0。每线程发射 9.5 对 7.4，`EXEC_INSTR_CVT` 90.4 对 38.9（2.3 倍）。`ITER_FRAG_ACTIVE` 的差距是线程多和每线程指令多两项相乘。
 13. AFBC 交换链的覆盖：只验证了 TOTK 的 RGBA8 + `0x71`（整图写和 preload）；回归不会渲染到 `0x71`；延后清屏的 flush（`CmdClearColorImage`）在 AFBC 交换链上没跑过（TOTK 0 次）；`ANB_CRC=1` 的 −1.6% 是 linear 交换链上测的，AFBC 交换链上 TE 为 0，需要重测。
-14. 验证范围：`UBO_PUSH` 位 2 在 LOR 上是空测（LOR 没有读 UBO 的写内存 shader），TOTK 只看了标题画面和单 draw 的 fsrun hash；回归里没有确认出现 `writes=1 promoted>0` 的 shader。
+14. **`PAN_G2_UNROLL`**（`066ec0e`，默认 0，chain193 / 194）：原厂把 SMAA 权重 shader（`4-475519b1`）的边缘搜索保留为循环（308 字），我们按 `max_unroll_iterations=32` 全展开（764 条、122 块，每次采样前两条 MOV 搬坐标）。位 0 让行程数不确定、行程数 ≥ 3 的采样循环不展开。compile-only 扫 123 个模块只有这一个变（764 → 385，0 spill）；fsrun 输出 hash 相同；回归 36/0。TOTK 两轮 `GPU_ACTIVE` 35.14 / 35.36 对默认 35.24 / 35.30，`EXEC_STARVE_ICACHE` 只少约 0.5，画面正常。这个场景里看不出收益，默认不开。第一版没加行程数下限，把行程数 1 的结构化包装循环也留住了，几个大 shader 出现 spill。
+15. 验证范围：`UBO_PUSH` 位 2 在 LOR 上是空测（LOR 没有读 UBO 的写内存 shader），TOTK 只看了标题画面和单 draw 的 fsrun hash；回归里没有确认出现 `writes=1 promoted>0` 的 shader。
 
 ## 3. 差距目前的结论
 
@@ -2645,6 +2646,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_IRD` | **59**（2.67 起；2.64 为 11；2.62–2.63 为 27） | 位 0：片元任务填 IRD 缓冲指针和 FLAGS_3；位 1：片元间屏障推迟排空，目标相同的 pass 才跳过；位 2（=7，含 0、1）不检查目标，**不安全**，vendor 行为；位 3（=11）目标不同且只有一个任务在途时用 IRD tile writeback wait 代替排空；位 4（=27）第一个屏障有等待者也放宽，信号挂在片元迭代器上异步发，**单用不安全**（丢掉读缓存失效，2.64 第 6 条）；位 5（=59，含位 4）失效保留、推迟到迭代器之后再发信号。设 0 关闭 |
 | `PANVK_G2_UNUSED_ATT` | 0 | pass 结束时：位 0 没被改过的深度 / 模板不写回；位 1 另外没人测试就不跑深度预载；位 2 没有 draw 读写的颜色附件不预载不写回（带 CRC 表的跳过）；位 3 loadOp DONT_CARE 且没人读写的颜色附件不写回（2.64） |
 | `PANVK_G2_FBD_WRITE` | 0 | 位 0 颜色写使能挪到帧描述符；位 1 clean-tile 写使能挪到帧描述符；位 2 关 RT dithering。TOTK 上都无效果（2.64） |
+| `PAN_G2_UNROLL` | 0 | 片元 shader 里带采样的循环不展开：位 0 行程数不确定（有提前 break）的，位 1 全部；行程数 < 3 和为避免 scratch 必须展开的不动。TOTK 标题画面无收益（2.69） |
 | `PAN_G2_AFBC_YTR` | 0 | AFBC 图像不用 YUV 变换：位 0 R11G11B10F，位 1 其他浮点格式，位 2 全部（2.64，未测） |
 | `PANVK_G2_AFBC_CRC` | 0 | 1 时 v15 的 AFBC 渲染目标也开 CRC（transaction elimination）。TOTK 略慢，LOR 无变化（2.6、2.14、2.29） |
 | `PANVK_G2_CRC_BPP` | 4 | 建 CRC 表的像素字节数上限。8 时 RGBA16F 目标也有 CRC（AFBC 目标还要 `AFBC_CRC=1`）。合成测试持平原厂，LOR 整帧 +2.8%（2.28、2.29） |
