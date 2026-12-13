@@ -14,8 +14,8 @@ Policy marker: biblioklept
 
 | 项目 | 值 |
 | --- | --- |
-| 驱动源码 | 以 `git log -- driver` 为准。本次核对见 2.69：默认 `PANVK_G2_IRD=59`、`PANVK_G2_EMPTY_CLEAR=2`、`PANVK_G2_ANB_CRC=1`、`PAN_G2_UBO_PUSH=5`、`PANVK_G2_WSI_AFBC=1`。TOTK 标题场景每三角形 `GPU_ACTIVE` 约为原厂 1.17–1.18 倍（chain185，DDR 2750） |
-| 日常包 | 平板 LOR 的驱动槽是 exp159（2.69，md5 `d6d552f2…`），上一个 exp156 在 `/data/local/tmp/mali-g2/lor-exp156.so`，再往前 exp154 在 `lor-exp154.so`、exp153 在 `lor-exp153.so`、exp128 在 `lor-exp128.so`，回退时 `cat` 回槽里的 `libvulkan_panfrost.so` 并同步 `lor-orig.so`（2.67）。以下为旧记录：文档里没有写 HEAD 对应的推荐包。test74（`cbb43fc`，`tools/artifacts/test74/`）的默认行为等同 test68 `flagsonly`（`647ee73`）。**2.5 和 2.11 之后多项默认已经改变（见 0.3），test68 和 test74 都不代表当前 HEAD 的默认行为。当前日常包待用户指定。** |
+| 驱动源码 | 以 `git log -- driver` 为准。本次核对见 2.69：默认 `PANVK_G2_IRD=59`、`PANVK_G2_EMPTY_CLEAR=2`、`PANVK_G2_ANB_CRC=1`、`PAN_G2_UBO_PUSH=7`、`PANVK_G2_WSI_AFBC=1`。TOTK 标题场景每三角形 `GPU_ACTIVE` 约为原厂 1.17–1.18 倍（chain188 / 191 / 192，DDR 2750，同链原厂） |
+| 日常包 | 平板 LOR 的驱动槽是 exp161（2.69，md5 `1835ee67…`），上一个 exp159 在 `/data/local/tmp/mali-g2/lor-exp159.so`，exp156 在 `lor-exp156.so`，再往前 exp154 在 `lor-exp154.so`、exp153 在 `lor-exp153.so`、exp128 在 `lor-exp128.so`，回退时 `cat` 回槽里的 `libvulkan_panfrost.so` 并同步 `lor-orig.so`（2.67）。以下为旧记录：文档里没有写 HEAD 对应的推荐包。test74（`cbb43fc`，`tools/artifacts/test74/`）的默认行为等同 test68 `flagsonly`（`647ee73`）。**2.5 和 2.11 之后多项默认已经改变（见 0.3），test68 和 test74 都不代表当前 HEAD 的默认行为。当前日常包待用户指定。** |
 | 设备属性 | `debug.mesa.panvk.g2.diagnostics=0`、`kbase.max.inflight` 不设（默认 2，2.54）、`kbase.group.priority=-1`、`g2.vt.no.frag.wait=0`。残留的 `debug.mesa.panvk.debug=sync` 只在诊断开启时才生效 |
 | 当前 A/B 状态 | 文档中没有记录进行中的 A/B。平板回来的检查单见 2.18，第 1、4 步已完成（2.20），其余见第 4 节 |
 
@@ -82,11 +82,11 @@ LOR 同场景，主要对比 979.2 MHz 锁频（2.14、2.20）：
 | HSR 对有 discard 的片元 | `PANVK_G2_HSR_DISCARD`（0） | 剔除约 3.9 万图元，但 GPU_ACTIVE +9–12%，帧率无收益 | 2.23 |
 | ZS 深度预载模式 | `PANVK_G2_ZS_PRELOAD`（0） | 计数器的 quad 和线程减少，帧率不变（LOR 28.10 / 29.80 对 28.22 / 28.52，2.12）。DDR 锁频重测设 1：每帧 GPU_ACTIVE −4.8%，片元线程、quad、late-ZS 测试数都落在原厂值上（2.27） | 2.12、2.27 |
 | 写深度 shader 保留 early kill | `PANVK_G2_ZS_EXP`（0，不安全） | 没有有效结论 | 2.12 |
-| push constant 指针常量预载进 FAU | `PAN_G2_BDA_PUSH`（0） | 锁 DDR 后 `=5` 是 −7.1%（LS 读 59 → 23 M，片元 −9%，tiler +0.44 M），两个构建上重复。2.19 的三个问题修了两个（旧值、分支外读取，2.37），每 draw 重拷没动，默认关。原厂对应的做法是 pilot 程序（2.27） | 2.13、2.27、2.28、2.29、2.37 |
+| push constant 指针常量预载进 FAU | `PAN_G2_BDA_PUSH`（**5**，2.55 起；7 加顶点，2.69 测过无额外收益） | 锁 DDR 后 `=5` 是 −7.1%（LS 读 59 → 23 M，片元 −9%，tiler +0.44 M），两个构建上重复。2.19 的三个问题修了两个（旧值、分支外读取，2.37），每 draw 重拷没动，默认关。原厂对应的做法是 pilot 程序（2.27） | 2.13、2.27、2.28、2.29、2.37 |
 | `x * frag_w * (1/frag_w)` 折成 `x` | `PAN_G2_FOLD_FRAG_W`（**1**，2.61 起） | TOTK 每 quad `GPU_ACTIVE` −2.2%，指令 −4.4%，FMA −8.3%；LOR 的 shader 不命中 | 2.61 |
 | 三输入按位逻辑按真值表重建 | `PAN_G2_LUT3`（**1**，2.61 起） | TOTK CVT −2%，时间在噪声内；逐位精确，回放里没有变长的 | 2.61 |
 | 不发 `ATEST` | `PAN_G2_NO_ATEST`（0） | TOTK 指令 −1%，时间看不出 | 2.61 |
-| UBO 读搬进 FAU | `PAN_G2_UBO_PUSH`（**5**，2.69 起；位 0 片元、位 1 顶点、位 2 含写内存的 shader） | 位 2：TOTK fs `522a3d75` spill 16:37 → 0:0，每三角形 `GPU_ACTIVE` 约 −3%，`LS_MEM_READ_FULL`、L2 snoop 降到原厂附近；LOR 不变（2.69）。位 0 见 2.63 §2 |
+| UBO 读搬进 FAU | `PAN_G2_UBO_PUSH`（**7**，2.69 起；位 0 片元、位 1 顶点、位 2 含写内存的 shader） | 位 2：TOTK fs `522a3d75` spill 16:37 → 0:0，每三角形 `GPU_ACTIVE` 约 −3%，`LS_MEM_READ_FULL`、L2 snoop 降到原厂附近。位 1：`COMPUTE_ACTIVE` −7%，`GPU_ACTIVE` 约 −0.5%，LOR −0.9%（2.69）。位 0 见 2.63 §2 |
 | 写入跟踪加宽只在可能写到被预载 buffer 时 | `PANVK_G2_BDA_WIDEN_TRACK`（**1**，2.63 起） | TOTK 诊断 `bufwstat per_s widen=6082/1283`，每帧约 47 次真正加宽，细化没有把它降到个位数（2.63 §2） | 2.63 |
 | 常量偏移的 UBO 读标成可推测 | `PAN_G2_UBO_SPEC`（0） | 静态 CVT −1.9%，游戏里 TOTK +1.3%、LOR 持平偏差（拍平后原来跳过的读每个片元都执行）；位 2 变体持平 | 2.62 |
 | 条件 uniform 的 if 不拍平 | `PAN_G2_UNIFORM_IF`（0） | LOR（DDR 锁频）设 8：每帧 GPU_ACTIVE −4.4%，指令发射 −11.6%（2.26）。2.11 的“不变（1.01）”是被 DDR 波动盖住了。阈值 2 / 4 / 8 结果一样（2.27） | 2.11、2.26、2.27 |
@@ -2533,7 +2533,7 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 6. **剩下的差距在 load/store 单元**：每三角形 `LS_MEM_READ_FULL` 3.35 对 0.18、`LS_MEM_READ_SHORT` 16.1 对 4.65、`LS_MEM_WRITE_FULL` 3.43 对 0.645、`L2_SNP_MSG_IN` 1.94 对 0.098、`L2_RD_MSG_IN_CU` 1.86 对 0.015、`COMPUTE_ACTIVE` 38.4 对 29.3。来源还没找到；`tools/work/astra3/` 有一份 codex 只读分析（结论未验证）。
 7. 写停顿和清屏的关系：`empty.clear=0` 时清屏 pass 多 8.8 的写停顿，外部写只多 2.3，线性交换链写每拍的停顿远高于别的写。
 
-### 2.69 2026-12-13 写内存 shader 的 UBO 预载（`PAN_G2_UBO_PUSH=5`）；AFBC 交换链（`PANVK_G2_WSI_AFBC=1`）
+### 2.69 2026-12-13 UBO 预载扩到写内存的 shader 和顶点（`PAN_G2_UBO_PUSH=7`）；AFBC 交换链（`PANVK_G2_WSI_AFBC=1`）
 
 均为 TOTK 标题场景、412.8 MHz、DDR 2750、每三角形；LOR 为 979.2 MHz、锁 DDR、每帧。
 
@@ -2544,7 +2544,12 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 5. **chain185（exp158）**：`GPU_ACTIVE` linear 38.44 / 38.61，AFBC 36.21 / 36.06 / 35.85（−6.5%）；`L2_WR_MSG_IN_STALL` 12.5 → 6.5（原厂 4.9），`BEATS_WR_TIB` 20.4 → 18.1（原厂 15.7），`L2_EXT_WRITE_BEATS` 10.6 → 9.4。导入日志 `modifier 0x800000000000071 … layout 31455872 bytes, buffer 31461376 bytes`，无 header stride 警告，画面正常，dmesg 0。AFBC 交换链上 TE 为 0。
 6. **LOR**（chain186）：开 `WSI_AFBC=1` 交换链仍是 linear（LOR 的交换链带 STORAGE，不能 AFBC），每帧 14.64 / 14.46 对 14.54 / 14.60 M，画面正常。
 7. **exp159 默认 `WSI_AFBC=1`**（chain187）：回归 36/0；TOTK 24.80 fps，`GPU_ACTIVE` 34.47（这条链没有锁 DDR，不能和原厂的 30.65 比；锁 DDR 的对比以 chain185 为准，约 1.17–1.18 倍），SurfaceView buffer `usage 0xb00` AFBC；画面正常；exp159 装进 LOR 槽（exp156 备份为 `lor-exp156.so`），LOR 60 fps、画面正常；dmesg 0。
-8. 剩下的差距（对原厂）：`ITER_FRAG_ACTIVE` 约 21 对 17.7，`L2_EXT_READ_BEATS` 14.3 对 11.9，`LS_MEM_WRITE_FULL` 1.8 对 0.65，TE（原厂每三角形 0.063，我们 0）。
+8. 剩下的差距（对原厂，exp161）：`ITER_FRAG_ACTIVE` 21.4 对 17.4，`COMPUTE_ACTIVE` 35.5 对 29.3，`ITER_TILER_ACTIVE` 5.9 对 4.0，`L2_EXT_READ_BEATS` 14.3 对 11.9，`LS_MEM_READ_SHORT` 9.4 对 4.6，`LS_MEM_WRITE_FULL` 1.8 对 0.65，TE（原厂每三角形 0.06，我们 0）。
+
+9. **exp160**（`f2ab9e0`，chain188）：驱动自己分配的 AHB 图像继续带 NO_AFBC；只有格式查询在图像没有 STORAGE / HOST_TRANSFER 时去掉它。LOR 的交换链 usage 是 `0x21000b00`（STORAGE 对应的 `GPU_DATA_BUFFER`），所以仍是 linear，两个游戏都没调 `vkGetSwapchainGrallocUsage*`。`PANVK_G2_EMPTY_CLEAR` 位 1 不再要求 linear（AFBC 交换链上 57 次 convert、0 次 flush）。`GPU_ACTIVE` 36.07 / 35.50，exp159 36.15 / 35.94，原厂 30.44 / 30.56；回归 36/0，画面正常。
+10. **`PAN_G2_UBO_PUSH=7`**（`1d182b9`，chain189 / 190 / 191）：TOTK 四轮 `GPU_ACTIVE` 默认 36.12 / 35.32 / 35.93 / 35.75，7 为 35.38 / 35.42 / 35.87 / 35.75；`COMPUTE_ACTIVE` 38.1 → 35.5，`ITER_TILER_ACTIVE` 6.2 → 5.9，`LS_MEM_READ_SHORT` 11.3 → 9.4。`BDA_PUSH=7` 没有额外收益。LOR 每帧 14.70 / 14.72 → 14.63 / 14.51。回归 36/0，画面正常。
+11. **exp161 默认验证**（chain192，锁 DDR）：回归 36/0；TOTK `GPU_ACTIVE` 35.92（同场原厂约 30.3–30.6），画面正常；exp161 装进 LOR 槽（exp159 备份为 `lor-exp159.so`），LOR 60 fps、画面正常；dmesg 0。
+12. 验证范围：`UBO_PUSH` 位 2 在 LOR 上是空测（LOR 没有读 UBO 的写内存 shader），TOTK 只看了标题画面和单 draw 的 fsrun hash；回归里没有确认出现 `writes=1 promoted>0` 的 shader。
 
 ## 3. 差距目前的结论
 
@@ -2671,7 +2676,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PAN_G2_BDA_PUSH` | **5**（2.55 起） | push constant 指针常量预载进 FAU：位 0 片元、位 1 顶点、位 2 允许分支里的读取（只限无条件读取的首尾字节之间），位 3 去掉这个范围限制（只用于测量）。会写内存的 shader 不提升。LOR 锁 DDR 后 `=5` 是 −7.1%（2.28，范围规则之前测的）；旧值和分支外读取已修（2.37）。配套的屏障加宽只在建过 `SHADER_DEVICE_ADDRESS` buffer 的设备上生效（2.58） |
 | `PANVK_G2_BDA_WIDEN_TRACK` | **1**（2.63 起，`ea91cc8`） | 屏障加宽只在源可能写到被预载 buffer 时做：设备记粘性标志 `g2_ubo_storage_seen`，transfer 按目标用途（`g2_xfer_dst`）判断，compute 和写内存的片元 shader 同理。`bufwstat` 行有 `ubobufs=`。属性 `debug.mesa.panvk.g2.bda.widen.track`，回退设 0（2.63 §2、§14） |
 | `PANVK_G2_BDA_WIDEN_ALWAYS` | 0 | 1 = 屏障加宽对所有设备生效（2.58 之前的行为），只用于对照 |
-| `PAN_G2_UBO_PUSH` | **5**（2.69 起，之前 1） | 句柄和偏移都是常量的 32 位 `load_ubo` 改成 FAU 提升字，每个 draw 由命令流从绑定的 buffer 拷贝。位 0 片元、位 1 顶点、位 2 写内存的 shader 也做（UBO 对 shader 只读，同一 draw 里写同一块内存是数据竞争）。2.60 记的旧位 2 是另一个含义，已撤 |
+| `PAN_G2_UBO_PUSH` | **7**（2.69 起，之前 1） | 句柄和偏移都是常量的 32 位 `load_ubo` 改成 FAU 提升字，每个 draw 由命令流从绑定的 buffer 拷贝。位 0 片元、位 1 顶点、位 2 写内存的 shader 也做（UBO 对 shader 只读，同一 draw 里写同一块内存是数据竞争）。2.60 记的旧位 2 是另一个含义，已撤 |
 | `PAN_G2_LINK_VARY` | 0 | 1：VS 和 FS 一起编译时删掉 FS 不读的 VS 输出（进编译器缓存 key）。LOR 上帧时间不变（2.22） |
 | `PAN_G2_GCM_VN` | **4**（2.55 起） | 位 0 片元、位 1 其它阶段：`bi_optimize_late` 里的 `nir_opt_gcm` 打开值编号，兄弟块里相同的值合并到最近的公共支配块（进编译器缓存 key）。LOR 每帧 GPU_ACTIVE −8.3%，TOTK 未测（2.25） |
 | `PAN_G2_PRELOAD_DIRECT` | 0 | v15 片元 shader 直接用 r0–r4 里的输入，不在开头搬寄存器；blend shader 的寄存器约定一起变，进编译器 key。LOR 帧率不变（2.18、2.20） |
