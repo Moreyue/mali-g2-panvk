@@ -260,6 +260,13 @@ panvk_per_arch(CmdWaitEvents2)(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
 
+#if PAN_ARCH == 15
+   if (!cmdbuf->state.g2_lazy.in_render) {
+      for (uint32_t i = 0; i < eventCount; i++)
+         panvk_per_arch(g2_pending_clear_barrier)(cmdbuf, &pDependencyInfos[i]);
+   }
+#endif
+
    for (uint32_t i = 0; i < eventCount; i++) {
       VK_FROM_HANDLE(panvk_event, event, pEvents[i]);
       const VkDependencyInfo *info = &pDependencyInfos[i];

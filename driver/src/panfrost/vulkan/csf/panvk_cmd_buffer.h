@@ -614,6 +614,20 @@ struct panvk_cmd_buffer {
          uint16_t fs_regs[4];
       } g2_passlog;
 
+#if PAN_ARCH == 15
+      /* PANVK_G2_EMPTY_CLEAR bit 1: a pass that only cleared a whole swapchain image was not
+       * run; the next pass loading the image whole clears it instead, or the clear is
+       * issued before anything else can see the image. */
+      struct {
+         struct panvk_image *img;
+         uint32_t level, layer;
+         uint32_t color[4];
+         bool flushing;
+      } g2_pending_clear;
+      /* Layouts of the colour attachments of the current pass. */
+      VkImageLayout g2_rt_layout[MAX_RTS];
+#endif
+
       /* The last barrier, so a barrier right after it (nothing emitted on any
        * subqueue in between) can skip cache flushes it already did. */
       struct {
@@ -793,6 +807,11 @@ void panvk_per_arch(g2_flush_lazy_waits)(struct panvk_cmd_buffer *cmdbuf,
 bool panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
                                  uint32_t src, int32_t point);
 unsigned panvk_per_arch(g2_ird_mode)(void);
+/* PANVK_G2_EMPTY_CLEAR bit 1: issue a deferred clear now (outside a render pass). */
+void panvk_per_arch(g2_flush_pending_clear)(struct panvk_cmd_buffer *cmdbuf);
+/* The same when an image barrier lets something other than a colour attachment see it. */
+void panvk_per_arch(g2_pending_clear_barrier)(struct panvk_cmd_buffer *cmdbuf,
+                                              const VkDependencyInfo *info);
 #endif
 
 static inline struct cs_builder *

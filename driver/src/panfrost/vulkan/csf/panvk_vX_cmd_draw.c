@@ -24,6 +24,10 @@
 #include "panvk_cmd_desc_state.h"
 #include "panvk_cmd_draw.h"
 #include "panvk_g2_trace.h"
+#include "panvk_entrypoints.h"
+#include "panvk_image.h"
+#include "panvk_image_view.h"
+#include "util/u_math.h"
 
 /* Experiment (debug.mesa.panvk.g2.hsr): 1 enables the HSR prepass on v15 (otherwise only with
  * PANVK_DEBUG=hsr_prepass); 2 also lets Z/S pipelining use exactly half the Z tile buffer, which
@@ -187,7 +191,197 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_unused_att_opt, "PANVK_G2_UNUSED_ATT", 0)
  * bit 1: move the colour clean-tile write enables there and set the depth/stencil ones.
  * bit 2: Dithering Enable off in the render target descriptors (the vendor leaves it off). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_fbd_write_opt, "PANVK_G2_FBD_WRITE", 0)
+/* PANVK_G2_EMPTY_CLEAR (debug.mesa.panvk.g2.empty.clear), measurement only, default 0.
+ * bit 0: a pass with no draw whose attachments are all colour, cleared, stored to linear
+ *        images and cover them whole is not run at all. TOTK clears its swapchain image
+ *        (3408x2272, linear) in such a pass and loads it a few passes later; the vendor
+ *        driver writes one swapchain image less per frame than we do. The image keeps its
+ *        old contents, so the output can be wrong wherever the later pass does not draw.
+ * bit 1: the correct form, for Android swapchain images without storage or input
+ *        attachment usage, cleared and later loaded in COLOR_ATTACHMENT_OPTIMAL (or
+ *        ATTACHMENT_OPTIMAL): the pass is not run and the next pass that loads the image whole
+ *        clears it instead. In those layouts only a colour attachment can access the image, so
+ *        the clear is issued for real at whatever lets anything else see it first: an image
+ *        barrier on it to another layout, a pass using it any other way, a secondary command
+ *        buffer, or the end of the command buffer. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_empty_clear_opt, "PANVK_G2_EMPTY_CLEAR", 0)
 static inline bool g2_crc_intersect(void) { return debug_get_option_g2_crc_intersect_opt() != 0; }
+
+#if PAN_ARCH == 15
+/* PANVK_G2_EMPTY_CLEAR bit 0: is the pass that is ending one with no draw that only clears
+ * whole linear colour images? */
+static bool
+g2_empty_linear_clear(const struct panvk_cmd_buffer *cmdbuf)
+{
+   const struct panvk_rendering_state *r = &cmdbuf->state.gfx.render;
+   const struct pan_fb_layout *fb = &r->fb.layout;
+
+   if (!(debug_get_option_g2_empty_clear_opt() & 3) || r->fbds.gpu ||
+       cmdbuf->state.g2_pending_clear.flushing ||
+       (r->flags & (VK_RENDERING_RESUMING_BIT | VK_RENDERING_SUSPENDING_BIT)) ||
+       r->layer_count != 1 || fb->z_format != PIPE_FORMAT_NONE ||
+       r->fb.load.z.in_bounds_load != PAN_FB_LOAD_NONE ||
+       r->fb.load.s.in_bounds_load != PAN_FB_LOAD_NONE || fb->rt_count == 0)
+      return false;
+
+   unsigned n = 0;
+   for (unsigned rt = 0; rt < fb->rt_count; rt++) {
+      if (fb->rt_formats[rt] == PIPE_FORMAT_NONE)
+         continue;
+      const struct pan_fb_load_target *l = &r->fb.load.rts[rt];
+      const struct pan_fb_store_target *st = &r->fb.store.rts[rt];
+      if (l->in_bounds_load != PAN_FB_LOAD_CLEAR || !st->store || !st->iview ||
+          r->color_attachments.resolve[rt].mode != VK_RESOLVE_MODE_NONE)
+         return false;
+      const struct pan_image *img = pan_image_view_get_color_plane(st->iview).image;
+      if (!img || img->props.modifier != DRM_FORMAT_MOD_LINEAR ||
+          img->props.extent_px.width != fb->width_px ||
+          img->props.extent_px.height != fb->height_px ||
+          fb->render_area_px.min_x != 0 || fb->render_area_px.min_y != 0 ||
+          fb->render_area_px.max_x + 1 != fb->width_px ||
+          fb->render_area_px.max_y + 1 != fb->height_px)
+         return false;
+      n++;
+   }
+   return n > 0;
+}
+
+static bool
+g2_attachment_layout(VkImageLayout l)
+{
+   return l == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ||
+          l == VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL;
+}
+
+/* Bit 1: can the clear pass that is ending be deferred? Records it if so. */
+static bool
+g2_defer_empty_clear(struct panvk_cmd_buffer *cmdbuf)
+{
+   const struct panvk_rendering_state *r = &cmdbuf->state.gfx.render;
+   const struct pan_fb_layout *fb = &r->fb.layout;
+
+   if (!(debug_get_option_g2_empty_clear_opt() & 2) || cmdbuf->state.g2_pending_clear.img ||
+       fb->rt_count != 1 || fb->sample_count != 1 || !g2_attachment_layout(cmdbuf->state.g2_rt_layout[0]))
+      return false;
+
+   struct panvk_image_view *iview = r->color_attachments.iviews[0];
+   if (!iview || r->color_attachments.preload_iviews[0])
+      return false;
+   struct panvk_image *img = container_of(iview->vk.image, struct panvk_image, vk);
+   if (!vk_image_is_android_native_buffer(&img->vk) ||
+       (img->vk.usage & (VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)) ||
+       iview->vk.format != img->vk.format || iview->vk.layer_count != 1)
+      return false;
+
+   cmdbuf->state.g2_pending_clear.img = img;
+   cmdbuf->state.g2_pending_clear.level = iview->vk.base_mip_level;
+   cmdbuf->state.g2_pending_clear.layer = iview->vk.base_array_layer;
+   for (unsigned c = 0; c < 4; c++)
+      cmdbuf->state.g2_pending_clear.color[c] = r->fb.load.rts[0].clear.color.ui[c];
+   return true;
+}
+
+void
+panvk_per_arch(g2_flush_pending_clear)(struct panvk_cmd_buffer *cmdbuf)
+{
+   struct panvk_image *img = cmdbuf->state.g2_pending_clear.img;
+   if (!img)
+      return;
+
+   cmdbuf->state.g2_pending_clear.img = NULL;
+   VkClearColorValue color;
+   for (unsigned c = 0; c < 4; c++)
+      color.uint32[c] = cmdbuf->state.g2_pending_clear.color[c];
+   const VkImageSubresourceRange range = {
+      .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+      .baseMipLevel = cmdbuf->state.g2_pending_clear.level,
+      .levelCount = 1,
+      .baseArrayLayer = cmdbuf->state.g2_pending_clear.layer,
+      .layerCount = 1,
+   };
+   if (panvk_g2_diagnostics)
+      panvk_g2_trace("emptyclear flush %ux%u", img->vk.extent.width, img->vk.extent.height);
+   cmdbuf->state.g2_pending_clear.flushing = true;
+   panvk_per_arch(CmdClearColorImage)(panvk_cmd_buffer_to_handle(cmdbuf),
+                                      panvk_image_to_handle(img),
+                                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, &color, 1, &range);
+   cmdbuf->state.g2_pending_clear.flushing = false;
+}
+
+void
+panvk_per_arch(g2_pending_clear_barrier)(struct panvk_cmd_buffer *cmdbuf,
+                                         const VkDependencyInfo *info)
+{
+   const struct panvk_image *pimg = cmdbuf->state.g2_pending_clear.img;
+   if (!pimg)
+      return;
+
+   for (uint32_t i = 0; i < info->imageMemoryBarrierCount; i++) {
+      const VkImageMemoryBarrier2 *ib = &info->pImageMemoryBarriers[i];
+      VK_FROM_HANDLE(panvk_image, img, ib->image);
+      if (img == pimg &&
+          !(g2_attachment_layout(ib->newLayout) && ib->oldLayout == ib->newLayout &&
+            ib->srcQueueFamilyIndex == ib->dstQueueFamilyIndex)) {
+         panvk_per_arch(g2_flush_pending_clear)(cmdbuf);
+         return;
+      }
+   }
+}
+
+/* Bit 1, at the start of a pass: returns the colour attachment whose load turns into the
+ * deferred clear, or -1. Any other use of the image issues the clear first. */
+static int
+g2_pending_clear_begin(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
+{
+   struct panvk_image *pimg = cmdbuf->state.g2_pending_clear.img;
+   if (!pimg)
+      return -1;
+
+   int convert = -1;
+   bool flush = false, overwrite = false;
+   const bool resuming = info->flags & VK_RENDERING_RESUMING_BIT;
+
+   for (uint32_t i = 0; i < info->colorAttachmentCount; i++) {
+      const VkRenderingAttachmentInfo *att = &info->pColorAttachments[i];
+      VK_FROM_HANDLE(panvk_image_view, iview, att->imageView);
+      VK_FROM_HANDLE(panvk_image_view, riview, att->resolveImageView);
+      if (riview && att->resolveMode != VK_RESOLVE_MODE_NONE &&
+          container_of(riview->vk.image, struct panvk_image, vk) == pimg)
+         flush = true;
+      if (!iview || container_of(iview->vk.image, struct panvk_image, vk) != pimg)
+         continue;
+
+      const uint32_t w = u_minify(pimg->vk.extent.width, iview->vk.base_mip_level);
+      const uint32_t h = u_minify(pimg->vk.extent.height, iview->vk.base_mip_level);
+      const bool whole =
+         !resuming && iview->vk.base_mip_level == cmdbuf->state.g2_pending_clear.level &&
+         iview->vk.base_array_layer == cmdbuf->state.g2_pending_clear.layer &&
+         iview->vk.layer_count == 1 && info->layerCount == 1 && info->viewMask == 0 &&
+         iview->vk.format == pimg->vk.format && info->renderArea.offset.x == 0 &&
+         info->renderArea.offset.y == 0 && info->renderArea.extent.width == w &&
+         info->renderArea.extent.height == h && g2_attachment_layout(att->imageLayout) &&
+         att->resolveMode == VK_RESOLVE_MODE_NONE && convert < 0;
+      if (whole && att->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD)
+         convert = i;
+      else if (whole && (att->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ||
+                         (att->loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE &&
+                          att->storeOp != VK_ATTACHMENT_STORE_OP_NONE)))
+         overwrite = true;
+      else
+         flush = true;
+   }
+
+   if (flush) {
+      panvk_per_arch(g2_flush_pending_clear)(cmdbuf);
+      return -1;
+   }
+   if (convert >= 0 || overwrite)
+      cmdbuf->state.g2_pending_clear.img = NULL;
+   if (panvk_g2_diagnostics && (convert >= 0 || overwrite))
+      panvk_g2_trace("emptyclear %s", convert >= 0 ? "convert" : "overwritten");
+   return convert;
+}
+#endif
 
 static bool
 g2_can_pipeline_zs(const struct pan_fb_layout *fb)
@@ -5337,6 +5531,9 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
 #if PAN_ARCH == 15
+   /* First, as issuing a deferred clear records a whole pass of its own. */
+   const int g2_clear_rt = g2_pending_clear_begin(cmdbuf, pRenderingInfo);
+
    /* Until the pass ends, the draw path decides when the vertex/tiler
     * subqueue emits barrier waits it deferred. */
    if (cmdbuf->state.g2_lazy.vt_any)
@@ -5379,7 +5576,30 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
 
    bool resuming = pRenderingInfo->flags & VK_RENDERING_RESUMING_BIT;
 
+#if PAN_ARCH == 15
+   VkClearColorValue g2_clear_color;
+   if (g2_clear_rt >= 0) {
+      for (unsigned c = 0; c < 4; c++)
+         g2_clear_color.uint32[c] = cmdbuf->state.g2_pending_clear.color[c];
+   }
+   for (uint32_t i = 0; i < MAX_RTS; i++)
+      cmdbuf->state.g2_rt_layout[i] = i < pRenderingInfo->colorAttachmentCount
+                                         ? pRenderingInfo->pColorAttachments[i].imageLayout
+                                         : VK_IMAGE_LAYOUT_UNDEFINED;
+#endif
+
    panvk_per_arch(cmd_init_render_state)(cmdbuf, pRenderingInfo);
+
+#if PAN_ARCH == 15
+   if (g2_clear_rt >= 0) {
+      struct pan_fb_load_target *l = &cmdbuf->state.gfx.render.fb.load.rts[g2_clear_rt];
+      l->in_bounds_load = PAN_FB_LOAD_CLEAR;
+      l->border_load = PAN_FB_LOAD_CLEAR;
+      l->always = true;
+      for (unsigned c = 0; c < 4; c++)
+         l->clear.color.ui[c] = g2_clear_color.uint32[c];
+   }
+#endif
 
    /* Renderpass lowering can fold an initial layout transition into
     * CmdBeginRendering() and report the old layout through
@@ -6580,7 +6800,20 @@ panvk_per_arch(CmdEndRendering2KHR)(
                      cmdbuf->state.g2_passlog.fs_bytes[3], cmdbuf->state.g2_passlog.fs_regs[3]);
    }
 
-   if (!suspending) {
+#if PAN_ARCH == 15
+   const bool g2_drop_pass = !suspending && !inherits_render_ctx(cmdbuf) &&
+                             cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY &&
+                             g2_empty_linear_clear(cmdbuf) &&
+                             ((debug_get_option_g2_empty_clear_opt() & 1) ||
+                              g2_defer_empty_clear(cmdbuf));
+   if (g2_drop_pass && panvk_g2_diagnostics)
+      panvk_g2_trace("emptyclear drop %ux%u", cmdbuf->state.gfx.render.fb.layout.width_px,
+                     cmdbuf->state.gfx.render.fb.layout.height_px);
+#else
+   const bool g2_drop_pass = false;
+#endif
+
+   if (!suspending && !g2_drop_pass) {
       /* If no draw was performed, we should ensure sample count is valid and that we emit tile size */
       panvk_per_arch(cmd_select_tile_size)(cmdbuf);
 

@@ -276,6 +276,10 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
 
+#if PAN_ARCH == 15
+   panvk_per_arch(g2_flush_pending_clear)(cmdbuf);
+#endif
+
    /* Finishing queries requires a barrier. We don't want to do that more
     * often than necessary. At the end of a primary is usually enough.
     * Additionally, simultaneous use secondaries also need to flush if they
@@ -1774,6 +1778,11 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
    struct panvk_cs_deps deps = {0};
 
+#if PAN_ARCH == 15
+   if (!cmdbuf->state.g2_lazy.in_render)
+      panvk_per_arch(g2_pending_clear_barrier)(cmdbuf, pDependencyInfo);
+#endif
+
    if (panvk_g2_diagnostics) {
       const VkDependencyInfo *d = pDependencyInfo;
       char line[768];
@@ -2186,6 +2195,11 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
 
    if (commandBufferCount == 0)
       return;
+
+#if PAN_ARCH == 15
+   if (!primary->state.g2_lazy.in_render)
+      panvk_per_arch(g2_flush_pending_clear)(primary);
+#endif
 
    primary->state.g2_vt_synced = 0;
    primary->state.gfx.render.g2_zs_dirty = primary->state.gfx.render.g2_zs_used = true;
