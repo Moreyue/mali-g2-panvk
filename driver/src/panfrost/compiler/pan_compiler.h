@@ -31,10 +31,11 @@ uint32_t pan_g2_compiler_key(void);
  * draw. Bit 0 fragment, bit 1 vertex, bit 2 also loads under control flow. */
 unsigned pan_g2_bda_push(void);
 
-/* PAN_G2_UBO_PUSH (default 5 since 2.69, 0 turns it off): panvk does the same for 32-bit loads at constant
+/* PAN_G2_UBO_PUSH (default 7 since 2.69, 0 turns it off): panvk does the same for 32-bit loads at constant
  * offsets from uniform buffers bound through a constant descriptor. Bit 0 fragment, bit 1
  * vertex, bit 2 also shaders that write memory (TOTK fs 522a3d75: 16:37 spills:fills -> 0:0,
- * GPU_ACTIVE about -3%, L2 snoop / clean-unique near the vendor driver; LOR unchanged). */
+ * GPU_ACTIVE about -3%, L2 snoop / clean-unique near the vendor driver; LOR unchanged). Bit 1
+ * (vertex): TOTK COMPUTE_ACTIVE -7%, tiler -4%, GPU_ACTIVE about -0.5%; LOR about -0.9%. */
 unsigned pan_g2_ubo_push(void);
 
 /* PAN_G2_NO_ATEST (debug.mesa.pan.g2.no.atest, experiment, default 0): bit 0 = on v15 a
