@@ -35,7 +35,7 @@ unsigned pan_g2_bda_push(void);
  * offsets from uniform buffers bound through a constant descriptor. Bit 0 fragment, bit 1
  * vertex, bit 2 also shaders that write memory (TOTK fs 522a3d75: 16:37 spills:fills -> 0:0,
  * GPU_ACTIVE about -3%, L2 snoop / clean-unique near the vendor driver; LOR unchanged). Bit 1
- * (vertex): TOTK COMPUTE_ACTIVE -7%, tiler -4%, GPU_ACTIVE about -0.5%; LOR about -0.9%. */
+ * (vertex): TOTK COMPUTE_ACTIVE -7%, tiler -4%; GPU_ACTIVE unchanged within noise in TOTK and LOR. */
 unsigned pan_g2_ubo_push(void);
 
 /* PAN_G2_NO_ATEST (debug.mesa.pan.g2.no.atest, experiment, default 0): bit 0 = on v15 a

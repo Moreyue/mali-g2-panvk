@@ -14,7 +14,7 @@ Policy marker: biblioklept
 
 | 项目 | 值 |
 | --- | --- |
-| 驱动源码 | 以 `git log -- driver` 为准。本次核对见 2.69：默认 `PANVK_G2_IRD=59`、`PANVK_G2_EMPTY_CLEAR=2`、`PANVK_G2_ANB_CRC=1`、`PAN_G2_UBO_PUSH=7`、`PANVK_G2_WSI_AFBC=1`。TOTK 标题场景每三角形 `GPU_ACTIVE` 约为原厂 1.17–1.18 倍（chain188 / 191 / 192，DDR 2750，同链原厂） |
+| 驱动源码 | 以 `git log -- driver` 为准。本次核对见 2.69：默认 `PANVK_G2_IRD=59`、`PANVK_G2_EMPTY_CLEAR=2`、`PANVK_G2_ANB_CRC=1`、`PAN_G2_UBO_PUSH=7`、`PANVK_G2_WSI_AFBC=1`。TOTK 标题场景每三角形 `GPU_ACTIVE` 约为原厂 1.17–1.18 倍（chain188 / 191，DDR 2750，同链原厂；chain192 的 35.92 对照 c191 的原厂） |
 | 日常包 | 平板 LOR 的驱动槽是 exp161（2.69，md5 `1835ee67…`），上一个 exp159 在 `/data/local/tmp/mali-g2/lor-exp159.so`，exp156 在 `lor-exp156.so`，再往前 exp154 在 `lor-exp154.so`、exp153 在 `lor-exp153.so`、exp128 在 `lor-exp128.so`，回退时 `cat` 回槽里的 `libvulkan_panfrost.so` 并同步 `lor-orig.so`（2.67）。以下为旧记录：文档里没有写 HEAD 对应的推荐包。test74（`cbb43fc`，`tools/artifacts/test74/`）的默认行为等同 test68 `flagsonly`（`647ee73`）。**2.5 和 2.11 之后多项默认已经改变（见 0.3），test68 和 test74 都不代表当前 HEAD 的默认行为。当前日常包待用户指定。** |
 | 设备属性 | `debug.mesa.panvk.g2.diagnostics=0`、`kbase.max.inflight` 不设（默认 2，2.54）、`kbase.group.priority=-1`、`g2.vt.no.frag.wait=0`。残留的 `debug.mesa.panvk.debug=sync` 只在诊断开启时才生效 |
 | 当前 A/B 状态 | 文档中没有记录进行中的 A/B。平板回来的检查单见 2.18，第 1、4 步已完成（2.20），其余见第 4 节 |
@@ -86,7 +86,7 @@ LOR 同场景，主要对比 979.2 MHz 锁频（2.14、2.20）：
 | `x * frag_w * (1/frag_w)` 折成 `x` | `PAN_G2_FOLD_FRAG_W`（**1**，2.61 起） | TOTK 每 quad `GPU_ACTIVE` −2.2%，指令 −4.4%，FMA −8.3%；LOR 的 shader 不命中 | 2.61 |
 | 三输入按位逻辑按真值表重建 | `PAN_G2_LUT3`（**1**，2.61 起） | TOTK CVT −2%，时间在噪声内；逐位精确，回放里没有变长的 | 2.61 |
 | 不发 `ATEST` | `PAN_G2_NO_ATEST`（0） | TOTK 指令 −1%，时间看不出 | 2.61 |
-| UBO 读搬进 FAU | `PAN_G2_UBO_PUSH`（**7**，2.69 起；位 0 片元、位 1 顶点、位 2 含写内存的 shader） | 位 2：TOTK fs `522a3d75` spill 16:37 → 0:0，每三角形 `GPU_ACTIVE` 约 −3%，`LS_MEM_READ_FULL`、L2 snoop 降到原厂附近。位 1：`COMPUTE_ACTIVE` −7%，`GPU_ACTIVE` 约 −0.5%，LOR −0.9%（2.69）。位 0 见 2.63 §2 |
+| UBO 读搬进 FAU | `PAN_G2_UBO_PUSH`（**7**，2.69 起；位 0 片元、位 1 顶点、位 2 含写内存的 shader） | 位 2：TOTK fs `522a3d75` spill 16:37 → 0:0，每三角形 `GPU_ACTIVE` 约 −3%，`LS_MEM_READ_FULL`、L2 snoop 降到原厂附近。位 1：`COMPUTE_ACTIVE` −7%，`GPU_ACTIVE` 在波动内不变（TOTK、LOR）（2.69）。位 0 见 2.63 §2 |
 | 写入跟踪加宽只在可能写到被预载 buffer 时 | `PANVK_G2_BDA_WIDEN_TRACK`（**1**，2.63 起） | TOTK 诊断 `bufwstat per_s widen=6082/1283`，每帧约 47 次真正加宽，细化没有把它降到个位数（2.63 §2） | 2.63 |
 | 常量偏移的 UBO 读标成可推测 | `PAN_G2_UBO_SPEC`（0） | 静态 CVT −1.9%，游戏里 TOTK +1.3%、LOR 持平偏差（拍平后原来跳过的读每个片元都执行）；位 2 变体持平 | 2.62 |
 | 条件 uniform 的 if 不拍平 | `PAN_G2_UNIFORM_IF`（0） | LOR（DDR 锁频）设 8：每帧 GPU_ACTIVE −4.4%，指令发射 −11.6%（2.26）。2.11 的“不变（1.01）”是被 DDR 波动盖住了。阈值 2 / 4 / 8 结果一样（2.27） | 2.11、2.26、2.27 |
@@ -2537,7 +2537,7 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 
 均为 TOTK 标题场景、412.8 MHz、DDR 2750、每三角形；LOR 为 979.2 MHz、锁 DDR、每帧。
 
-1. **`PAN_G2_UBO_PUSH` 位 2**（`b806a5e`，默认 5 见 `a15be65`）：带 SSBO 原子计数的片元 shader（`522a3d75` / 二进制 `08eaafce`）以前整支不做 UBO 预载，516 个 UBO 读走 `LD_PKA`，寄存器溢出到 TLS。位 2 打开后编译结果 spill 16:37 → 0:0，ls 136 → 43，指令 1157 → 1037；五个热点模块输出 hash 不变。chain180：`GPU_ACTIVE` 40.78 / 38.86 → 37.90 / 37.82，`LS_MEM_READ_FULL` 3.37 → 0.185（原厂 0.18），`L2_SNP_MSG_IN` 1.99 → 0.30（原厂 0.10），`L2_RD_MSG_IN_CU` 1.90 → 0.21。回归 36/0，画面正常。chain181：LOR 14.64 / 14.63 对 14.59 / 14.66 M，画面正常。这就是 codex 分析（`tools/work/astra3/`）指的 LSC 差距的主要来源。
+1. **`PAN_G2_UBO_PUSH` 位 2**（`b806a5e`，`a15be65` 默认 5，`1d182b9` 起默认 7）：带 SSBO 原子计数的片元 shader（`522a3d75` / 二进制 `08eaafce`）以前整支不做 UBO 预载，516 个 UBO 读走 `LD_PKA`，寄存器溢出到 TLS。位 2 打开后编译结果 spill 16:37 → 0:0，ls 136 → 43，指令 1157 → 1037；五个热点模块输出 hash 不变。chain180：`GPU_ACTIVE` 40.78 / 38.86 → 37.90 / 37.82，`LS_MEM_READ_FULL` 3.37 → 0.185（原厂 0.18），`L2_SNP_MSG_IN` 1.99 → 0.30（原厂 0.10），`L2_RD_MSG_IN_CU` 1.90 → 0.21。回归 36/0，画面正常。chain181：LOR 14.64 / 14.63 对 14.59 / 14.66 M，画面正常。这就是 codex 分析（`tools/work/astra3/`）指的 LSC 差距的主要来源。
 2. **剩下的 spill**（chain183，123 个片元模块只编译）：还有 4 个模块 spill，`150da408` 928:895、`6206d0fd` 16:43、`2ad53eca` 7:19、`35e1a81a` 1:3。前三个在标题场景基本不执行（fsprof 计数不变），`35e1a81a` 只差 1:3。
 3. **原厂交换链是 AFBC**（chain184，`dumpsys SurfaceFlinger` 的 buffer 列表）：原厂 TOTK 的 SurfaceView buffer usage `0xb00`，`fourcc/mod 875708993/576460752303423601`（`0x0800000000000071` = 16x16 + YTR + SPLIT + SPARSE），`compressed: true`；我们是 `0x20000b00`（带 `MALI_GRALLOC_USAGE_NO_AFBC`），linear。系统其他应用（桌面、壁纸）也都是这个 AFBC 布局。
 4. **为什么 2.20 的 `WSI_AFBC=1` 没效果**：Android 16 loader 不调 `vkGetSwapchainGrallocUsage*`（exp158 加的日志一次都没打），交换链 usage 取自 format properties 的 `androidHardwareBufferUsage`，即 `android_ahb_image_usage`，那里一直带 NO_AFBC。exp158：`WSI_AFBC` 开时这里也不加；`panvk_image_get_explicit_mod` 接受 gralloc 的 `0x71` 布局（标志都是我们实现过的，只是不在我们自己挑的列表里）。
@@ -2547,9 +2547,11 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 8. 剩下的差距（对原厂，exp161）：`ITER_FRAG_ACTIVE` 21.4 对 17.4，`COMPUTE_ACTIVE` 35.5 对 29.3，`ITER_TILER_ACTIVE` 5.9 对 4.0，`L2_EXT_READ_BEATS` 14.3 对 11.9，`LS_MEM_READ_SHORT` 9.4 对 4.6，`LS_MEM_WRITE_FULL` 1.8 对 0.65，TE（原厂每三角形 0.06，我们 0）。
 
 9. **exp160**（`f2ab9e0`，chain188）：驱动自己分配的 AHB 图像继续带 NO_AFBC；只有格式查询在图像没有 STORAGE / HOST_TRANSFER 时去掉它。LOR 的交换链 usage 是 `0x21000b00`（STORAGE 对应的 `GPU_DATA_BUFFER`），所以仍是 linear，两个游戏都没调 `vkGetSwapchainGrallocUsage*`。`PANVK_G2_EMPTY_CLEAR` 位 1 不再要求 linear（AFBC 交换链上 57 次 convert、0 次 flush）。`GPU_ACTIVE` 36.07 / 35.50，exp159 36.15 / 35.94，原厂 30.44 / 30.56；回归 36/0，画面正常。
-10. **`PAN_G2_UBO_PUSH=7`**（`1d182b9`，chain189 / 190 / 191）：TOTK 四轮 `GPU_ACTIVE` 默认 36.12 / 35.32 / 35.93 / 35.75，7 为 35.38 / 35.42 / 35.87 / 35.75；`COMPUTE_ACTIVE` 38.1 → 35.5，`ITER_TILER_ACTIVE` 6.2 → 5.9，`LS_MEM_READ_SHORT` 11.3 → 9.4。`BDA_PUSH=7` 没有额外收益。LOR 每帧 14.70 / 14.72 → 14.63 / 14.51。回归 36/0，画面正常。
+10. **`PAN_G2_UBO_PUSH=7`**（`1d182b9`，chain189 / 190 / 191）：`GPU_ACTIVE` 在同配置波动内不变，只有顶点侧变少。TOTK 四轮 `GPU_ACTIVE` 默认 36.12 / 35.32 / 35.93 / 35.75，7 为 35.38 / 35.42 / 35.87 / 35.75；`COMPUTE_ACTIVE` 38.1 → 35.5，`ITER_TILER_ACTIVE` 6.2 → 5.9，`LS_MEM_READ_SHORT` 11.3 → 9.4。`BDA_PUSH=7` 没有额外收益。LOR 每帧 14.70 / 14.72 → 14.63 / 14.51。回归 36/0，画面正常。
 11. **exp161 默认验证**（chain192，锁 DDR）：回归 36/0；TOTK `GPU_ACTIVE` 35.92（同场原厂约 30.3–30.6），画面正常；exp161 装进 LOR 槽（exp159 备份为 `lor-exp159.so`），LOR 60 fps、画面正常；dmesg 0。
-12. 验证范围：`UBO_PUSH` 位 2 在 LOR 上是空测（LOR 没有读 UBO 的写内存 shader），TOTK 只看了标题画面和单 draw 的 fsrun hash；回归里没有确认出现 `writes=1 promoted>0` 的 shader。
+12. **片元线程**（c191，不占平板）：每三角形 `FRAG_SHADER_THREADS` 53.1 对原厂 45.6（+16.5%），光栅化 quad 一样（71.0 对 71.9），EZS / LZS 剔除相近；原厂开了 HSR 预处理（`FRAG_PRIMITIVES_OUT_PRE_PASS` 0.122、`FRAG_QUADS_HSR_BUF_EZS_UPDATE` 6.5），我们没有；`QUAD_FPK_KILLER` 33.0 对 23.0。每线程发射 9.5 对 7.4，`EXEC_INSTR_CVT` 90.4 对 38.9（2.3 倍）。`ITER_FRAG_ACTIVE` 的差距是线程多和每线程指令多两项相乘。
+13. AFBC 交换链的覆盖：只验证了 TOTK 的 RGBA8 + `0x71`（整图写和 preload）；回归不会渲染到 `0x71`；延后清屏的 flush（`CmdClearColorImage`）在 AFBC 交换链上没跑过（TOTK 0 次）；`ANB_CRC=1` 的 −1.6% 是 linear 交换链上测的，AFBC 交换链上 TE 为 0，需要重测。
+14. 验证范围：`UBO_PUSH` 位 2 在 LOR 上是空测（LOR 没有读 UBO 的写内存 shader），TOTK 只看了标题画面和单 draw 的 fsrun hash；回归里没有确认出现 `writes=1 promoted>0` 的 shader。
 
 ## 3. 差距目前的结论
 
