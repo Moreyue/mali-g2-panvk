@@ -391,7 +391,7 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_owed_compute, "PANVK_G2_OWED_COMPUTE", 0)
  * its direct predecessor). */
 /* Bit 4 (with bit 1): such barriers are relaxed too when other subqueues
  * wait on the fragment subqueue; their signal is deferred on the fragment
- * iterators instead of draining first. Unsafe, off by default (27 turns it on):
+ * iterators instead of draining first. Unsafe on its own (27):
  * while other processes render, the waiter runs before the fragment job has
  * written its targets. vulkan_unatt with eight other processes rendering reads
  * back the previous pass in whole blocks in every run with 27 and in none with
@@ -400,8 +400,10 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_owed_compute, "PANVK_G2_OWED_COMPUTE", 0)
 /* Bit 5 (with bit 4): keep the barrier's read-only cache invalidation (texture and other
  * caches the waiter reads through), issued asynchronously after the fragment iterators and
  * before the deferred signal, instead of dropping it. Bit 4 dropped it as if only fragment
- * jobs waited, which get it implicitly from RUN_FRAGMENT; a compute copy does not. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_ird, "PANVK_G2_IRD", 11)
+ * jobs waited, which get it implicitly from RUN_FRAGMENT; a compute copy does not.
+ * Default 59 (bits 0, 1, 3, 4, 5): 0 failures in 48 loaded vulkan_unatt runs, LOR GPU time
+ * per frame 4.3% below 11 and 1.5% above the unsafe 27, TOTK unchanged. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_ird, "PANVK_G2_IRD", 59)
 
 unsigned
 panvk_per_arch(g2_ird_mode)(void)
