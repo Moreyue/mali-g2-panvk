@@ -21,10 +21,12 @@ pan_g2_afbc_r32(void)
    return debug_get_option_pan_g2_afbc_r32();
 }
 
-/* PAN_G2_AFBC_YTR (debug.mesa.pan.g2.afbc.ytr), experiment, default 0: AFBC images of these
+/* PAN_G2_AFBC_YTR (debug.mesa.pan.g2.afbc.ytr, default 1 since 2.69, was 0): AFBC images of these
  * formats are made without the YUV transform. Bit 0 R11G11B10_FLOAT, bit 1 the other float
- * formats (R16G16B16A16_FLOAT and the like), bit 2 everything. */
-DEBUG_GET_ONCE_NUM_OPTION(pan_g2_afbc_ytr, "PAN_G2_AFBC_YTR", 0)
+ * formats (R16G16B16A16_FLOAT and the like), bit 2 everything. The vendor driver's R11G11B10F
+ * writeback volume matches ours without YTR (2.64); TOTK 412.8 MHz, DDR 2750: GPU_ACTIVE -1.7%,
+ * tile writeback 16.85 -> 16.28 beats per triangle (chain199). */
+DEBUG_GET_ONCE_NUM_OPTION(pan_g2_afbc_ytr, "PAN_G2_AFBC_YTR", 1)
 
 bool
 pan_g2_afbc_no_ytr(enum pipe_format format)
