@@ -8,14 +8,14 @@ Policy marker: biblioklept
 
 ## 0. 结论速查
 
-接手先看这一节。O3 的 TOTK 排查从 [2.65](#265-2026-12-12-turnip-对照与-o3-的-cpu-拷贝路径) 和 [第 4 节](#4-下一步) 开始，tile 写回的离线结果见 2.66。
+接手先看这一节。最新的驱动结论见 [2.67](#267-2026-12-13-ird-默认-59交换链清屏延后panvk_g2_empty_clear默认-2)。O3 的 TOTK 排查从 [2.65](#265-2026-12-12-turnip-对照与-o3-的-cpu-拷贝路径) 和 [第 4 节](#4-下一步) 开始，tile 写回的离线结果见 2.66。
 
 ### 0.1 现状
 
 | 项目 | 值 |
 | --- | --- |
-| 驱动源码 | 以 `git log -- driver` 为准。本次核对最新为 `08eab0e`，当前安全基线 `PANVK_G2_IRD=11`。`IRD=59` 的负载用例已通过，游戏测速未完成（2.64） |
-| 日常包 | 文档里没有写 HEAD 对应的推荐包。test74（`cbb43fc`，`tools/artifacts/test74/`）的默认行为等同 test68 `flagsonly`（`647ee73`）。**2.5 和 2.11 之后多项默认已经改变（见 0.3），test68 和 test74 都不代表当前 HEAD 的默认行为。当前日常包待用户指定。** |
+| 驱动源码 | 以 `git log -- driver` 为准。本次核对最新为 `9b757c3`（2.67）：默认 `PANVK_G2_IRD=59`、`PANVK_G2_EMPTY_CLEAR=2`。TOTK 标题场景每三角形 `GPU_ACTIVE` 约为原厂 1.27 倍 |
+| 日常包 | 平板 LOR 的驱动槽是 exp153（`9b757c3`，md5 `f5a764ef…`），旧的 exp128 在 `/data/local/tmp/mali-g2/lor-exp128.so`，回退时 `cat` 回槽里的 `libvulkan_panfrost.so` 并同步 `lor-orig.so`（2.67）。以下为旧记录：文档里没有写 HEAD 对应的推荐包。test74（`cbb43fc`，`tools/artifacts/test74/`）的默认行为等同 test68 `flagsonly`（`647ee73`）。**2.5 和 2.11 之后多项默认已经改变（见 0.3），test68 和 test74 都不代表当前 HEAD 的默认行为。当前日常包待用户指定。** |
 | 设备属性 | `debug.mesa.panvk.g2.diagnostics=0`、`kbase.max.inflight` 不设（默认 2，2.54）、`kbase.group.priority=-1`、`g2.vt.no.frag.wait=0`。残留的 `debug.mesa.panvk.debug=sync` 只在诊断开启时才生效 |
 | 当前 A/B 状态 | 文档中没有记录进行中的 A/B。平板回来的检查单见 2.18，第 1、4 步已完成（2.20），其余见第 4 节 |
 
@@ -68,7 +68,8 @@ LOR 同场景，主要对比 979.2 MHz 锁频（2.14、2.20）：
 | 延迟跨队列等待 | `PANVK_G2_LAZY_WAITS`（0） | 热缓存 TOTK 约 +1.7% | 2.4 |
 | 只读缓存失效按目标阶段 | `PANVK_G2_INV_BY_STAGE`（1） | TOTK 约 +1%（2.9）；与 IRD 合计 +5%（2.11） | 2.9、2.11 |
 | IRD 片元间屏障放宽 | `PANVK_G2_IRD`（11） | 位 3 与 INV_BY_STAGE 合计：TOTK 默认 21.4–21.7 对关闭 20.08–20.70（exp23）。位 2（7）不安全 | 2.7、2.11 |
-| IRD 位 4（第一个屏障有等待者也放宽） | `PANVK_G2_IRD`（27，2.62–2.63 默认；**2.64 起默认 11**） | 共享 scoreboard 令牌下 LOR −4.5%、TOTK 持平，但会读到旧数据（2.64 第 6 条）；位 5（`IRD=59`）保留读缓存失效，负载测试通过，测速未完成 | 2.11、2.62、2.64 |
+| IRD 位 4（第一个屏障有等待者也放宽） | `PANVK_G2_IRD`（27，2.62–2.63 默认；2.64 默认 11；**2.67 起默认 59**） | 位 4 单用会读到旧数据（2.64 第 6 条）；位 5（`IRD=59`）保留读缓存失效，8 进程负载 0 失败，LOR 每帧 −4%，TOTK 持平 | 2.11、2.62、2.64、2.67 |
+| 交换链清屏延后 | `PANVK_G2_EMPTY_CLEAR`（**2**，2.67 起） | TOTK 每三角形 `GPU_ACTIVE` −6.4%（1.35 → 1.27 倍原厂），LOR 不受影响 | 2.67 |
 | 跨队列等待走共享 scoreboard 令牌 | `PANVK_G2_BARRIER_SB`（**3**，2.62 起） | TOTK 每 quad `GPU_ACTIVE` −8.2%，LOR 每帧 −2.9%（与 IRD 位 4 一起 −7.4%，到原厂的 1.016 倍）；无迭代器时间和 MCU 降到原厂水平 | 2.62 |
 | 时间戳查询链只在推迟时遍历 | 无开关 | LOR 约 +13%（exp21 对 exp20，两边都开 ird=11） | 2.10 |
 | 普通 BO 的 memory group | `PANVK_G2_MEM_GROUP`（10，0 关闭） | 合成 texelFetch 3.29 → 1.72 ms（vendor 1.60）。LOR 游戏内（DDR 锁频）：设 0 时每帧 GPU_ACTIVE 20.8 → 24.1 M（+16%），所以默认 10 是对的 | 2.1、2.2、2.26 |
@@ -214,7 +215,7 @@ LOR 同场景，主要对比 979.2 MHz 锁频（2.14、2.20）：
 - **设备连接。** 平板的无线调试端口断网后会变。用端口扫描（30000–49999）找（2.1）。2.20 时端口为 34275，2026-12-11 起为 34765，2026-12-13 平板重启后为 34779，`st-send.sh` 和 `tablet-st-scan.sh` 已改。
 - **内存。** 2.14 的 CPU 采样时整机可用内存只有约 470 MB，swap 用了 5.3 GB。这种状态下的数字要注意。
 
-## 2. 实验记录（2.1–2.66）
+## 2. 实验记录（2.1–2.67）
 
 每节先给结论。旧实验的细节和原始数字见快照中同编号的章节，新增实验附有对应证据路径。
 
@@ -2505,6 +2506,21 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 - `events.txt:2217` 起，交换链零 draw `CLEAR` 后跑三个后处理 pass，再 `LOAD` 同一目标。应用层可先确认中途没有读交换链，再试把清屏延后到最后一段，同时保留黑边，核对完整画面和写回计数。此次未改代码或上机。
 - chain152 已完结（本地 `tools/work/handoff-2.63-facts.md` §16，exp137、412.8 MHz、DDR 顶档）。前四项合开 CVT −23%，`GPU_ACTIVE` 仅约 −1.5%，接近轮间波动，降低 CVT 暂不优先。`AFBC_R32=7` 顶档周期持平，DDR 2750 的 30 s 窗口已测约 −2%（2.64 第 8 条）。
 
+### 2.67 2026-12-13 IRD 默认 59；交换链清屏延后（`PANVK_G2_EMPTY_CLEAR`，默认 2）
+
+提交 `1bf9bde`（IRD）、`b317e2a` / `1259ad0` / `9b757c3`（清屏）。完整数字在本地 `tools/work/handoff-2.63-facts.md` §28、§29。
+
+1. **`PANVK_G2_IRD` 默认 59**（exp147，chain167 / 168）。回归 36/0；`vulkan_unatt` 在另 8 个进程渲染时模式 0–4 各 0/8 失败（对照 `IRD=27` 模式 4 3/4 失败）。LOR 979.2 MHz、锁 DDR 每帧 `GPU_ACTIVE`：`IRD=11` 15.24 / 15.31 M，59 为 14.70 / 14.56 M（−4%）。TOTK 持平（41.37 / 41.68 对 41.22 / 41.51）。
+2. **`PAN_G2_AFBC_YTR`**（默认 0）：合成测试里 B10G11R11 每 tile 写回 72.4 → 57.6 拍（原厂 57.9），外部写 36.3 → 28.9（原厂 28.8）。TOTK 只影响 800×448 及更小的目标，`GPU_ACTIVE` 在噪声内，保持关。
+3. **TOTK 的交换链清屏**：每帧先跑一个零 draw 的 CLEAR + STORE pass 清 3408×2272 线性交换链（usage `0x15`），中间三个 1920×1080 pass，再 LOAD 同一张图画 2 个 draw。位 1 不跑清屏 pass，把后面的 LOAD 改成 CLEAR，黑边照样清出来。
+4. **实现要点**：清屏和 LOAD 都要在 `COLOR_ATTACHMENT_OPTIMAL` / `ATTACHMENT_OPTIMAL` 布局，这时只有颜色附件能访问这张图。别的布局的图像屏障、resolve 到它、局部 render area、`ExecuteCommands`、`EndCommandBuffer` 都会先补发真正的清屏。零 draw pass 结束时 `fb->sample_count` 还没定，要看 `r->fb.nr_samples`（exp149 因此在 TOTK 从不触发，exp152 修好）。
+5. **正确性**：`vulkan_unatt` 加了模式 5–8（清屏后 图像屏障拷出 / 结束命令缓冲再拷出 / 局部 LOAD / 整图 LOAD）。chain171：`empty.clear=6`（位 1 加测试位）、默认、原厂全部 0 错；诊断确认模式 8 走转换、模式 5 走补发。TOTK 每帧的清屏 pass 全部转换（57 次），0 次补发。chain173（exp153 默认值）：回归 36/0，8 进程负载下模式 0–8 各 0/4 失败，0 个 GPU fault。
+6. **TOTK 收益**（chain172，412.8 MHz、DDR 2750、30 s 窗口，每三角形）：`GPU_ACTIVE` 41.45 / 41.44 → 38.48 / 39.07（−6.4%），原厂 30.88 / 30.50，从 1.35 倍到 1.27 倍。写侧 L2 停顿 23.2 → 14.4（原厂 4.8），外部写 13.8 → 11.5（原厂 7.9）。fps 21.9 / 21.6 → 22.7 / 23.6（原厂 24.3 / 25.2）。截图正常。
+7. **LOR**：没有这种 pass，每帧 `GPU_ACTIVE` 14.64 / 14.58 对 14.60 / 14.62 M，画面正常。
+8. **剩下的写回差距**：按写出的 tile（`FRAG_PTILES − FRAG_TRANS_ELIM`）算，去掉清屏后每 tile 的 `BEATS_WR_TIB` 和原厂持平（88 拍）。原厂每三角形 0.06 个 tile 被 transaction elimination 跳过（约四分之一），我们是 0。去掉清屏后外部写少了约 2.9，只是 5.9 差距的一半；之前“差距正好一张交换链”的说法不对。
+9. **LOR 驱动槽换成 exp153**（chain173）：exp128（有 2.64 的旧数据问题）备份为 `lor-exp128.so`，`lor-orig.so` 同步为 exp153。
+10. 平板上 `dmesg` 的 `Process delayed fence … timeout` 来自壁纸应用 `io.wallpaperengine.weclient` 的 GL 线程，在 8 进程负载下等 fence 超过 1 s，不是驱动错误；链脚本的 `faults()` 已排除。
+
 ## 3. 差距目前的结论
 
 **TOTK 标题场景**：2.63 的 `ea91cc8`（当时默认 `IRD=27`）在 412.8 MHz、DDR 顶档下，每三角形 `GPU_ACTIVE` 约为原厂的 1.22 倍。2.64 在 DDR 2750、30 s 窗口下测得约 1.35 倍，写回计数器差距突出，`IRD=11` 是当前安全基线。游戏线程 CPU 约 25 ms/帧（2.63 §5）。两边都走 CPU copies，应用的搬运和 GPU 等待需要单独计时（2.65），tile 写回的候选见 2.66。
@@ -2529,7 +2545,7 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 
 1. **先定位 O3 拷贝和 flush 的关键路径（2.65）**。离线对照 `LARECOMP_VK_PROF`、`LARECOMP_LOG_GUEST_COPY`、`LARECOMP_LOG_BUFCOPY` 和现有日志，确认各自覆盖的调用点，为缺项准备计时。采样按帧分开记拷贝调用次数、实际字节数、CPU 搬运耗时、`renderer_flush()` 的 GPU 等待、游戏线程与渲染线程耗时、GPU 忙时和呈现间隔。能反复对应到同一调用点并解释帧间空档，才算找到候选；只见 `upload` 申请量或单轮 FPS 变化时，继续归因。
 2. **复测时固定场景，再验证一致性和收益**。先在 O3 同机比较原厂和 PanVK `IRD=11`，固定游戏构建、存档、内渲和输出分辨率、帧率上限及 LSFG，记录 CPU 簇、GPU、DDR 档位与热状态。标题计数用 30 s 窗口，同时量真实游戏中的逐帧耗时。若关键路径确在应用，先考虑缩小同步范围或避免重复拷贝。若涉及驱动的映射或一致性，先用小缓冲验证原子访问、CPU→GPU 与 GPU→CPU 可见性及负载下的栅栏顺序。出现 `SIGBUS`、旧数据、渲染错误或 GPU fault 即保留 CPU copies。功能验证过关且同场交替 A/B 的关键路径耗时稳定下降，才有可计入 O3 的收益。8 Gen 3 同机原厂与 Turnip 对照要另行匹配同样条件。
-3. **驱动后续以 `IRD=11` 为基线**。继续 chain167（`tools/work/lor-if104/chain167.sh exp146`），补齐 `IRD=59` 的回归、负载正确性和 TOTK、LOR 游戏 A/B，再决定是否改默认或换日常包。tile 写回先对原厂 RT 的格式、modifier、YTR，测 `PAN_G2_AFBC_YTR=1 / 3`。2.66 的交换链清屏候选属应用层，需要画面对照验证黑边，写回收益看 `BEATS_WR_TIB`、`L2_EXT_WRITE_BEATS` 和 GPU 时间。chain152 与 `AFBC_R32` 已测结果见 2.64、2.66。LSC、pre-pass / HSR、tiler 及 LOR 的 SFU 问题继续留档（2.63 §15、2.64）。
+3. **驱动基线已更新（2.67）**：默认 `IRD=59`、`EMPTY_CLEAR=2`，以下为 2.66 时的原文。驱动后续以 `IRD=11` 为基线。继续 chain167（`tools/work/lor-if104/chain167.sh exp146`），补齐 `IRD=59` 的回归、负载正确性和 TOTK、LOR 游戏 A/B，再决定是否改默认或换日常包。tile 写回先对原厂 RT 的格式、modifier、YTR，测 `PAN_G2_AFBC_YTR=1 / 3`。2.66 的交换链清屏候选属应用层，需要画面对照验证黑边，写回收益看 `BEATS_WR_TIB`、`L2_EXT_WRITE_BEATS` 和 GPU 时间。chain152 与 `AFBC_R32` 已测结果见 2.64、2.66。LSC、pre-pass / HSR、tiler 及 LOR 的 SFU 问题继续留档（2.63 §15、2.64）。
 
 以下是 2.63 没有涉及的旧项目，保留（原文见括号里的节）：
 
@@ -2546,7 +2562,7 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 
 Android 上的属性名由环境变量名转换而来：全部小写，`_` 换成 `.`，再加 `debug.mesa.` 前缀，例如 `PANVK_G2_HSR` → `debug.mesa.panvk.g2.hsr`。
 
-“默认”列是代码里的默认值（2026-12-09 对 `driver/src` 核对）。其中已默认开的（`SHARED_SB`、`DISPATCH_NOSIG`、`QUIET_SKIP`、`PASS_NOSIG`、`IRD=27`、`BARRIER_SB=3`、`INV_BY_STAGE`、`MEM_GROUP=10`、`EXPERIMENTAL`，以及 2.63 起的 `INFLIGHT_FRAMES=1`、`UBO_PUSH=1`、`BDA_WIDEN_TRACK=1`）是经 A/B 确认的默认路径，不是“不改变行为”的实验开关。
+“默认”列是代码里的默认值（2026-12-09 对 `driver/src` 核对）。其中已默认开的（`SHARED_SB`、`DISPATCH_NOSIG`、`QUIET_SKIP`、`PASS_NOSIG`、`IRD=59`（2.67）、`EMPTY_CLEAR=2`（2.67）、`BARRIER_SB=3`、`INV_BY_STAGE`、`MEM_GROUP=10`、`EXPERIMENTAL`，以及 2.63 起的 `INFLIGHT_FRAMES=1`、`UBO_PUSH=1`、`BDA_WIDEN_TRACK=1`）是经 A/B 确认的默认路径，不是“不改变行为”的实验开关。
 
 | 开关 | 默认 | 含义 |
 | --- | --- | --- |
@@ -2594,7 +2610,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_BARRIER_SB_E7` | 7 | 探针：compute→FRAG 换用的 entry |
 | `PANVK_G2_INV_BY_STAGE` | 1 | 屏障的只读缓存失效只放在跑目标阶段的子队列上（2.9、2.11） |
 | `PANVK_G2_HOST_BY_STAGE` | 0 | 1 时 MEMORY_READ/WRITE 只在屏障阶段含 HOST 时才按主机访问处理。文档没有记录结果 |
-| `PANVK_G2_IRD` | **11**（2.64 起；2.62–2.63 为 27） | 位 0：片元任务填 IRD 缓冲指针和 FLAGS_3；位 1：片元间屏障推迟排空，目标相同的 pass 才跳过；位 2（=7，含 0、1）不检查目标，**不安全**，vendor 行为；位 3（=11）目标不同且只有一个任务在途时用 IRD tile writeback wait 代替排空；位 4（=27）第一个屏障有等待者也放宽，信号挂在片元迭代器上异步发，**单用不安全**（丢掉读缓存失效，2.64 第 6 条）；位 5（=59，含位 4）失效保留、推迟到迭代器之后再发信号。设 0 关闭 |
+| `PANVK_G2_IRD` | **59**（2.67 起；2.64 为 11；2.62–2.63 为 27） | 位 0：片元任务填 IRD 缓冲指针和 FLAGS_3；位 1：片元间屏障推迟排空，目标相同的 pass 才跳过；位 2（=7，含 0、1）不检查目标，**不安全**，vendor 行为；位 3（=11）目标不同且只有一个任务在途时用 IRD tile writeback wait 代替排空；位 4（=27）第一个屏障有等待者也放宽，信号挂在片元迭代器上异步发，**单用不安全**（丢掉读缓存失效，2.64 第 6 条）；位 5（=59，含位 4）失效保留、推迟到迭代器之后再发信号。设 0 关闭 |
 | `PANVK_G2_UNUSED_ATT` | 0 | pass 结束时：位 0 没被改过的深度 / 模板不写回；位 1 另外没人测试就不跑深度预载；位 2 没有 draw 读写的颜色附件不预载不写回（带 CRC 表的跳过）；位 3 loadOp DONT_CARE 且没人读写的颜色附件不写回（2.64） |
 | `PANVK_G2_FBD_WRITE` | 0 | 位 0 颜色写使能挪到帧描述符；位 1 clean-tile 写使能挪到帧描述符；位 2 关 RT dithering。TOTK 上都无效果（2.64） |
 | `PAN_G2_AFBC_YTR` | 0 | AFBC 图像不用 YUV 变换：位 0 R11G11B10F，位 1 其他浮点格式，位 2 全部（2.64，未测） |
@@ -2606,6 +2622,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_SKIP_OPS` | 0 | **不安全，只测量**。位 0 丢掉 `vkCmdClearAttachments`，位 1 丢掉写 AFBC 的 `vkCmdCopyImage2`（2.12） |
 | `PANVK_G2_FRAG_SKIP` | 0 | 只测量：W×10000+H，渲染区域为 W×H 的 pass 片元范围缩成一个 tile，输出错误（2.14） |
 | `PANVK_G2_FS_REGS_MIN` | 0 | **只测量**：片元 SPD 声明的寄存器数至少为该值（只往上取整），同一个二进制按更低占用率跑（2.16） |
+| `PANVK_G2_EMPTY_CLEAR` | **2**（2.67 起） | 位 0：只用于测量，零 draw、只清整张线性颜色图的 pass 不跑（之后的 LOAD 会读到旧内容）。位 1：只对 Android 交换链图（无 STORAGE / INPUT_ATTACHMENT 用途），清屏 pass 不跑，下一个覆盖整图的 LOAD + STORE pass 改成 CLEAR；遇到别的布局的图像屏障、别的用法、`ExecuteCommands`、`EndCommandBuffer` 时补发 `CmdClearColorImage`。位 2：只用于测试，不限交换链 |
 | `PANVK_G2_ANB_CRC` | 0 | 1：Android 交换链图像用单独的 BO 放 CRC 表，开 transaction elimination（带 STORAGE usage 的不开）；2：带 STORAGE 也开，只用于测量。LOR 上无收益（2.21） |
 | `PANVK_G2_WSI_AFBC` | 0 | 交换链不再向 gralloc 要 linear，按 gralloc 报的布局导入，不能用就拒绝。LOR 上无效（2.18、2.20） |
 | `PANVK_G2_VARY_NOFS` | 0 | 1：没有 FS 的 draw 报 `VARY_SIZE` 0。LOR 上 DVS 再翻倍，帧时间不变（2.22） |
