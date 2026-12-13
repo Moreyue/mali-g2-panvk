@@ -60,7 +60,9 @@ unsigned pan_g2_fold_frag_w(void);
  * values are rebuilt from their truth table (pan_nir_g2_lut3). */
 unsigned pan_g2_lut3(void);
 /* PAN_G2_KBITS (default 0): integer values whose bits are all known at compile time, from
- * shifts, masks and added constants, become constants (pan_nir_g2_kbits). */
+ * shifts, masks and added constants, become constants (pan_nir_g2_kbits). Bit 1 also aligns
+ * the constant of (y + C) >> c to the known low bits of y, so the accesses to one uniform vec4
+ * row share the row computation (TOTK fs c4c0d3cf 1994 -> 1764 instructions, bit 0 alone 1868). */
 unsigned pan_g2_kbits(void);
 /* PAN_G2_UNROLL (debug.mesa.pan.g2.unroll, default 0): on v15 fragment shaders, loops that sample
  * a texture are kept as loops instead of unrolled. Bit 0: loops whose trip count is not exact

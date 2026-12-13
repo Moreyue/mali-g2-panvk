@@ -117,9 +117,56 @@ g2_kbits_of(nir_scalar s, unsigned depth)
    }
 }
 
+/* Bit 1 of PAN_G2_KBITS: (y + C) >> c with the low c bits of y known reads the same bits as
+ * (y + C') >> c, where C' clears what the low c bits of the sum would be: the c low bits of
+ * y + C' are zero, adding the rest cannot carry past them, and 2^32 is a multiple of 2^c, so
+ * the result is the same for every y, logical or arithmetic shift. The accesses to one vec4
+ * row of a uniform block, (i << 6) + 720, + 724, + 728, + 732, then shift the same sum and CSE
+ * computes the row once instead of four times. */
+static bool
+g2_kbits_align_shift(nir_builder *b, nir_alu_instr *alu)
+{
+   if ((alu->op != nir_op_ushr && alu->op != nir_op_ishr) ||
+       alu->def.num_components != 1 || alu->def.bit_size != 32)
+      return false;
+
+   const nir_scalar s = nir_get_scalar(&alu->def, 0);
+   const nir_scalar count = nir_scalar_chase_alu_src(s, 1);
+   const nir_scalar sum = nir_scalar_chase_alu_src(s, 0);
+   if (!nir_scalar_is_const(count) || !nir_scalar_is_alu(sum) ||
+       nir_scalar_alu_op(sum) != nir_op_iadd || sum.def->bit_size != 32)
+      return false;
+   const unsigned c = nir_scalar_as_uint(count) & 31;
+   if (!c)
+      return false;
+
+   for (unsigned i = 0; i < 2; i++) {
+      const nir_scalar k = nir_scalar_chase_alu_src(sum, i);
+      const nir_scalar y = nir_scalar_chase_alu_src(sum, !i);
+      if (!nir_scalar_is_const(k) || nir_scalar_is_const(y))
+         continue;
+      const struct g2_kbits ky = g2_kbits_of(y, 8);
+      if (ky.n < c)
+         continue;
+      const uint32_t C = nir_scalar_as_uint(k);
+      const uint32_t low = (ky.v + C) & g2_kbits_mask(c);
+      if (!low)
+         return false;
+      b->cursor = nir_before_instr(&alu->instr);
+      nir_def *aligned = nir_iadd_imm(b, nir_mov_scalar(b, y), C - low);
+      nir_def *shifted = alu->op == nir_op_ushr ? nir_ushr_imm(b, aligned, c)
+                                                : nir_ishr_imm(b, aligned, c);
+      nir_def_replace(&alu->def, shifted);
+      return true;
+   }
+   return false;
+}
+
 static bool
 g2_kbits_instr(nir_builder *b, nir_alu_instr *alu)
 {
+   if ((pan_g2_kbits() & 2) && g2_kbits_align_shift(b, alu))
+      return true;
    if (alu->def.num_components != 1 || alu->def.bit_size != 32)
       return false;
 
