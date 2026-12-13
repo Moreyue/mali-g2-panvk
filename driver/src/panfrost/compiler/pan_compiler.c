@@ -131,6 +131,14 @@ pan_g2_ubo_push(void)
    return debug_get_option_g2_ubo_push();
 }
 
+DEBUG_GET_ONCE_NUM_OPTION(g2_promo_imm, "PANVK_G2_PROMO_IMM", 8)
+
+unsigned
+pan_g2_promo_imm(void)
+{
+   return MIN2(debug_get_option_g2_promo_imm(), 64);
+}
+
 /* PAN_G2_NO_ATEST (experiment, default 0): see pan_compiler.h. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_no_atest, "PAN_G2_NO_ATEST", 0)
 
@@ -316,6 +324,7 @@ pan_g2_compiler_key(void)
       pan_g2_ubo_push(),       pan_g2_no_atest(),
       pan_g2_fold_frag_w() | (pan_g2_lut3() << 8) | (pan_g2_ubo_spec() << 16),
       pan_g2_kbits(),          pan_g2_unroll(),
+      pan_g2_promo_imm(),
    };
    return _mesa_hash_data(vals, sizeof(vals)) | 1;
 }

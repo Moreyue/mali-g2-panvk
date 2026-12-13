@@ -59,6 +59,15 @@
 
 #define FAU_WORD_COUNT 64
 
+/* PANVK_G2_PROMO_IMM (debug.mesa.panvk.g2.promo.imm, default 8): 64-bit FAU slots the driver's
+ * promotions (UBO, BDA, texture size words) leave to the compiler's promoted immediates.
+ * Immediates that do not fit stay in the code, so every value is correct. */
+static unsigned
+g2_promo_imm_slots(void)
+{
+   return MIN2(pan_g2_promo_imm(), FAU_WORD_COUNT);
+}
+
 
 struct panvk_lower_sysvals_context {
    struct panvk_shader_variant *shader;
@@ -1127,8 +1136,8 @@ g2_promote_bda_consts(nir_shader *nir, struct panvk_shader_variant *shader)
    uint32_t *keys = NULL;
    unsigned nkeys = 0, nwords = 0;
    const unsigned base_word = shader->fau.total_count * 2;
-   /* Leave 8 64-bit FAU slots to the compiler's promoted immediates. */
-   const int budget = (int)(FAU_WORD_COUNT - 8) * 2 - (int)base_word;
+   /* Leave g2_promo_imm_slots() 64-bit FAU slots to the compiler's promoted immediates. */
+   const int budget = (int)(FAU_WORD_COUNT - g2_promo_imm_slots()) * 2 - (int)base_word;
 
    if (nloads && budget > 0) {
       keys = malloc(nloads * 4 * sizeof(uint32_t));
@@ -1316,8 +1325,8 @@ g2_promote_ubo_consts(nir_shader *nir, struct panvk_shader_variant *shader,
    const unsigned nloads = util_dynarray_num_elements(&loads, struct g2_ubo_load);
    const unsigned first_run = shader->fau.promo_count;
    const unsigned base_word = shader->fau.total_count * 2;
-   /* Leave 8 64-bit FAU slots to the compiler's promoted immediates. */
-   const int budget = (int)(FAU_WORD_COUNT - 8) * 2 - (int)base_word;
+   /* Leave g2_promo_imm_slots() 64-bit FAU slots to the compiler's promoted immediates. */
+   const int budget = (int)(FAU_WORD_COUNT - g2_promo_imm_slots()) * 2 - (int)base_word;
    uint32_t run_handle[PANVK_G2_MAX_PROMO_RUNS] = {0};
    unsigned nwords = 0, promoted = 0, nkeys = 0;
 
@@ -1479,7 +1488,7 @@ g2_tex_size_hoist(nir_shader *nir, struct panvk_shader_variant *shader,
 
    const unsigned base_word = shader->fau.total_count * 2;
    /* The same budget as the pilot: 8 64-bit FAU slots stay with the compiler. */
-   const int budget = (int)(FAU_WORD_COUNT - 8) * 2 - (int)base_word;
+   const int budget = (int)(FAU_WORD_COUNT - g2_promo_imm_slots()) * 2 - (int)base_word;
    const unsigned words =
       budget > 0 ? pan_nir_g2_tex_size(nir, pan_g2_tex_size_fau(), base_word, budget,
                                        g2_tex_size_accept, (void *)desc_info,
@@ -1505,8 +1514,8 @@ g2_pilot_hoist(nir_shader *nir, struct panvk_shader_variant *shader)
       return;
 
    const unsigned base_word = shader->fau.total_count * 2;
-   /* Leave 8 64-bit FAU slots to the compiler's promoted immediates. */
-   const int budget = (int)(FAU_WORD_COUNT - 8) * 2 - (int)base_word;
+   /* Leave g2_promo_imm_slots() 64-bit FAU slots to the compiler's promoted immediates. */
+   const int budget = (int)(FAU_WORD_COUNT - g2_promo_imm_slots()) * 2 - (int)base_word;
    unsigned stats[8] = {0};
    const unsigned words =
       budget > 0 ? pan_nir_g2_pilot(nir, base_word, budget, &shader->fau.pilot, stats) : 0;

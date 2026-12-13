@@ -37,6 +37,9 @@ unsigned pan_g2_bda_push(void);
  * GPU_ACTIVE about -3%, L2 snoop / clean-unique near the vendor driver; LOR unchanged). Bit 1
  * (vertex): TOTK COMPUTE_ACTIVE -7%, tiler -4%; GPU_ACTIVE unchanged within noise in TOTK and LOR. */
 unsigned pan_g2_ubo_push(void);
+/* PANVK_G2_PROMO_IMM (default 8): 64-bit FAU slots panvk's promotions leave to the
+ * compiler's promoted immediates. In here so that it enters the cache key. */
+unsigned pan_g2_promo_imm(void);
 
 /* PAN_G2_NO_ATEST (debug.mesa.pan.g2.no.atest, experiment, default 0): bit 0 = on v15 a
  * fragment shader that cannot change its coverage (no discard, no depth / stencil / sample
