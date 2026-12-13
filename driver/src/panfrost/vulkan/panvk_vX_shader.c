@@ -2109,9 +2109,15 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
    if (PAN_ARCH == 15 && nir->info.name && !strncmp(nir->info.name, "g2spv-", 6)) {
       FILE *f = fopen("/storage/emulated/0/Download/panvk-spv/map.txt", "a");
       if (f) {
-         fprintf(f, "%u %08x %u %s\n", (unsigned)nir->info.stage,
+         /* Then the compiler's stats for the binary (and for the IDVS varying shader of a
+          * vertex shader): instrs, ls, t, v, uniforms used (FAU words / 2), spills:fills. */
+         const struct valhall_stats *st = &shader->info.stats.valhall;
+         const struct valhall_stats *sv = &shader->info.stats_idvs_varying.valhall;
+         fprintf(f, "%u %08x %u %s i=%u ls=%.0f t=%.0f v=%.0f u=%u sp=%u:%u | i=%u ls=%.0f u=%u\n",
+                 (unsigned)nir->info.stage,
                  _mesa_hash_data(binary.data, binary.size), (unsigned)binary.size,
-                 nir->info.name);
+                 nir->info.name, st->instrs, st->ls, st->t, st->v, st->uniforms_used,
+                 st->spills, st->fills, sv->instrs, sv->ls, sv->uniforms_used);
          fclose(f);
       }
    }
