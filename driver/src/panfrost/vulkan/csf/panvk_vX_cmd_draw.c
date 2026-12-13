@@ -191,7 +191,8 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_unused_att_opt, "PANVK_G2_UNUSED_ATT", 0)
  * bit 1: move the colour clean-tile write enables there and set the depth/stencil ones.
  * bit 2: Dithering Enable off in the render target descriptors (the vendor leaves it off). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_fbd_write_opt, "PANVK_G2_FBD_WRITE", 0)
-/* PANVK_G2_EMPTY_CLEAR (debug.mesa.panvk.g2.empty.clear), measurement only, default 0.
+/* PANVK_G2_EMPTY_CLEAR (debug.mesa.panvk.g2.empty.clear), default 2 (bit 1). TOTK title
+ * (412.8 MHz, DDR 2750): GPU_ACTIVE per triangle -6.4%, 0 flushes, picture unchanged.
  * bit 0: a pass with no draw whose attachments are all colour, cleared, stored to linear
  *        images and cover them whole is not run at all. TOTK clears its swapchain image
  *        (3408x2272, linear) in such a pass and loads it a few passes later; the vendor
@@ -206,7 +207,7 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_fbd_write_opt, "PANVK_G2_FBD_WRITE", 0)
  *        buffer, or the end of the command buffer.
  * bit 2: test only, with bit 0 or 1: any image, not only linear Android swapchain images
  *        (vulkan_unatt modes 5-8 check the deferred clear with it). */
-DEBUG_GET_ONCE_NUM_OPTION(g2_empty_clear_opt, "PANVK_G2_EMPTY_CLEAR", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_empty_clear_opt, "PANVK_G2_EMPTY_CLEAR", 2)
 static inline bool g2_crc_intersect(void) { return debug_get_option_g2_crc_intersect_opt() != 0; }
 
 #if PAN_ARCH == 15
