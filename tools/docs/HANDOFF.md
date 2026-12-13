@@ -14,8 +14,8 @@ Policy marker: biblioklept
 
 | 项目 | 值 |
 | --- | --- |
-| 驱动源码 | 以 `git log -- driver` 为准。本次核对见 2.69：默认 `PANVK_G2_IRD=59`、`PANVK_G2_EMPTY_CLEAR=2`、`PANVK_G2_ANB_CRC=1`、`PAN_G2_UBO_PUSH=7`、`PANVK_G2_WSI_AFBC=1`。TOTK 标题场景每三角形 `GPU_ACTIVE` 约为原厂 1.17–1.18 倍（chain188 / 191，DDR 2750，同链原厂；chain192 的 35.92 对照 c191 的原厂） |
-| 日常包 | 平板 LOR 的驱动槽是 exp161（2.69，md5 `1835ee67…`），上一个 exp159 在 `/data/local/tmp/mali-g2/lor-exp159.so`，exp156 在 `lor-exp156.so`，再往前 exp154 在 `lor-exp154.so`、exp153 在 `lor-exp153.so`、exp128 在 `lor-exp128.so`，回退时 `cat` 回槽里的 `libvulkan_panfrost.so` 并同步 `lor-orig.so`（2.67）。以下为旧记录：文档里没有写 HEAD 对应的推荐包。test74（`cbb43fc`，`tools/artifacts/test74/`）的默认行为等同 test68 `flagsonly`（`647ee73`）。**2.5 和 2.11 之后多项默认已经改变（见 0.3），test68 和 test74 都不代表当前 HEAD 的默认行为。当前日常包待用户指定。** |
+| 驱动源码 | 以 `git log -- driver` 为准。本次核对见 2.69：默认 `PANVK_G2_IRD=59`、`PANVK_G2_EMPTY_CLEAR=2`、`PANVK_G2_ANB_CRC=1`、`PAN_G2_UBO_PUSH=7`、`PANVK_G2_WSI_AFBC=1`、`PAN_G2_AFBC_R32=7`。TOTK 标题场景每三角形 `GPU_ACTIVE` 约为原厂 1.14–1.16 倍（exp164 34.86–35.0 对原厂 30.4–30.8）；之前约 1.17–1.18 倍（chain188 / 191，DDR 2750，同链原厂；chain192 的 35.92 对照 c191 的原厂） |
+| 日常包 | 平板 LOR 的驱动槽是 exp164（2.69，md5 `1aef3dc6…`），上一个 exp161 在 `/data/local/tmp/mali-g2/lor-exp161.so`，exp159 在 `lor-exp159.so`，exp156 在 `lor-exp156.so`，再往前 exp154 在 `lor-exp154.so`、exp153 在 `lor-exp153.so`、exp128 在 `lor-exp128.so`，回退时 `cat` 回槽里的 `libvulkan_panfrost.so` 并同步 `lor-orig.so`（2.67）。以下为旧记录：文档里没有写 HEAD 对应的推荐包。test74（`cbb43fc`，`tools/artifacts/test74/`）的默认行为等同 test68 `flagsonly`（`647ee73`）。**2.5 和 2.11 之后多项默认已经改变（见 0.3），test68 和 test74 都不代表当前 HEAD 的默认行为。当前日常包待用户指定。** |
 | 设备属性 | `debug.mesa.panvk.g2.diagnostics=0`、`kbase.max.inflight` 不设（默认 2，2.54）、`kbase.group.priority=-1`、`g2.vt.no.frag.wait=0`。残留的 `debug.mesa.panvk.debug=sync` 只在诊断开启时才生效 |
 | 当前 A/B 状态 | 文档中没有记录进行中的 A/B。平板回来的检查单见 2.18，第 1、4 步已完成（2.20），其余见第 4 节 |
 
@@ -2552,7 +2552,8 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 12. **片元线程**（c191，不占平板）：每三角形 `FRAG_SHADER_THREADS` 53.1 对原厂 45.6（+16.5%），光栅化 quad 一样（71.0 对 71.9），EZS / LZS 剔除相近；原厂开了 HSR 预处理（`FRAG_PRIMITIVES_OUT_PRE_PASS` 0.122、`FRAG_QUADS_HSR_BUF_EZS_UPDATE` 6.5），我们没有；`QUAD_FPK_KILLER` 33.0 对 23.0。每线程发射 9.5 对 7.4，`EXEC_INSTR_CVT` 90.4 对 38.9（2.3 倍）。`ITER_FRAG_ACTIVE` 的差距是线程多和每线程指令多两项相乘。
 13. AFBC 交换链的覆盖：只验证了 TOTK 的 RGBA8 + `0x71`（整图写和 preload）；回归不会渲染到 `0x71`；延后清屏的 flush（`CmdClearColorImage`）在 AFBC 交换链上没跑过（TOTK 0 次）；`ANB_CRC=1` 的 −1.6% 是 linear 交换链上测的，AFBC 交换链上 TE 为 0，需要重测。
 14. **`PAN_G2_UNROLL`**（`066ec0e`，默认 0，chain193 / 194）：原厂把 SMAA 权重 shader（`4-475519b1`）的边缘搜索保留为循环（308 字），我们按 `max_unroll_iterations=32` 全展开（764 条、122 块，每次采样前两条 MOV 搬坐标）。位 0 让行程数不确定、行程数 ≥ 3 的采样循环不展开。compile-only 扫 123 个模块只有这一个变（764 → 385，0 spill）；fsrun 输出 hash 相同；回归 36/0。TOTK 两轮 `GPU_ACTIVE` 35.14 / 35.36 对默认 35.24 / 35.30，`EXEC_STARVE_ICACHE` 只少约 0.5，画面正常。这个场景里看不出收益，默认不开。第一版没加行程数下限，把行程数 1 的结构化包装循环也留住了，几个大 shader 出现 spill。
-15. 验证范围：`UBO_PUSH` 位 2 在 LOR 上是空测（LOR 没有读 UBO 的写内存 shader），TOTK 只看了标题画面和单 draw 的 fsrun hash；回归里没有确认出现 `writes=1 promoted>0` 的 shader。
+15. **`PAN_G2_AFBC_R32` 默认改 7**（`71f81f7`，exp164）。chain196 用 `PANVK_G2_LOG_MODS` 列出 TOTK 的 491 次建图像：渲染目标和大部分纹理已是 AFBC，BC 纹理和 1×1 图像不走 AFBC，没压缩的浮点渲染目标只有 R32F 400×224（9 张）。chain195（exp163，两轮）：`GPU_ACTIVE` 默认 35.28 / 35.93，`afbc.r32=7` 35.10 / 34.93（约 −1.6%，2.64 在 linear 交换链上测到 −2%），`BEATS_RD_TEX_EXT` 26.0 → 23.2，`L2_RD_MSG_IN_STALL` 降到和原厂一样（2.9）。同链 `ANB_CRC=0` 无差别（AFBC 交换链上 TE 本来就是 0）。chain197（exp164 默认）：回归 36/0，TOTK 34.86，两张截图正常，装进 LOR 槽（exp161 备份为 `lor-exp161.so`），LOR 60 fps。chain198（LOR，每帧，exp164 对 `afbc.r32=0`）：14.80 / 14.78 对 14.67 / 14.62（约 +1%），纹理外部读 22.6 对 24.3，纹理缓存 L1 操作 +20%；同时顶点侧 `COMPUTE_ACTIVE` +8%、`EXEC_STARVE_ICACHE` +13%，这两项与布局无关，更像场景位置不同。LOR 封顶 60 fps，保留默认 7。
+16. 验证范围：`UBO_PUSH` 位 2 在 LOR 上是空测（LOR 没有读 UBO 的写内存 shader），TOTK 只看了标题画面和单 draw 的 fsrun hash；回归里没有确认出现 `writes=1 promoted>0` 的 shader。
 
 ## 3. 差距目前的结论
 
@@ -2614,7 +2615,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PAN_G2_TEX_SIZE_FAU` | 0 | 1：固定 binding、LOD 0 的 `textureSize()` 由驱动在录制 draw 时从描述符的主机副本填进 FAU 字，shader 不再 `LD_PKA` 读描述符和转换。只接受绑定后内容不会变的 set（非 update-after-bind、非 push descriptor、非 descriptor buffer）。见 2.45 |
 | `PAN_G2_ISEL` 位 14 | 0 | 阴影比较 `FCMP + FCMP_AND + CSEL` 写成 `FCMP + CSEL.f32`。见 2.45 |
 | `PAN_G2_ISEL` 位 15、16 | 0 | 位 15（32768）：汇合块开头的拷贝和前驱末尾的拷贝合成并行拷贝；位 16（65536）：单用的右移接 AND 选成 `RSHIFT_AND.i32`。回放 0 失败、拷贝等价已核；热路径每线程只省约 0.37 条 CVT；未上机（2.50） |
-| `PAN_G2_AFBC_R32` | 0 | 位 0：R32 单通道图像用 AFBC R8G8B8A8；位 1：R32G32 用 AFBC R16G16B16A16；位 2：不能做 YTR 的格式拒绝带 YTR 的修饰符。原厂的布局；复现里读拍数追平，游戏里没测出片元时间变化，游戏内画面没核对。见 2.46 |
+| `PAN_G2_AFBC_R32` | **7**（2.69 起） | 位 0：R32 单通道图像用 AFBC R8G8B8A8；位 1：R32G32 用 AFBC R16G16B16A16；位 2：不能做 YTR 的格式拒绝带 YTR 的修饰符。原厂的布局；复现里读拍数追平，游戏里没测出片元时间变化，游戏内画面没核对。见 2.46 |
 | `MALI_G2_REPLAY_GUARD` | 未设 | `replay_nir` 打印每个片元 shader 的 discard 守卫（字、掩码、discard 条数） |
 | `PANVK_G2_VT_NO_FRAG_WAIT` | 0 | 屏障处 tiler 不等 fragment。**不安全**，只用来测量 |
 | `PANVK_KBASE_MAX_INFLIGHT` | 2 | 在途数：`vkQueueSubmit` 返回时这个队列还允许几次提交在跑。2026-12-11 从 1 改成 2（2.53、2.54）。1：每次提交等上一次跑完，界面完全不受游戏影响，LOR 帧率少 30–40%。`-2`：带 signal 的提交等上一个带 signal 的提交。其它负数：不限 |
