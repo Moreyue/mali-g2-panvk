@@ -14,8 +14,8 @@ Policy marker: biblioklept
 
 | 项目 | 值 |
 | --- | --- |
-| 驱动源码 | 以 `git log -- driver` 为准。本次核对见 2.69：默认 `PANVK_G2_IRD=59`、`PANVK_G2_EMPTY_CLEAR=2`、`PANVK_G2_ANB_CRC=1`、`PAN_G2_UBO_PUSH=7`、`PANVK_G2_WSI_AFBC=1`、`PAN_G2_AFBC_R32=7`。TOTK 标题场景每三角形 `GPU_ACTIVE` 约为原厂 1.14–1.16 倍（exp164 34.86–35.0 对原厂 30.4–30.8）；之前约 1.17–1.18 倍（chain188 / 191，DDR 2750，同链原厂；chain192 的 35.92 对照 c191 的原厂） |
-| 日常包 | 平板 LOR 的驱动槽是 exp164（2.69，md5 `1aef3dc6…`），上一个 exp161 在 `/data/local/tmp/mali-g2/lor-exp161.so`，exp159 在 `lor-exp159.so`，exp156 在 `lor-exp156.so`，再往前 exp154 在 `lor-exp154.so`、exp153 在 `lor-exp153.so`、exp128 在 `lor-exp128.so`，回退时 `cat` 回槽里的 `libvulkan_panfrost.so` 并同步 `lor-orig.so`（2.67）。以下为旧记录：文档里没有写 HEAD 对应的推荐包。test74（`cbb43fc`，`tools/artifacts/test74/`）的默认行为等同 test68 `flagsonly`（`647ee73`）。**2.5 和 2.11 之后多项默认已经改变（见 0.3），test68 和 test74 都不代表当前 HEAD 的默认行为。当前日常包待用户指定。** |
+| 驱动源码 | 以 `git log -- driver` 为准。本次核对见 2.69：默认 `PANVK_G2_IRD=59`、`PANVK_G2_EMPTY_CLEAR=2`、`PANVK_G2_ANB_CRC=1`、`PAN_G2_UBO_PUSH=7`、`PANVK_G2_WSI_AFBC=1`、`PAN_G2_AFBC_R32=7`、`PAN_G2_AFBC_YTR=1`。TOTK 标题场景每三角形 `GPU_ACTIVE` 约为原厂 1.13 倍（34.5–34.9 对原厂 30.4–30.8，412.8 MHz、DDR 2750）；2.69 开始时约 1.27 倍（chain188 / 191，DDR 2750，同链原厂；chain192 的 35.92 对照 c191 的原厂） |
+| 日常包 | 平板 LOR 的驱动槽是 exp165（2.69，md5 `72ce5245…`），上一个 exp164 在 `/data/local/tmp/mali-g2/lor-exp164.so`，exp161 在 `lor-exp161.so`，exp159 在 `lor-exp159.so`，exp156 在 `lor-exp156.so`，再往前 exp154 在 `lor-exp154.so`、exp153 在 `lor-exp153.so`、exp128 在 `lor-exp128.so`，回退时 `cat` 回槽里的 `libvulkan_panfrost.so` 并同步 `lor-orig.so`（2.67）。以下为旧记录：文档里没有写 HEAD 对应的推荐包。test74（`cbb43fc`，`tools/artifacts/test74/`）的默认行为等同 test68 `flagsonly`（`647ee73`）。**2.5 和 2.11 之后多项默认已经改变（见 0.3），test68 和 test74 都不代表当前 HEAD 的默认行为。当前日常包待用户指定。** |
 | 设备属性 | `debug.mesa.panvk.g2.diagnostics=0`、`kbase.max.inflight` 不设（默认 2，2.54）、`kbase.group.priority=-1`、`g2.vt.no.frag.wait=0`。残留的 `debug.mesa.panvk.debug=sync` 只在诊断开启时才生效 |
 | 当前 A/B 状态 | 文档中没有记录进行中的 A/B。平板回来的检查单见 2.18，第 1、4 步已完成（2.20），其余见第 4 节 |
 
@@ -2533,7 +2533,7 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 6. **剩下的差距在 load/store 单元**：每三角形 `LS_MEM_READ_FULL` 3.35 对 0.18、`LS_MEM_READ_SHORT` 16.1 对 4.65、`LS_MEM_WRITE_FULL` 3.43 对 0.645、`L2_SNP_MSG_IN` 1.94 对 0.098、`L2_RD_MSG_IN_CU` 1.86 对 0.015、`COMPUTE_ACTIVE` 38.4 对 29.3。来源还没找到；`tools/work/astra3/` 有一份 codex 只读分析（结论未验证）。
 7. 写停顿和清屏的关系：`empty.clear=0` 时清屏 pass 多 8.8 的写停顿，外部写只多 2.3，线性交换链写每拍的停顿远高于别的写。
 
-### 2.69 2026-12-13 UBO 预载扩到写内存的 shader 和顶点（`PAN_G2_UBO_PUSH=7`）；AFBC 交换链（`PANVK_G2_WSI_AFBC=1`）
+### 2.69 2026-12-13 UBO 预载扩到写内存的 shader 和顶点（`PAN_G2_UBO_PUSH=7`）；AFBC 交换链（`PANVK_G2_WSI_AFBC=1`）；R32 用 AFBC、R11G11B10F 不用 YTR
 
 均为 TOTK 标题场景、412.8 MHz、DDR 2750、每三角形；LOR 为 979.2 MHz、锁 DDR、每帧。
 
@@ -2553,7 +2553,9 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 13. AFBC 交换链的覆盖：只验证了 TOTK 的 RGBA8 + `0x71`（整图写和 preload）；回归不会渲染到 `0x71`；延后清屏的 flush（`CmdClearColorImage`）在 AFBC 交换链上没跑过（TOTK 0 次）；`ANB_CRC=1` 的 −1.6% 是 linear 交换链上测的，AFBC 交换链上 TE 为 0，需要重测。
 14. **`PAN_G2_UNROLL`**（`066ec0e`，默认 0，chain193 / 194）：原厂把 SMAA 权重 shader（`4-475519b1`）的边缘搜索保留为循环（308 字），我们按 `max_unroll_iterations=32` 全展开（764 条、122 块，每次采样前两条 MOV 搬坐标）。位 0 让行程数不确定、行程数 ≥ 3 的采样循环不展开。compile-only 扫 123 个模块只有这一个变（764 → 385，0 spill）；fsrun 输出 hash 相同；回归 36/0。TOTK 两轮 `GPU_ACTIVE` 35.14 / 35.36 对默认 35.24 / 35.30，`EXEC_STARVE_ICACHE` 只少约 0.5，画面正常。这个场景里看不出收益，默认不开。第一版没加行程数下限，把行程数 1 的结构化包装循环也留住了，几个大 shader 出现 spill。
 15. **`PAN_G2_AFBC_R32` 默认改 7**（`71f81f7`，exp164）。chain196 用 `PANVK_G2_LOG_MODS` 列出 TOTK 的 491 次建图像：渲染目标和大部分纹理已是 AFBC，BC 纹理和 1×1 图像不走 AFBC，没压缩的浮点渲染目标只有 R32F 400×224（9 张）。chain195（exp163，两轮）：`GPU_ACTIVE` 默认 35.28 / 35.93，`afbc.r32=7` 35.10 / 34.93（约 −1.6%，2.64 在 linear 交换链上测到 −2%），`BEATS_RD_TEX_EXT` 26.0 → 23.2，`L2_RD_MSG_IN_STALL` 降到和原厂一样（2.9）。同链 `ANB_CRC=0` 无差别（AFBC 交换链上 TE 本来就是 0）。chain197（exp164 默认）：回归 36/0，TOTK 34.86，两张截图正常，装进 LOR 槽（exp161 备份为 `lor-exp161.so`），LOR 60 fps。chain198（LOR，每帧，exp164 对 `afbc.r32=0`）：14.80 / 14.78 对 14.67 / 14.62（约 +1%），纹理外部读 22.6 对 24.3，纹理缓存 L1 操作 +20%；同时顶点侧 `COMPUTE_ACTIVE` +8%、`EXEC_STARVE_ICACHE` +13%，这两项与布局无关，更像场景位置不同。LOR 封顶 60 fps，保留默认 7。
-16. 验证范围：`UBO_PUSH` 位 2 在 LOR 上是空测（LOR 没有读 UBO 的写内存 shader），TOTK 只看了标题画面和单 draw 的 fsrun hash；回归里没有确认出现 `writes=1 promoted>0` 的 shader。
+16. **`PAN_G2_AFBC_YTR` 默认改 1**（`ab8a769`，exp165）：R11G11B10F 的 AFBC 不用 YTR。chain196 的清单里 TOTK 的 1920×1080、1600×896、800×448、400×224 B10G11R11 目标都带 YTR（`0x351`）；2.64 的合成测试里原厂这个格式的写回量等于我们去掉 YTR 后的量（2.64 时大目标还不是 AFBC，所以当时 TOTK 上测不出）。chain199（exp164，两轮）：`GPU_ACTIVE` 默认 35.25 / 35.25，`afbc.ytr=1` 34.82 / 34.45（约 −1.7%），原厂 30.79 / 30.43；`BEATS_WR_TIB` 16.85 → 16.28（原厂 15.6），外部写 −3%，纹理外部读 −3.6%。YTR 是可逆变换，AFBC 无损，不影响画面。chain200（exp165 默认）：回归 36/0，TOTK 34.85（单次），截图正常，装进 LOR 槽（exp164 备份为 `lor-exp164.so`）。chain201（LOR，每帧）：14.70 / 14.78 对 `afbc.ytr=0` 14.75 / 14.81，持平，画面正常。
+17. 现在的差距（exp164 / 165 对原厂，每三角形）：`GPU_ACTIVE` 约 34.5–34.9 对 30.4–30.8（约 1.13 倍）；`ITER_FRAG_ACTIVE` 20.3–20.9 对 17.4–17.6，`ITER_TILER_ACTIVE` 约 5.8 对 4.0；片元 warp 多约 15%（`FRAG_SHADER_THREADS` 53 对 45.5，每 warp 的核心时间只多约 5%）；`L2_RD_MSG_IN_STALL` 已和原厂一样，写侧 `L2_WR_MSG_IN_STALL` 约 5.9 对 4.7。降指令数（CVT）对 `GPU_ACTIVE` 基本没用（2.66、本节 14）。
+18. 验证范围：`UBO_PUSH` 位 2 在 LOR 上是空测（LOR 没有读 UBO 的写内存 shader），TOTK 只看了标题画面和单 draw 的 fsrun hash；回归里没有确认出现 `writes=1 promoted>0` 的 shader。
 
 ## 3. 差距目前的结论
 
@@ -2648,7 +2650,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_UNUSED_ATT` | 0 | pass 结束时：位 0 没被改过的深度 / 模板不写回；位 1 另外没人测试就不跑深度预载；位 2 没有 draw 读写的颜色附件不预载不写回（带 CRC 表的跳过）；位 3 loadOp DONT_CARE 且没人读写的颜色附件不写回（2.64） |
 | `PANVK_G2_FBD_WRITE` | 0 | 位 0 颜色写使能挪到帧描述符；位 1 clean-tile 写使能挪到帧描述符；位 2 关 RT dithering。TOTK 上都无效果（2.64） |
 | `PAN_G2_UNROLL` | 0 | 片元 shader 里带采样的循环不展开：位 0 行程数不确定（有提前 break）的，位 1 全部；行程数 < 3 和为避免 scratch 必须展开的不动。TOTK 标题画面无收益（2.69） |
-| `PAN_G2_AFBC_YTR` | 0 | AFBC 图像不用 YUV 变换：位 0 R11G11B10F，位 1 其他浮点格式，位 2 全部（2.64，未测） |
+| `PAN_G2_AFBC_YTR` | **1**（2.69 起） | AFBC 图像不用 YUV 变换：位 0 R11G11B10F，位 1 其他浮点格式，位 2 全部。位 0：TOTK −1.7%，LOR 持平（2.69） |
 | `PANVK_G2_AFBC_CRC` | 0 | 1 时 v15 的 AFBC 渲染目标也开 CRC（transaction elimination）。TOTK 略慢，LOR 无变化（2.6、2.14、2.29） |
 | `PANVK_G2_CRC_BPP` | 4 | 建 CRC 表的像素字节数上限。8 时 RGBA16F 目标也有 CRC（AFBC 目标还要 `AFBC_CRC=1`）。合成测试持平原厂，LOR 整帧 +2.8%（2.28、2.29） |
 | `PANVK_G2_CRC_INTERSECT` | 0 | 1 时 `force_clean_tile` 不再因为有 CRC 把 INTERSECT 改成 ALWAYS（去掉 `has_crc` 项）；只和 `PANVK_G2_AFBC_CRC=1`、`PANVK_G2_CRC_BPP=8` 一起开才有意义。默认关（2.41）。上机结果见 2.43 A |
