@@ -9,7 +9,11 @@
 #include "util/u_cpu_detect.h"
 #include "util/u_debug.h"
 
-DEBUG_GET_ONCE_NUM_OPTION(pan_g2_afbc_r32, "PAN_G2_AFBC_R32", 0)
+/* PAN_G2_AFBC_R32 (default 7 since 2.69, was 0): R32 / RG32 images as AFBC R8G8B8A8 /
+ * R16G16B16A16 and no YTR modifiers for formats that cannot use YTR, the vendor driver's layout.
+ * TOTK 412.8 MHz, DDR 2750: GPU_ACTIVE -1.6% (chain195), texture external reads 26.0 -> 23.2
+ * per triangle. */
+DEBUG_GET_ONCE_NUM_OPTION(pan_g2_afbc_r32, "PAN_G2_AFBC_R32", 7)
 
 unsigned
 pan_g2_afbc_r32(void)
