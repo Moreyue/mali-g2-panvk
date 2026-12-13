@@ -14,7 +14,7 @@ Policy marker: biblioklept
 
 | 项目 | 值 |
 | --- | --- |
-| 驱动源码 | 以 `git log -- driver` 为准。本次核对见 2.69：默认 `PANVK_G2_IRD=59`、`PANVK_G2_EMPTY_CLEAR=2`、`PANVK_G2_ANB_CRC=1`、`PAN_G2_UBO_PUSH=5`、`PANVK_G2_WSI_AFBC=1`。TOTK 标题场景每三角形 `GPU_ACTIVE` 约为原厂 1.12–1.18 倍 |
+| 驱动源码 | 以 `git log -- driver` 为准。本次核对见 2.69：默认 `PANVK_G2_IRD=59`、`PANVK_G2_EMPTY_CLEAR=2`、`PANVK_G2_ANB_CRC=1`、`PAN_G2_UBO_PUSH=5`、`PANVK_G2_WSI_AFBC=1`。TOTK 标题场景每三角形 `GPU_ACTIVE` 约为原厂 1.17–1.18 倍（chain185，DDR 2750） |
 | 日常包 | 平板 LOR 的驱动槽是 exp159（2.69，md5 `d6d552f2…`），上一个 exp156 在 `/data/local/tmp/mali-g2/lor-exp156.so`，再往前 exp154 在 `lor-exp154.so`、exp153 在 `lor-exp153.so`、exp128 在 `lor-exp128.so`，回退时 `cat` 回槽里的 `libvulkan_panfrost.so` 并同步 `lor-orig.so`（2.67）。以下为旧记录：文档里没有写 HEAD 对应的推荐包。test74（`cbb43fc`，`tools/artifacts/test74/`）的默认行为等同 test68 `flagsonly`（`647ee73`）。**2.5 和 2.11 之后多项默认已经改变（见 0.3），test68 和 test74 都不代表当前 HEAD 的默认行为。当前日常包待用户指定。** |
 | 设备属性 | `debug.mesa.panvk.g2.diagnostics=0`、`kbase.max.inflight` 不设（默认 2，2.54）、`kbase.group.priority=-1`、`g2.vt.no.frag.wait=0`。残留的 `debug.mesa.panvk.debug=sync` 只在诊断开启时才生效 |
 | 当前 A/B 状态 | 文档中没有记录进行中的 A/B。平板回来的检查单见 2.18，第 1、4 步已完成（2.20），其余见第 4 节 |
@@ -2543,7 +2543,7 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 4. **为什么 2.20 的 `WSI_AFBC=1` 没效果**：Android 16 loader 不调 `vkGetSwapchainGrallocUsage*`（exp158 加的日志一次都没打），交换链 usage 取自 format properties 的 `androidHardwareBufferUsage`，即 `android_ahb_image_usage`，那里一直带 NO_AFBC。exp158：`WSI_AFBC` 开时这里也不加；`panvk_image_get_explicit_mod` 接受 gralloc 的 `0x71` 布局（标志都是我们实现过的，只是不在我们自己挑的列表里）。
 5. **chain185（exp158）**：`GPU_ACTIVE` linear 38.44 / 38.61，AFBC 36.21 / 36.06 / 35.85（−6.5%）；`L2_WR_MSG_IN_STALL` 12.5 → 6.5（原厂 4.9），`BEATS_WR_TIB` 20.4 → 18.1（原厂 15.7），`L2_EXT_WRITE_BEATS` 10.6 → 9.4。导入日志 `modifier 0x800000000000071 … layout 31455872 bytes, buffer 31461376 bytes`，无 header stride 警告，画面正常，dmesg 0。AFBC 交换链上 TE 为 0。
 6. **LOR**（chain186）：开 `WSI_AFBC=1` 交换链仍是 linear（LOR 的交换链带 STORAGE，不能 AFBC），每帧 14.64 / 14.46 对 14.54 / 14.60 M，画面正常。
-7. **exp159 默认 `WSI_AFBC=1`**（chain187）：回归 36/0；TOTK 24.80 fps，`GPU_ACTIVE` 34.47（原厂 30.65，单轮），SurfaceView buffer `usage 0xb00` AFBC；画面正常；exp159 装进 LOR 槽（exp156 备份为 `lor-exp156.so`），LOR 60 fps、画面正常；dmesg 0。
+7. **exp159 默认 `WSI_AFBC=1`**（chain187）：回归 36/0；TOTK 24.80 fps，`GPU_ACTIVE` 34.47（这条链没有锁 DDR，不能和原厂的 30.65 比；锁 DDR 的对比以 chain185 为准，约 1.17–1.18 倍），SurfaceView buffer `usage 0xb00` AFBC；画面正常；exp159 装进 LOR 槽（exp156 备份为 `lor-exp156.so`），LOR 60 fps、画面正常；dmesg 0。
 8. 剩下的差距（对原厂）：`ITER_FRAG_ACTIVE` 约 21 对 17.7，`L2_EXT_READ_BEATS` 14.3 对 11.9，`LS_MEM_WRITE_FULL` 1.8 对 0.65，TE（原厂每三角形 0.063，我们 0）。
 
 ## 3. 差距目前的结论
