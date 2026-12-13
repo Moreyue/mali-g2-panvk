@@ -1223,7 +1223,7 @@ g2_promote_bda_consts(nir_shader *nir, struct panvk_shader_variant *shader)
  *  - uniform buffers in sets whose descriptors can be read from host memory then (the
  *    PAN_G2_TEX_SIZE_FAU rule: no update-after-bind, no push descriptors).
  * The copy is cut to the bound range, words beyond it read zero, so every such load can go,
- * inside control flow or not. Shaders that write memory are left alone.
+ * inside control flow or not. Shaders that write memory are left alone unless bit 2 is set.
  *
  * Runs after g2_promote_bda_consts(), the words go after its words. */
 struct g2_ubo_load {
@@ -1321,7 +1321,11 @@ g2_promote_ubo_consts(nir_shader *nir, struct panvk_shader_variant *shader,
    uint32_t run_handle[PANVK_G2_MAX_PROMO_RUNS] = {0};
    unsigned nwords = 0, promoted = 0, nkeys = 0;
 
-   if (!writes && nloads && budget > 0) {
+   /* Bit 2: shaders that write memory too. A uniform buffer is read-only to shaders, and a
+    * store in this draw to memory it also reads as a uniform buffer is a data race in Vulkan, so
+    * the copy taken before the draw is a valid value. Earlier draws that write memory are
+    * ordered by the g2_vt_synced rule like for every other draw with promoted words. */
+   if ((!writes || (mode & 4)) && nloads && budget > 0) {
       uint64_t *keys = malloc(nloads * 4 * sizeof(uint64_t));
       util_dynarray_foreach(&loads, struct g2_ubo_load, l) {
          for (unsigned c = 0; c < l->intr->def.num_components; c++)

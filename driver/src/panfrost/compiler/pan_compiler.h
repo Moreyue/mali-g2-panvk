@@ -33,7 +33,7 @@ unsigned pan_g2_bda_push(void);
 
 /* PAN_G2_UBO_PUSH (default 1, 0 turns it off): panvk does the same for 32-bit loads at constant
  * offsets from uniform buffers bound through a constant descriptor. Bit 0 fragment, bit 1
- * vertex. */
+ * vertex, bit 2 also shaders that write memory (experiment). */
 unsigned pan_g2_ubo_push(void);
 
 /* PAN_G2_NO_ATEST (debug.mesa.pan.g2.no.atest, experiment, default 0): bit 0 = on v15 a
