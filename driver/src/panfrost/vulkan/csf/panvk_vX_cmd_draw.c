@@ -203,7 +203,9 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_fbd_write_opt, "PANVK_G2_FBD_WRITE", 0)
  *        clears it instead. In those layouts only a colour attachment can access the image, so
  *        the clear is issued for real at whatever lets anything else see it first: an image
  *        barrier on it to another layout, a pass using it any other way, a secondary command
- *        buffer, or the end of the command buffer. */
+ *        buffer, or the end of the command buffer.
+ * bit 2: test only, with bit 0 or 1: any image, not only linear Android swapchain images
+ *        (vulkan_unatt modes 5-8 check the deferred clear with it). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_empty_clear_opt, "PANVK_G2_EMPTY_CLEAR", 0)
 static inline bool g2_crc_intersect(void) { return debug_get_option_g2_crc_intersect_opt() != 0; }
 
@@ -216,8 +218,11 @@ g2_empty_linear_clear(const struct panvk_cmd_buffer *cmdbuf)
    const struct panvk_rendering_state *r = &cmdbuf->state.gfx.render;
    const struct pan_fb_layout *fb = &r->fb.layout;
 
+   const bool any_image = debug_get_option_g2_empty_clear_opt() & 4;
+
    if (!(debug_get_option_g2_empty_clear_opt() & 3) || r->fbds.gpu ||
        cmdbuf->state.g2_pending_clear.flushing ||
+       r->oq.last != cmdbuf->state.gfx.occlusion_query.syncobj ||
        (r->flags & (VK_RENDERING_RESUMING_BIT | VK_RENDERING_SUSPENDING_BIT)) ||
        r->layer_count != 1 || fb->z_format != PIPE_FORMAT_NONE ||
        r->fb.load.z.in_bounds_load != PAN_FB_LOAD_NONE ||
@@ -234,7 +239,7 @@ g2_empty_linear_clear(const struct panvk_cmd_buffer *cmdbuf)
           r->color_attachments.resolve[rt].mode != VK_RESOLVE_MODE_NONE)
          return false;
       const struct pan_image *img = pan_image_view_get_color_plane(st->iview).image;
-      if (!img || img->props.modifier != DRM_FORMAT_MOD_LINEAR ||
+      if (!img || (!any_image && img->props.modifier != DRM_FORMAT_MOD_LINEAR) ||
           img->props.extent_px.width != fb->width_px ||
           img->props.extent_px.height != fb->height_px ||
           fb->render_area_px.min_x != 0 || fb->render_area_px.min_y != 0 ||
@@ -261,14 +266,21 @@ g2_defer_empty_clear(struct panvk_cmd_buffer *cmdbuf)
    const struct pan_fb_layout *fb = &r->fb.layout;
 
    if (!(debug_get_option_g2_empty_clear_opt() & 2) || cmdbuf->state.g2_pending_clear.img ||
-       fb->rt_count != 1 || fb->sample_count != 1 || !g2_attachment_layout(cmdbuf->state.g2_rt_layout[0]))
+       fb->rt_count != 1 || r->fb.nr_samples > 1)
       return false;
 
    struct panvk_image_view *iview = r->color_attachments.iviews[0];
    if (!iview || r->color_attachments.preload_iviews[0])
       return false;
    struct panvk_image *img = container_of(iview->vk.image, struct panvk_image, vk);
-   if (!vk_image_is_android_native_buffer(&img->vk) ||
+   if (panvk_g2_diagnostics)
+      panvk_g2_trace("emptyclear check layout=%d anb=%d usage=%#x vfmt=%d ifmt=%d layers=%u",
+                     (int)cmdbuf->state.g2_rt_layout[0],
+                     (int)vk_image_is_android_native_buffer(&img->vk), (unsigned)img->vk.usage,
+                     (int)iview->vk.format, (int)img->vk.format, iview->vk.layer_count);
+   if (!g2_attachment_layout(cmdbuf->state.g2_rt_layout[0]) ||
+       (!vk_image_is_android_native_buffer(&img->vk) &&
+        !(debug_get_option_g2_empty_clear_opt() & 4)) ||
        (img->vk.usage & (VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT)) ||
        iview->vk.format != img->vk.format || iview->vk.layer_count != 1)
       return false;
@@ -361,7 +373,8 @@ g2_pending_clear_begin(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *i
          info->renderArea.offset.y == 0 && info->renderArea.extent.width == w &&
          info->renderArea.extent.height == h && g2_attachment_layout(att->imageLayout) &&
          att->resolveMode == VK_RESOLVE_MODE_NONE && convert < 0;
-      if (whole && att->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD)
+      if (whole && att->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD &&
+          att->storeOp == VK_ATTACHMENT_STORE_OP_STORE)
          convert = i;
       else if (whole && (att->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ||
                          (att->loadOp == VK_ATTACHMENT_LOAD_OP_DONT_CARE &&
@@ -5594,7 +5607,6 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
    if (g2_clear_rt >= 0) {
       struct pan_fb_load_target *l = &cmdbuf->state.gfx.render.fb.load.rts[g2_clear_rt];
       l->in_bounds_load = PAN_FB_LOAD_CLEAR;
-      l->border_load = PAN_FB_LOAD_CLEAR;
       l->always = true;
       for (unsigned c = 0; c < 4; c++)
          l->clear.color.ui[c] = g2_clear_color.uint32[c];
@@ -6865,7 +6877,7 @@ panvk_per_arch(CmdEndRendering2KHR)(
              (cmdbuf->state.gfx.render.flags & VK_RENDERING_RESUMING_BIT))
             handle_deferred_queries(cmdbuf);
       }
-   } else if (!inherits_render_ctx(cmdbuf)) {
+   } else if (suspending && !inherits_render_ctx(cmdbuf)) {
       /* If we're suspending the render pass and we didn't inherit the render
        * context, we need to emit it now, so it's available when the render pass
        * is resumed. */

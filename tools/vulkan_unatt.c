@@ -11,6 +11,14 @@
  *   mode 3: left half draws A and B (hA, hB) and depth 0.75 (ALWAYS, write on).
  *   mode 4: pass 2 split with suspend/resume: part 1 = mode 0 draw, part 2 = A+B+depth 0.75 draw
  *           into the bottom-left quarter.
+ *   modes 5-8 (deferred clears, PANVK_G2_EMPTY_CLEAR): after pass 1 a pass with no draw clears
+ *   A alone to CLEAR_WORD (B and Z keep the pass 1 values).
+ *   mode 5: nothing else; the copy-out barrier must see the clear. Expect A = CLEAR_WORD.
+ *   mode 6: the command buffer ends and is submitted right after the clear; copy-out in a
+ *           second one. Expect A = CLEAR_WORD.
+ *   mode 7: pass 2 with renderArea = left half, A drawn in the top-left quarter. Expect A = gA
+ *           there and CLEAR_WORD elsewhere.
+ *   mode 8: pass 2 whole (LOAD/STORE), A drawn in the top-left quarter. Expect the same.
  * UNATT_BMASK=full makes the A-only pipelines enable colour writes on attachment 1 although the
  * shader leaves it unwritten (undefined by the spec); the default (0) masks them off.
  * Prints one UNATT_RESULT line; exit 0 only when no byte differs.
@@ -143,7 +151,7 @@ main(int argc, char **argv)
    uint32_t h = argc > 3 ? strtoul(argv[3], NULL, 10) : 256;
    uint32_t iters = argc > 4 ? strtoul(argv[4], NULL, 10) : 50;
    uint32_t mode = argc > 5 ? strtoul(argv[5], NULL, 10) : 0;
-   if (w < 2 || h < 2 || iters < 1 || mode > 4) {
+   if (w < 2 || h < 2 || iters < 1 || mode > 8) {
       fprintf(stderr, "bad arguments (w,h >= 2, iters >= 1, mode 0..4)\n");
       return 2;
    }
@@ -423,6 +431,30 @@ main(int argc, char **argv)
       else if (pass_barrier == 1)
          vkCmdPipelineBarrier(cmd, att_stages, att_stages, 0, 1, &att, 0, NULL, 0, NULL);
 
+      if (mode >= 5) {
+         VkRenderingAttachmentInfo ca0 = colors[0];
+         ca0.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+         ca0.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+         ca0.clearValue = (VkClearValue){.color = {.float32 = {16.0f / 255.0f, 128.0f / 255.0f,
+                                                              240.0f / 255.0f, 64.0f / 255.0f}}};
+         VkRenderingInfo ri0 = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = area,
+            .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &ca0};
+         vkCmdBeginRendering(cmd, &ri0);
+         vkCmdEndRendering(cmd);
+         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &all, 0, NULL, 0, NULL);
+         if (mode == 6) {
+            CHECK(vkEndCommandBuffer(cmd));
+            CHECK(vkResetFences(device, 1, &fence));
+            VkSubmitInfo si0 = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1,
+               .pCommandBuffers = &cmd};
+            CHECK(vkQueueSubmit(queue, 1, &si0, fence));
+            CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_C(30000000000)));
+            CHECK(vkResetCommandBuffer(cmd, 0));
+            CHECK(vkBeginCommandBuffer(cmd, &cbbi));
+         }
+      }
+
       /* Pass 2: all attachments LOAD/STORE. */
       for (int i = 0; i < 2; i++)
          colors[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -446,7 +478,14 @@ main(int argc, char **argv)
          vkCmdBeginRendering(cmd, &ri);
          DRAW(pipe_ab, 0.75f, 0, 0, hx, h);
          vkCmdEndRendering(cmd);
-      } else {
+      } else if (mode == 7 || mode == 8) {
+         VkRenderingInfo r2 = ri;
+         if (mode == 7)
+            r2.renderArea = (VkRect2D){{0, 0}, {hx, h}};
+         vkCmdBeginRendering(cmd, &r2);
+         DRAW(pipe_a, 0.5f, 0, 0, hx, hy);
+         vkCmdEndRendering(cmd);
+      } else if (mode == 4) {
          /* Same attachments and renderArea in both parts. */
          ri.flags = VK_RENDERING_SUSPENDING_BIT;
          vkCmdBeginRendering(cmd, &ri);
@@ -524,6 +563,14 @@ main(int argc, char **argv)
                   eb = hf(x, y, k, SALT_HB);
                   ez = fbits(0.75f);
                }
+               break;
+            case 5:
+            case 6:
+               ea = CLEAR_WORD;
+               break;
+            case 7:
+            case 8:
+               ea = left && y < hy ? hf(x, y, k, SALT_GA) : CLEAR_WORD;
                break;
             default: /* 4 */
                if (left)
