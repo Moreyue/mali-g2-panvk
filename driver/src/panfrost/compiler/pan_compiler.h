@@ -58,6 +58,12 @@ unsigned pan_g2_lut3(void);
 /* PAN_G2_KBITS (default 0): integer values whose bits are all known at compile time, from
  * shifts, masks and added constants, become constants (pan_nir_g2_kbits). */
 unsigned pan_g2_kbits(void);
+/* PAN_G2_UNROLL (debug.mesa.pan.g2.unroll, default 0): on v15 fragment shaders, loops that sample
+ * a texture are kept as loops instead of unrolled. Bit 0: loops whose trip count is not exact
+ * (an early-exit break, e.g. the SMAA edge searches); bit 1: every loop that samples. Loops NIR
+ * must unroll to keep indirect array access out of scratch are left alone. The vendor driver
+ * keeps such loops (TOTK SMAA weights: 308 words against our 805 instructions). */
+unsigned pan_g2_unroll(void);
 
 /* PAN_G2_UBO_SPEC (debug.mesa.pan.g2.ubo.spec, default 0): on v15 a load_ubo whose buffer
  * handle and offset are both constants is marked speculatable, so nir_opt_peephole_select

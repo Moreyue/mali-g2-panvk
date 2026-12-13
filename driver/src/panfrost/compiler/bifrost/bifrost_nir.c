@@ -582,6 +582,65 @@ pan_nir_hoist_uniform(nir_shader *nir)
    return progress;
 }
 
+static bool
+g2_loop_samples(nir_cf_node *node)
+{
+   nir_foreach_block_in_cf_node(block, node) {
+      nir_foreach_instr(instr, block) {
+         if (instr->type == nir_instr_type_tex)
+            return true;
+      }
+   }
+   return false;
+}
+
+/* PAN_G2_UNROLL: mark the sampling loops nir_opt_loop_unroll should leave alone. */
+static void
+g2_keep_sampling_loops(nir_shader *nir, unsigned arch)
+{
+   const unsigned mode = pan_g2_unroll();
+
+   if (!mode || arch < 15 || nir->info.stage != MESA_SHADER_FRAGMENT)
+      return;
+
+   nir_foreach_function_impl(impl, nir) {
+      bool any = false;
+
+      nir_foreach_block(block, impl) {
+         nir_cf_node *next = nir_cf_node_next(&block->cf_node);
+         if (next && next->type == nir_cf_node_loop &&
+             nir_cf_node_as_loop(next)->control != nir_loop_control_dont_unroll)
+            any = true;
+      }
+      if (!any)
+         continue;
+
+      nir_loop_analyze_impl(impl, nir->options->force_indirect_unrolling,
+                            nir->options->force_indirect_unrolling_sampler);
+
+      nir_foreach_block(block, impl) {
+         nir_cf_node *next = nir_cf_node_next(&block->cf_node);
+         if (!next || next->type != nir_cf_node_loop)
+            continue;
+
+         nir_loop *loop = nir_cf_node_as_loop(next);
+         if (loop->control == nir_loop_control_dont_unroll || !loop->info ||
+             loop->info->force_unroll || !g2_loop_samples(&loop->cf_node))
+            continue;
+
+         /* Structured-control-flow wrappers run once (do { ... } while (false)); those
+          * always unroll. */
+         const unsigned trips = loop->info->max_trip_count ? loop->info->max_trip_count
+                                                           : loop->info->guessed_trip_count;
+         if (trips < 3)
+            continue;
+
+         if ((mode & 2) || !loop->info->exact_trip_count_known)
+            loop->control = nir_loop_control_dont_unroll;
+      }
+   }
+}
+
 static void
 bi_optimize_loop(nir_shader *nir, unsigned arch, bool allow_copies)
 {
@@ -653,6 +712,7 @@ bi_optimize_loop(nir_shader *nir, unsigned arch, bool allow_copies)
             nir_opt_if_optimize_phi_true_false | nir_opt_if_avoid_64bit_phis);
 
       NIR_PASS(progress, nir, nir_opt_phi_to_bool);
+      g2_keep_sampling_loops(nir, arch);
       NIR_PASS(progress, nir, nir_opt_loop_unroll);
       NIR_PASS(progress, nir, nir_opt_remove_phis);
       NIR_PASS(progress, nir, nir_opt_undef);
