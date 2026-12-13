@@ -538,6 +538,91 @@ panvk_per_arch(device_finish_fsprof)(struct panvk_device *dev)
    vk_free(&dev->vk.alloc, prof);
 }
 
+/* PANVK_G2_VS_PROFILE=<seconds> (debug.mesa.panvk.g2.vs.profile), measuring only, default 0:
+ * CPU-side count of the draws recorded per vertex shader binary (hash, bytes, the compiler's
+ * instruction and load/store counts, draws, vertices x instances, indirect draws, whose vertex
+ * count is unknown here). Every <seconds> (checked each 256 draws) the cumulative table is
+ * appended to Download/panvk-fsprof/vs-<pid>.txt. Nothing changes on the GPU side. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_vs_profile, "PANVK_G2_VS_PROFILE", 0)
+
+#define G2_VSPROF_SLOTS 2048
+
+static struct {
+   simple_mtx_t lock;
+   int64_t start_ns, last_ns;
+   uint64_t draws_seen;
+   uint32_t count;
+   struct {
+      uint32_t hash, bytes, instrs, ls;
+      uint64_t draws, verts, indirect;
+   } slots[G2_VSPROF_SLOTS];
+} g2_vsprof = { .lock = SIMPLE_MTX_INITIALIZER, .count = 1 };
+
+static void
+g2_vsprof_draw(const struct panvk_shader_variant *vs, const struct panvk_draw_info *draw)
+{
+   const int64_t period = debug_get_option_g2_vs_profile();
+   if (period <= 0 || !vs)
+      return;
+
+   simple_mtx_lock(&g2_vsprof.lock);
+   struct panvk_shader_variant *w = (struct panvk_shader_variant *)vs;
+   if (!w->g2_prof_slot || w->g2_prof_bin != vs->bin_ptr) {
+      unsigned i = 0;
+      if (vs->bin_ptr && vs->bin_size) {
+         const uint32_t hash = _mesa_hash_data(vs->bin_ptr, vs->bin_size);
+         for (i = 1; i < g2_vsprof.count; i++) {
+            if (g2_vsprof.slots[i].hash == hash && g2_vsprof.slots[i].bytes == vs->bin_size)
+               break;
+         }
+         if (i == g2_vsprof.count && i < G2_VSPROF_SLOTS) {
+            g2_vsprof.slots[i].hash = hash;
+            g2_vsprof.slots[i].bytes = vs->bin_size;
+            g2_vsprof.slots[i].instrs = vs->info.stats.valhall.instrs;
+            g2_vsprof.slots[i].ls = (uint32_t)vs->info.stats.valhall.ls;
+            g2_vsprof.count++;
+         } else if (i == G2_VSPROF_SLOTS) {
+            i = 0;
+         }
+      }
+      w->g2_prof_slot = i;
+      w->g2_prof_bin = vs->bin_ptr;
+   }
+
+   const unsigned slot = w->g2_prof_slot;
+   g2_vsprof.slots[slot].draws++;
+   if (draw->indirect.buffer_dev_addr)
+      g2_vsprof.slots[slot].indirect++;
+   else
+      g2_vsprof.slots[slot].verts +=
+         (uint64_t)draw->vertex.count * MAX2(draw->instance.count, 1);
+
+   const int64_t now = os_time_get_nano();
+   if (!g2_vsprof.start_ns)
+      g2_vsprof.start_ns = g2_vsprof.last_ns = now;
+   if (!(++g2_vsprof.draws_seen & 255) && (now - g2_vsprof.last_ns) / 1000000000 >= period) {
+      g2_vsprof.last_ns = now;
+      char path[96];
+      snprintf(path, sizeof(path), "/storage/emulated/0/Download/panvk-fsprof/vs-%d.txt",
+               (int)getpid());
+      FILE *f = fopen(path, "a");
+      if (f) {
+         fprintf(f, "T %" PRId64 " slots %u\n", (now - g2_vsprof.start_ns) / 1000000,
+                 g2_vsprof.count);
+         for (unsigned i = 0; i < g2_vsprof.count; i++) {
+            if (g2_vsprof.slots[i].draws)
+               fprintf(f, "%08x %u %u %u %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
+                       g2_vsprof.slots[i].hash, g2_vsprof.slots[i].bytes,
+                       g2_vsprof.slots[i].instrs, g2_vsprof.slots[i].ls,
+                       g2_vsprof.slots[i].draws, g2_vsprof.slots[i].verts,
+                       g2_vsprof.slots[i].indirect);
+         }
+         fclose(f);
+      }
+   }
+   simple_mtx_unlock(&g2_vsprof.lock);
+}
+
 static uint64_t
 g2_fsprof_slot(struct g2_fsprof *prof, const struct panvk_shader_variant *fs,
                const struct panvk_draw_info *draw)
@@ -4387,6 +4472,10 @@ prepare_draw(struct panvk_cmd_buffer *cmdbuf,
    VkResult result;
 
    assert(vs);
+
+#if PAN_ARCH == 15
+   g2_vsprof_draw(vs, draw);
+#endif
 
    if (panvk_g2_diagnostics) {
       __typeof__(cmdbuf->state.g2_passlog) *pl = &cmdbuf->state.g2_passlog;
