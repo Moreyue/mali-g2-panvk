@@ -406,8 +406,15 @@ panvk_image_get_explicit_mod(
    PAN_SUPPORTED_MODIFIERS(supported_mods);
    const uint64_t listed_mod =
       drm_is_afbc(mod) && (mod & AFBC_FORMAT_MOD_TILED) ? mod | AFBC_FORMAT_MOD_SC : mod;
+   /* XRing's ARM gralloc gives screen-size render + composer buffers 16x16 blocks with YTR,
+    * split and sparse (0x0800000000000071). Not one we pick for our own images, but the GPU
+    * writes it (the vendor driver does) and every flag in it is one we implement. */
+   const uint64_t gralloc_mod = DRM_FORMAT_MOD_ARM_AFBC(
+      AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 | AFBC_FORMAT_MOD_SPARSE | AFBC_FORMAT_MOD_SPLIT |
+      AFBC_FORMAT_MOD_YTR);
    if (panvk_g2_wsi_afbc() && drm_is_afbc(mod) &&
-       (!drm_find_modifier(listed_mod, supported_mods, ARRAY_SIZE(supported_mods)) ||
+       ((mod != gralloc_mod &&
+         !drm_find_modifier(listed_mod, supported_mods, ARRAY_SIZE(supported_mods))) ||
         !panvk_image_can_use_mod(image, iusage, mod, false))) {
       mesa_loge("panvk: AFBC modifier 0x%" PRIx64 " cannot be imported (format %d, usage 0x%x)",
                 mod, image->vk.format, (unsigned)image->vk.usage);

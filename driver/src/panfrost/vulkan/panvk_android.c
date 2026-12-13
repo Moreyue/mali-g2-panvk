@@ -494,6 +494,9 @@ panvk_GetSwapchainGrallocUsageANDROID(VkDevice device, VkFormat format,
    if (result == VK_SUCCESS && panvk_android_is_kbase(device) &&
        !panvk_g2_wsi_afbc())
       *grallocUsage |= MALI_GRALLOC_USAGE_NO_AFBC | GRALLOC_USAGE_HW_COMPOSER;
+   mesa_logi("panvk: swapchain gralloc usage (v1) format %d image usage 0x%x -> 0x%x wsi_afbc %d",
+             format, (unsigned)imageUsage, result == VK_SUCCESS ? *grallocUsage : 0,
+             panvk_g2_wsi_afbc());
    return result;
 }
 
@@ -513,6 +516,11 @@ panvk_GetSwapchainGrallocUsage2ANDROID(VkDevice device, VkFormat format,
       *grallocProducerUsage |= MALI_GRALLOC_USAGE_NO_AFBC;
       *grallocConsumerUsage |= GRALLOC_USAGE_HW_COMPOSER;
    }
+   mesa_logi("panvk: swapchain gralloc usage (v2) format %d image usage 0x%x swapchain 0x%x -> "
+             "consumer 0x%" PRIx64 " producer 0x%" PRIx64 " wsi_afbc %d",
+             format, (unsigned)imageUsage, (unsigned)swapchainImageUsage,
+             result == VK_SUCCESS ? *grallocConsumerUsage : 0,
+             result == VK_SUCCESS ? *grallocProducerUsage : 0, panvk_g2_wsi_afbc());
    return result;
 }
 #endif
