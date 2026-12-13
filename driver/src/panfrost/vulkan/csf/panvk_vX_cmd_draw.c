@@ -212,14 +212,16 @@ static inline bool g2_crc_intersect(void) { return debug_get_option_g2_crc_inter
 
 #if PAN_ARCH == 15
 /* PANVK_G2_EMPTY_CLEAR bit 0: is the pass that is ending one with no draw that only clears
- * whole linear colour images? */
+ * whole linear colour images? any_mod: whole colour images in any layout (bit 1, whose
+ * g2_defer_empty_clear() takes only Android swapchain images; with PANVK_G2_WSI_AFBC those
+ * are AFBC). */
 static bool
-g2_empty_linear_clear(const struct panvk_cmd_buffer *cmdbuf)
+g2_empty_linear_clear(const struct panvk_cmd_buffer *cmdbuf, bool any_mod)
 {
    const struct panvk_rendering_state *r = &cmdbuf->state.gfx.render;
    const struct pan_fb_layout *fb = &r->fb.layout;
 
-   const bool any_image = debug_get_option_g2_empty_clear_opt() & 4;
+   const bool any_image = any_mod || (debug_get_option_g2_empty_clear_opt() & 4);
 
    if (!(debug_get_option_g2_empty_clear_opt() & 3) || r->fbds.gpu ||
        cmdbuf->state.g2_pending_clear.flushing ||
@@ -6816,9 +6818,10 @@ panvk_per_arch(CmdEndRendering2KHR)(
 #if PAN_ARCH == 15
    const bool g2_drop_pass = !suspending && !inherits_render_ctx(cmdbuf) &&
                              cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY &&
-                             g2_empty_linear_clear(cmdbuf) &&
-                             ((debug_get_option_g2_empty_clear_opt() & 1) ||
-                              g2_defer_empty_clear(cmdbuf));
+                             (((debug_get_option_g2_empty_clear_opt() & 1) &&
+                               g2_empty_linear_clear(cmdbuf, false)) ||
+                              (g2_empty_linear_clear(cmdbuf, true) &&
+                               g2_defer_empty_clear(cmdbuf)));
    if (g2_drop_pass && panvk_g2_diagnostics)
       panvk_g2_trace("emptyclear drop %ux%u", cmdbuf->state.gfx.render.fb.layout.width_px,
                      cmdbuf->state.gfx.render.fb.layout.height_px);

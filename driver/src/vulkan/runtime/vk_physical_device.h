@@ -114,6 +114,15 @@ struct vk_physical_device {
     */
    uint64_t android_ahb_image_usage;
 
+   /** Used instead of android_ahb_image_usage in the AHB image format query
+    * (VkAndroidHardwareBufferUsageANDROID, which the Android 16 loader also
+    * takes as swapchain buffer usage) when android_ahb_query_compressible is
+    * set and the queried image can be compressed (no storage or host transfer
+    * usage). Images the runtime allocates keep android_ahb_image_usage.
+    */
+   uint64_t android_ahb_query_compressible_usage;
+   bool android_ahb_query_compressible;
+
    /** A null-terminated array of supported pipeline cache object types
     *
     * The common implementation of VkPipelineCache uses this to remember the

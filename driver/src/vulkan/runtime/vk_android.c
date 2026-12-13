@@ -1422,8 +1422,13 @@ vk_android_get_ahb_image_properties(
                        "format (%u) unsupported for AHB", info->format);
    }
 
+   const bool compressible =
+      pdevice->android_ahb_query_compressible &&
+      !(info->usage & (VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_HOST_TRANSFER_BIT));
    const uint64_t ahb_usage =
-      vk_image_format_info_to_ahb_usage(info) | pdevice->android_ahb_image_usage;
+      vk_image_format_info_to_ahb_usage(info) |
+      (compressible ? pdevice->android_ahb_query_compressible_usage
+                    : pdevice->android_ahb_image_usage);
    if (!vk_ahb_probe_format(ahb_format, ahb_usage)) {
       return vk_errorf(pdevice, VK_ERROR_FORMAT_NOT_SUPPORTED,
                        "ahb_format (%u) ahb_usage (0x%" PRIx64 ") unsupported",

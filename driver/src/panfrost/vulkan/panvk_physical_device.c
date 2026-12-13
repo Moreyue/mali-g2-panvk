@@ -558,12 +558,15 @@ panvk_physical_device_init(struct panvk_physical_device *device,
 
    /* ARM's gralloc (kbase phones) allocates AFBC for GPU-only usage, in a layout we cannot
     * import, so image AHardwareBuffers ask for a linear one. See panvk_android.c.
-    * The Android 16 loader also takes swapchain buffer usage from here
-    * (VkAndroidHardwareBufferUsageANDROID) instead of vkGetSwapchainGrallocUsage*, so
-    * PANVK_G2_WSI_AFBC leaves NO_AFBC out here too. */
-   if (pan_kmod_dev_is_kbase(device->kmod.dev))
+    * The Android 16 loader takes swapchain buffer usage from the AHB image format query
+    * (VkAndroidHardwareBufferUsageANDROID) instead of vkGetSwapchainGrallocUsage*, so with
+    * PANVK_G2_WSI_AFBC that query leaves NO_AFBC out for images that can be AFBC. */
+   if (pan_kmod_dev_is_kbase(device->kmod.dev)) {
       device->vk.android_ahb_image_usage =
-         (panvk_g2_wsi_afbc() ? 0 : MALI_GRALLOC_USAGE_NO_AFBC) | GRALLOC_USAGE_HW_COMPOSER;
+         MALI_GRALLOC_USAGE_NO_AFBC | GRALLOC_USAGE_HW_COMPOSER;
+      device->vk.android_ahb_query_compressible = panvk_g2_wsi_afbc();
+      device->vk.android_ahb_query_compressible_usage = GRALLOC_USAGE_HW_COMPOSER;
+   }
 
    /* pipeline binary props rely on disk cache init state */
    panvk_arch_dispatch(arch, get_physical_device_properties, instance, device,
