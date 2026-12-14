@@ -600,6 +600,7 @@ cmd_emit_dcd(struct panvk_cmd_buffer *cmdbuf,
 #else
 #if PAN_ARCH == 15
 DEBUG_GET_ONCE_NUM_OPTION(g2_pk_fs, "PANVK_G2_PK", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_zs_pre_hsr, "PANVK_G2_ZS_PRE_HSR", 0)
 #endif
 static VkResult
 cmd_emit_dcd(struct panvk_cmd_buffer *cmdbuf,
@@ -793,6 +794,16 @@ cmd_emit_dcd(struct panvk_cmd_buffer *cmdbuf,
          !(locations_read & BITFIELD_BIT(FRAG_RESULT_DEPTH));
       cfg.flags_2.no_shader_stencil_read =
          !(locations_read & BITFIELD_BIT(FRAG_RESULT_STENCIL));
+#endif
+#if PAN_ARCH == 15
+      /* PANVK_G2_ZS_PRE_HSR bit 0 (experiment, default 0): the vendor's depth preload draw
+       * (vulkan_unatt capture, chain220) is an HSR victim with late update and says it writes
+       * Z, so a later occluder in the HSR prepass can drop preloaded quads it covers. */
+      if ((preload_z || preload_s) && (debug_get_option_g2_zs_pre_hsr() & 1)) {
+         cfg.flags_2.hsr_can_be_culled = true;
+         cfg.flags_2.z_write_or_stencil = true;
+         cfg.flags_2.hsr_update_operation = MALI_HSR_UPDATE_LATE;
+      }
 #endif
    }
 
