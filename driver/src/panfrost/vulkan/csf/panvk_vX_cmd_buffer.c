@@ -296,7 +296,7 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
    emit_tls(cmdbuf);
 #if PAN_ARCH == 15
    for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++)
-      panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, i);
+      panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, 0, PANVK_G2_LAZY_SITE_END);
 #endif
    flush_sync_points(cmdbuf);
 
@@ -378,6 +378,16 @@ DEBUG_GET_ONCE_BOOL_OPTION(g2_lazy_waits, "PANVK_G2_LAZY_WAITS", false)
  * the waiting subqueue records anything or signals, or for the vertex/tiler
  * subqueue a render pass starts. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_quiet_skip, "PANVK_G2_QUIET_SKIP", 3)
+/* PANVK_G2_VT_SPLIT (default 0). Bit 0: when a render pass starts with vertex/tiler waits
+ * deferred on the compute subqueue (or others), emit only those; a deferred wait on the
+ * fragment subqueue stays with the draw path's rules, as when it is deferred alone. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_vt_split, "PANVK_G2_VT_SPLIT", 0)
+
+unsigned
+panvk_per_arch(g2_vt_split)(void)
+{
+   return debug_get_option_g2_vt_split();
+}
 DEBUG_GET_ONCE_NUM_OPTION(g2_owed_compute, "PANVK_G2_OWED_COMPUTE", 0)
 /* Bit 0: fragment jobs list the buffers they write as IRD buffers and use
  * image-region serialisation (FLAGS_3), as the vendor driver does. Bit 1 as
@@ -1066,11 +1076,21 @@ void
 panvk_per_arch(g2_flush_lazy_waits)(struct panvk_cmd_buffer *cmdbuf,
                                     uint32_t i)
 {
+   panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, 0, PANVK_G2_LAZY_SITE_OTHER);
+}
+
+void
+panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
+                                       uint32_t i, uint32_t keep, unsigned site)
+{
    __typeof__(cmdbuf->state.g2_lazy) *lazy = &cmdbuf->state.g2_lazy;
-   uint32_t mask = lazy->mask[i];
+   uint32_t mask = lazy->mask[i] & ~keep;
 
    if (!mask)
       return;
+   if (panvk_g2_diagnostics && i == PANVK_SUBQUEUE_VERTEX_TILER &&
+       (mask & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)))
+      panvk_g2_rec_stat(PANVK_G2_REC_VTF_SITE + MIN2(site, PANVK_G2_LAZY_SITE_OTHER));
 
    struct cs_builder *b = &cmdbuf->state.cs[i].builder;
    struct cs_index tmp_regs = cs_scratch_reg_tuple(b, 0, 4);
@@ -1107,9 +1127,9 @@ panvk_per_arch(g2_flush_lazy_waits)(struct panvk_cmd_buffer *cmdbuf,
       panvk_g2_rec_stat(PANVK_G2_REC_OWED_EMIT);
    }
 
-   lazy->mask[i] = 0;
+   lazy->mask[i] &= keep;
    if (i == PANVK_SUBQUEUE_VERTEX_TILER)
-      lazy->vt_any = false;
+      lazy->vt_any = (lazy->mask[i] & ~BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)) != 0;
    lazy->suppress = true;
 
    u_foreach_bit(j, mask) {
@@ -1140,9 +1160,12 @@ panvk_per_arch(g2_flush_lazy_waits)(struct panvk_cmd_buffer *cmdbuf,
                       flush_id, cs_defer(SB_IMM_MASK, SB_ID(IMM_FLUSH)));
       cs_wait_slot(b, SB_ID(IMM_FLUSH));
    }
-   lazy->flush[i] = (struct panvk_cache_flush_info){0};
+   /* Waits still deferred redo the flush once they are emitted. */
+   if (!lazy->mask[i])
+      lazy->flush[i] = (struct panvk_cache_flush_info){0};
 
-   if (i == PANVK_SUBQUEUE_VERTEX_TILER)
+   if (i == PANVK_SUBQUEUE_VERTEX_TILER &&
+       !(lazy->mask[i] & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)))
       lazy->fs_storage_before = false;
 
    lazy->suppress = suppress;
@@ -1508,7 +1531,7 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
          if ((g2_plan.defer ||
               (debug_get_option_g2_lazy_waits() && !g2_conditional_barrier)) &&
              cmdbuf->state.g2_lazy.mask[i])
-            panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, i);
+            panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, 0, PANVK_G2_LAZY_SITE_SIGNAL);
 
          if (debug_get_option_g2_barrier_sb()) {
             /* One token for every subqueue this barrier makes wait for i, whether it waits

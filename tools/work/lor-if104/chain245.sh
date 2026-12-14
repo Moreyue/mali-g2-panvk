@@ -50,8 +50,8 @@ setprop $MP 1
 sh regress.sh $tag > /dev/null 2>&1
 for p in $ALL; do setprop $p ""; done
 cp $D/$tag.txt $C/regress-m.txt
-echo "regress m PASS $(grep -c PASS $D/$tag.txt) FAIL $(grep -c FAIL $D/$tag.txt) faults $(faults)"
-grep FAIL $D/$tag.txt | head -10
+echo "regress m $(grep -c ' PASS' $D/$tag.txt) pass $(grep -c -v ' PASS' $D/$tag.txt) other; faults $(faults)"
+grep -v ' PASS' $D/$tag.txt | head -10
 [ "$(faults)" = "$f0" ] || { echo "fault in regress, stop"; exit 5; }
 echo "== 2 fsrun 35e1a81a"
 V=/vendor/lib64/hw/vulkan.mali.so; S=$R/sgtotk/spv

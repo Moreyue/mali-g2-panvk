@@ -5263,7 +5263,8 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
                               : lazy->fs_storage_before ? PANVK_G2_REC_LAZY_VT_FSSTORE
                                                         : PANVK_G2_REC_LAZY_VT_COND);
          }
-         panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER);
+         panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER, 0,
+                                                PANVK_G2_LAZY_SITE_DRAW);
       }
 
       panvk_g2_rec_stat(PANVK_G2_REC_DRAW);
@@ -5681,8 +5682,13 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
 
    /* Until the pass ends, the draw path decides when the vertex/tiler
     * subqueue emits barrier waits it deferred. */
-   if (cmdbuf->state.g2_lazy.vt_any)
-      panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER);
+   if (cmdbuf->state.g2_lazy.vt_any) {
+      const uint32_t keep = (panvk_per_arch(g2_vt_split)() & 1)
+                               ? BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT) : 0;
+
+      panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER, keep,
+                                             PANVK_G2_LAZY_SITE_BEGIN);
+   }
    cmdbuf->state.g2_lazy.in_render = true;
 #endif
    if (panvk_g2_diagnostics) {

@@ -802,11 +802,18 @@ inherits_render_ctx(struct panvk_cmd_buffer *cmdbuf)
 #if PAN_ARCH == 15
 void panvk_per_arch(g2_flush_lazy_waits)(struct panvk_cmd_buffer *cmdbuf,
                                          uint32_t subqueue);
+/* Emit the waits deferred for subqueue except those on the subqueues in keep, which stay
+ * deferred (with the cache flush, redone when they are emitted). site: enum
+ * panvk_g2_lazy_site, for diagnostics. */
+void panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
+                                            uint32_t subqueue, uint32_t keep,
+                                            unsigned site);
 /* PANVK_G2_BARRIER_SB: make subqueue dst wait until subqueue src has passed its relative sync
  * point `point`. False when the switch is off and the caller has to wait on the sync object. */
 bool panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
                                  uint32_t src, int32_t point);
 unsigned panvk_per_arch(g2_ird_mode)(void);
+unsigned panvk_per_arch(g2_vt_split)(void);
 /* PANVK_G2_EMPTY_CLEAR bit 1: issue a deferred clear now (outside a render pass). */
 void panvk_per_arch(g2_flush_pending_clear)(struct panvk_cmd_buffer *cmdbuf);
 /* The same when an image barrier lets something other than a colour attachment see it. */
@@ -823,7 +830,7 @@ panvk_get_cs_builder(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue)
     * the vertex/tiler subqueue. */
    if (cmdbuf->state.g2_lazy.mask[subqueue] && !cmdbuf->state.g2_lazy.suppress &&
        (subqueue != PANVK_SUBQUEUE_VERTEX_TILER || !cmdbuf->state.g2_lazy.in_render))
-      panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, subqueue);
+      panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, subqueue, 0, 1 /* BUILDER */);
 #endif
    return &cmdbuf->state.cs[subqueue].builder;
 }

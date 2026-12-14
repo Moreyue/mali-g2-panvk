@@ -70,10 +70,22 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_NOFS_NEW,
    /* PANVK_G2_CLEAR_MERGE: vkCmdClearAttachments entries turned into the clear of the pass */
    PANVK_G2_REC_CLEAR_MERGED,
-   PANVK_G2_REC_COUNT,
+   /* where a deferred vertex/tiler wait on the fragment subqueue was emitted
+    * (enum panvk_g2_lazy_site) */
+   PANVK_G2_REC_VTF_SITE,
+   PANVK_G2_REC_COUNT = PANVK_G2_REC_VTF_SITE + 6,
 };
 
 extern unsigned long panvk_g2_rec_stats[PANVK_G2_REC_COUNT];
+
+enum panvk_g2_lazy_site {
+   PANVK_G2_LAZY_SITE_SIGNAL,  /* a barrier signals the waiting subqueue */
+   PANVK_G2_LAZY_SITE_BUILDER, /* recording on it outside a render pass */
+   PANVK_G2_LAZY_SITE_BEGIN,   /* a render pass starts */
+   PANVK_G2_LAZY_SITE_DRAW,    /* a draw that could see fragment output */
+   PANVK_G2_LAZY_SITE_END,     /* end of the command buffer */
+   PANVK_G2_LAZY_SITE_OTHER,
+};
 
 /* PANVK_G2_FSREQ (debug.mesa.panvk.g2.fsreq), default 0. Bit 0: a colour attachment only makes
  * the fragment shader required when the shader has an output for it. The blend descriptor of a
