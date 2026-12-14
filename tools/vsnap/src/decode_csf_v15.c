@@ -1,3 +1,4 @@
+#include <stdlib.h>
 /*
  * Copyright (C) 2022-2023 Collabora, Ltd.
  * Copyright (C) 2026 Arm Ltd.
@@ -15,6 +16,11 @@
 #if PAN_ARCH >= 10
 
 #include "genxml/cs_builder.h"
+#include <setjmp.h>
+#include <signal.h>
+/* csdecode patch: per-RUN recovery, see the RUN_* dispatch; csdecode.c's signal handler jumps here. */
+sigjmp_buf csdecode_run_jmp;
+volatile sig_atomic_t csdecode_in_run;
 
 /* Limit for Mali-G610. -1 because we're not including the active frame */
 #define MAX_CALL_STACK_DEPTH (8 - 1)
@@ -709,7 +715,9 @@ pandecode_run_compute(struct pandecode_context *ctx, FILE *fp,
 
    uint64_t compute_srt = cs_get_u64(qctx, reg_srt);
 
-   GENX(pandecode_resource_tables)(ctx, compute_srt, "Resources");
+   if (!getenv("CSDECODE_NO_SRT"))
+
+      GENX(pandecode_resource_tables)(ctx, compute_srt, "Resources");
 
    uint64_t fau = cs_get_u64(qctx, reg_fau);
 
@@ -757,7 +765,9 @@ pandecode_run_compute_indirect(struct pandecode_context *ctx, FILE *fp,
 
    uint64_t compute_srt = cs_get_u64(qctx, reg_srt);
 
-   GENX(pandecode_resource_tables)(ctx, compute_srt, "Resources");
+   if (!getenv("CSDECODE_NO_SRT"))
+
+      GENX(pandecode_resource_tables)(ctx, compute_srt, "Resources");
 
    uint64_t fau = cs_get_u64(qctx, reg_fau);
 
@@ -814,7 +824,9 @@ pandecode_run_tiling(struct pandecode_context *ctx, FILE *fp,
    uint64_t spd = cs_get_u64(qctx, reg_spd);
    uint64_t tsd = cs_get_u64(qctx, reg_tsd);
 
-   GENX(pandecode_resource_tables)(ctx, srt, "Fragment resources");
+   if (!getenv("CSDECODE_NO_SRT"))
+
+      GENX(pandecode_resource_tables)(ctx, srt, "Fragment resources");
 
    if (fau) {
       uint64_t lo = fau & BITFIELD64_MASK(48);
@@ -915,8 +927,11 @@ pandecode_run_idvs2(struct pandecode_context *ctx, FILE *fp,
    };
    pan_unpack(&tiler_flags_packed, PRIMITIVE_FLAGS, tiler_flags);
 
-   GENX(pandecode_resource_tables)(ctx, vert_srt, "Vertex resources");
-   GENX(pandecode_resource_tables)(ctx, frag_srt, "Fragment resources");
+   if (!getenv("CSDECODE_NO_SRT"))
+
+      GENX(pandecode_resource_tables)(ctx, vert_srt, "Vertex resources");
+   if (!getenv("CSDECODE_NO_SRT"))
+      GENX(pandecode_resource_tables)(ctx, frag_srt, "Fragment resources");
 
    if (vert_fau) {
       uint64_t lo = vert_fau & BITFIELD64_MASK(48);
@@ -1038,9 +1053,13 @@ pandecode_run_idvs(struct pandecode_context *ctx, FILE *fp,
    uint64_t vary_srt = cs_get_u64(qctx, reg_vary_srt);
    uint64_t frag_srt = cs_get_u64(qctx, reg_frag_srt);
 
-   GENX(pandecode_resource_tables)(ctx, position_srt, "Position resources");
-   GENX(pandecode_resource_tables)(ctx, vary_srt, "Varying resources");
-   GENX(pandecode_resource_tables)(ctx, frag_srt, "Fragment resources");
+   if (!getenv("CSDECODE_NO_SRT"))
+
+      GENX(pandecode_resource_tables)(ctx, position_srt, "Position resources");
+   if (!getenv("CSDECODE_NO_SRT"))
+      GENX(pandecode_resource_tables)(ctx, vary_srt, "Varying resources");
+   if (!getenv("CSDECODE_NO_SRT"))
+      GENX(pandecode_resource_tables)(ctx, frag_srt, "Fragment resources");
 
    uint64_t position_fau = cs_get_u64(qctx, reg_position_fau);
    uint64_t vary_fau = cs_get_u64(qctx, reg_vary_fau);
@@ -1406,6 +1425,16 @@ interpret_cs_instr(struct pandecode_context *ctx, struct queue_ctx *qctx)
       break;
    }
 
+   /* csdecode patch: a RUN_* whose descriptors are stale in the snapshot (bad pointer, garbage
+    * resource table) faults or asserts; skip that one dump instead of the rest of the ring. */
+   int run_indent = ctx->indent;
+   if (sigsetjmp(csdecode_run_jmp, 1)) {
+      csdecode_in_run = 0;
+      ctx->indent = run_indent;
+      fprintf(fp, "\n!!! descriptor decode aborted at this RUN; continuing\n");
+      goto no_interpret_run;
+   }
+   csdecode_in_run = 1;
    switch (base.opcode) {
    case MALI_CS_OPCODE_RUN_COMPUTE: {
       cs_unpack(bytes, CS_RUN_COMPUTE, I);
@@ -1461,6 +1490,13 @@ interpret_cs_instr(struct pandecode_context *ctx, struct queue_ctx *qctx)
       break;
    }
 
+   default:
+      break;
+   }
+   csdecode_in_run = 0;
+no_interpret_run:
+
+   switch (base.opcode) {
    case MALI_CS_OPCODE_MOVE48: {
       cs_unpack(bytes, CS_MOVE48, I);
 

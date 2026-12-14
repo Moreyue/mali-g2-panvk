@@ -4,7 +4,7 @@
  *   Loads <dir>/<prefix>-maps.jsonl + <dir>/<prefix>-map-N.bin (CPU VA == GPU VA, SAME_VA),
  *   injects every mapping into pandecode, and runs Mesa's v15 CS interpreter on each ring
  *   from offset 0 to the last nonzero instruction (or the given size if smaller).
- *   -n: no shader disassembly.
+ *   -n: no shader disassembly. CSDECODE_NO_SRT=1: skip resource tables.
  * Output goes to stdout.
  */
 #include <inttypes.h>
@@ -43,9 +43,14 @@ slurp(const char *path, size_t *size)
 static sigjmp_buf disasm_jmp, interp_jmp;
 static volatile sig_atomic_t in_disasm, in_interp;
 
+extern sigjmp_buf csdecode_run_jmp;
+extern volatile sig_atomic_t csdecode_in_run;
+
 static void
 abort_handler(int sig)
 {
+   if (csdecode_in_run)
+      siglongjmp(csdecode_run_jmp, 1);
    if (in_disasm)
       siglongjmp(disasm_jmp, 1);
    if (in_interp)
@@ -159,6 +164,7 @@ main(int argc, char **argv)
 
    setvbuf(stdout, NULL, _IOLBF, 0);
    signal(SIGABRT, abort_handler);
+   signal(SIGSEGV, abort_handler); /* bad pointers in partial snapshots: skip the segment */
 
    /* Mali-G2: arch major 15, 64-bit GPU ID form. */
    const uint64_t gpu_id = (15ull << 56) | 0xf0000000ull;

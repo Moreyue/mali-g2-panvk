@@ -7,9 +7,8 @@
  * Defaults: first snapshot 70 s after load, one snapshot, 2 GiB budget, mappings capped at 4 MiB
  * and to their committed pages (kbase MEM_QUERY). Measurement tool, not shipped.
  *
- * Status (2026-12-14, chain225): the game runs on the vendor driver through it, but the snapshot
- * stalls after ~21 mappings (a read of some mapping blocks). Next: snapshot only the 0x11000
- * ring mappings and the regions they reference, or filter mappings before reading.
+ * chain225 (2026-12-14): the game ran on the vendor driver through it, but the signal-handler
+ * copy stalled after ~21 mappings; the copy now goes through write() (see write_region).
  * Build: build.sh (NDK r29, in WSL); install as drv/<tag>/libvulkan_panfrost.so for totkbench.sh.
  */
 #define _GNU_SOURCE
@@ -18,8 +17,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
-#include <setjmp.h>
-#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,30 +78,38 @@ __attribute__((visibility("default"))) hwvulkan_module_t HAL_MODULE_INFO_SYM = {
    },
 };
 
-static sigjmp_buf copy_jmp;
-static volatile sig_atomic_t copy_active;
-static void copy_fault(int sig, siginfo_t *info, void *ctx)
+/* Copy a mapping by write()ing it straight to the output file: the kernel's copy_from_user faults
+ * the pages in through the mapping's own fault handler and returns EFAULT for an unreadable page,
+ * so no SIGSEGV/SIGBUS handler is needed. (The previous version installed one process-wide; the
+ * game's own fault-driven threads then landed in it and siglongjmp'd onto this thread's stack,
+ * which is the likely cause of the chain225 stall.) Returns the number of unreadable pages,
+ * written as zeros. */
+static unsigned write_region(int fd, const char *src, size_t size)
 {
-   (void)sig; (void)info; (void)ctx;
-   if (copy_active)
-      siglongjmp(copy_jmp, 1);
-   signal(sig, SIG_DFL);
-   raise(sig);
-}
-static int guarded_copy(void *dst, const void *src, size_t size)
-{
-   if (sigsetjmp(copy_jmp, 1)) {
-      copy_active = 0;
-      memset(dst, 0, size);
-      return 0;
+   static const char zero[4096];
+   unsigned bad = 0;
+   size_t off = 0;
+   while (off < size) {
+      ssize_t n = write(fd, src + off, size - off);
+      if (n > 0) {
+         off += n;
+         continue;
+      }
+      if (n < 0 && errno == EINTR)
+         continue;
+      if (n < 0 && errno != EFAULT)
+         break;
+      size_t len = size - off < 4096 ? size - off : 4096;
+      n = write(fd, src + off, len);
+      if (n <= 0) {
+         if (write(fd, zero, len) != (ssize_t)len)
+            break;
+         bad++;
+         n = len;
+      }
+      off += n;
    }
-   copy_active = 1;
-   const volatile uint64_t *in = src;
-   uint64_t *out = dst;
-   for (size_t i = 0; i < size / 8; i++)
-      out[i] = in[i];
-   copy_active = 0;
-   return 1;
+   return bad;
 }
 
 static int find_gpu_fd(void)
@@ -130,8 +135,17 @@ static int find_gpu_fd(void)
    return fd;
 }
 
+struct gmap {
+   unsigned long start, end, offset;
+   char perm[5];
+};
+static struct gmap gmaps[8192];
+
 static char dir[512];
 static size_t cap = 4u << 20;
+/* CS rings first (vendor rings are 0x11000 mappings: 64 KiB ring + 4 KiB), with an
+ * s<N>-rings-done marker, then every other mapping. Each mapping is logged before it is read,
+ * and the metadata is flushed after it, so a stall names the mapping that caused it. */
 static void snapshot(unsigned idx, size_t budget)
 {
    int gpu_fd = find_gpu_fd();
@@ -145,66 +159,64 @@ static void snapshot(unsigned idx, size_t budget)
       LOG("open failed %d", errno);
       return;
    }
-   struct sigaction act = {0}, ob, os;
-   act.sa_sigaction = copy_fault;
-   act.sa_flags = SA_SIGINFO | SA_NODEFER;
-   sigemptyset(&act.sa_mask);
-   unsigned map = 0, bad_total = 0;
-   size_t total = 0;
-   while (budget && fgets(line, sizeof(line), maps)) {
+   unsigned count = 0;
+   while (fgets(line, sizeof(line), maps)) {
       if (pm)
          fputs(line, pm);
-      if (!strstr(line, "/dev/mali"))
-         continue;
-      unsigned long start, end, offset;
-      char perm[5] = {0};
-      if (sscanf(line, "%lx-%lx %4s %lx", &start, &end, perm, &offset) != 4 || end <= start ||
-          perm[0] != 'r')
-         continue;
-      size_t size = end - start;
-      uint64_t q[2] = {offset, 1}; /* KBASE_IOCTL_MEM_QUERY, COMMIT_SIZE */
-      if (gpu_fd >= 0 && ioctl(gpu_fd, (int)_IOWR(0x80, 6, q), q) == 0 && q[0] < size / 4096)
-         size = q[0] * 4096;
-      if (size > cap)
-         size = cap;
-      if (size > budget)
-         size = budget;
-      if (!size)
-         continue;
-      char *copy = malloc(size);
-      if (!copy)
-         break;
-      unsigned bad = 0;
-      sigaction(SIGBUS, &act, &ob);
-      sigaction(SIGSEGV, &act, &os);
-      if (!guarded_copy(copy, (const char *)start, size))
-         for (size_t pg = 0; pg < size; pg += 4096)
-            if (!guarded_copy(copy + pg, (const char *)start + pg,
-                              size - pg < 4096 ? size - pg : 4096))
-               bad++;
-      sigaction(SIGBUS, &ob, NULL);
-      sigaction(SIGSEGV, &os, NULL);
-      fprintf(meta,
-              "{\"index\":%u,\"start\":\"0x%lx\",\"end\":\"0x%lx\",\"offset\":\"0x%lx\","
-              "\"permissions\":\"%s\",\"requested\":%zu,\"copied\":%zu,\"errno\":0,"
-              "\"bad_pages\":%u}\n",
-              map, start, end, offset, perm, size, size, bad);
-      snprintf(path, sizeof(path), "%s/s%u-map-%u.bin", dir, idx, map);
-      FILE *o = fopen(path, "wb");
-      if (o) {
-         fwrite(copy, 1, size, o);
-         fclose(o);
-      }
-      free(copy);
-      budget -= size;
-      total += size;
-      bad_total += bad;
-      map++;
+      struct gmap *g = &gmaps[count];
+      if (count < 8192 && strstr(line, "/dev/mali") &&
+          sscanf(line, "%lx-%lx %4s %lx", &g->start, &g->end, g->perm, &g->offset) == 4 &&
+          g->end > g->start && g->perm[0] == 'r')
+         count++;
    }
+   fclose(maps);
    if (pm)
       fclose(pm);
+   LOG("snapshot %u: %u readable /dev/mali mappings", idx, count);
+   unsigned map = 0, bad_total = 0;
+   size_t total = 0;
+   for (int pass = 0; pass < 2; pass++) {
+      for (unsigned i = 0; i < count && budget; i++) {
+         struct gmap *g = &gmaps[i];
+         size_t size = g->end - g->start;
+         if ((size == 0x11000) != (pass == 0))
+            continue;
+         uint64_t q[2] = {g->offset, 1}; /* KBASE_IOCTL_MEM_QUERY, COMMIT_SIZE */
+         if (gpu_fd >= 0 && ioctl(gpu_fd, (int)_IOWR(0x80, 6, q), q) == 0 && q[0] < size / 4096)
+            size = q[0] * 4096;
+         if (size > cap)
+            size = cap;
+         if (size > budget)
+            size = budget;
+         if (!size)
+            continue;
+         LOG("map %u: %lx-%lx off %lx, %zu bytes", map, g->start, g->end, g->offset, size);
+         snprintf(path, sizeof(path), "%s/s%u-map-%u.bin", dir, idx, map);
+         int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+         if (fd < 0)
+            break;
+         unsigned bad = write_region(fd, (const char *)g->start, size);
+         close(fd);
+         fprintf(meta,
+                 "{\"index\":%u,\"start\":\"0x%lx\",\"end\":\"0x%lx\",\"offset\":\"0x%lx\","
+                 "\"permissions\":\"%s\",\"requested\":%zu,\"copied\":%zu,\"errno\":0,"
+                 "\"bad_pages\":%u}\n",
+                 map, g->start, g->end, g->offset, g->perm, size, size, bad);
+         fflush(meta);
+         budget -= size;
+         total += size;
+         bad_total += bad;
+         map++;
+      }
+      if (pass == 0) {
+         LOG("snapshot %u: %u rings", idx, map);
+         snprintf(path, sizeof(path), "%s/s%u-rings-done", dir, idx);
+         FILE *dn = fopen(path, "w");
+         if (dn)
+            fclose(dn);
+      }
+   }
    fclose(meta);
-   fclose(maps);
    LOG("snapshot %u: %u maps, %zu bytes, %u bad pages, gpu fd %d", idx, map, total, bad_total,
        gpu_fd);
    snprintf(path, sizeof(path), "%s/s%u-done", dir, idx);
