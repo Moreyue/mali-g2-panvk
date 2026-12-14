@@ -91,7 +91,7 @@ static void
 mir_pick_ubo(struct pan_fau_layout *fau, struct mir_ubo_analysis *analysis,
              unsigned max_qwords)
 {
-   unsigned max_words = MIN2(PAN_MAX_PUSH, max_qwords * 4);
+   unsigned max_words = MIN2(128, max_qwords * 4);
 
    for (signed ubo = analysis->nr_blocks - 1; ubo >= 0; --ubo) {
       struct mir_ubo_block *block = &analysis->blocks[ubo];

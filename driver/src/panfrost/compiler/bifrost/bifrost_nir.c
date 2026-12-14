@@ -2120,7 +2120,7 @@ bifrost_compile_shader_nir(nir_shader *nir,
 
    info->tls_size = nir->scratch_size;
    info->stage = nir->info.stage;
-   info->fau.max = PAN_MAX_PUSH;
+   info->fau.max = pan_g2_fau_slots() * 2;
    info->fau.reserved = inputs->fau.reserved;
    info->fau.count = inputs->fau.reserved;
 

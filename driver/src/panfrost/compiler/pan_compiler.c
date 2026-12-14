@@ -136,7 +136,19 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_promo_imm, "PANVK_G2_PROMO_IMM", 8)
 unsigned
 pan_g2_promo_imm(void)
 {
-   return MIN2(debug_get_option_g2_promo_imm(), 64);
+   return MIN2(debug_get_option_g2_promo_imm(), pan_g2_fau_slots());
+}
+
+/* PAN_G2_FAU_SLOTS (default 64): 64-bit FAU slots a shader may use, 64 to 128. The v15
+ * instruction encoding addresses 128 uniform slots (2-bit page + 5-bit index) and the FAU
+ * pointer count field is 8 bits; we used to stop at 64. The vendor driver's TOTK captures show
+ * counts of 65, 128 and 192. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_fau_slots, "PAN_G2_FAU_SLOTS", 64)
+
+unsigned
+pan_g2_fau_slots(void)
+{
+   return CLAMP(debug_get_option_g2_fau_slots(), 64, PAN_MAX_PUSH / 2);
 }
 
 /* PAN_G2_NO_ATEST (experiment, default 0): see pan_compiler.h. */
@@ -324,7 +336,7 @@ pan_g2_compiler_key(void)
       pan_g2_ubo_push(),       pan_g2_no_atest(),
       pan_g2_fold_frag_w() | (pan_g2_lut3() << 8) | (pan_g2_ubo_spec() << 16),
       pan_g2_kbits(),          pan_g2_unroll(),
-      pan_g2_promo_imm(),
+      pan_g2_promo_imm() | ((pan_g2_fau_slots() - 64) << 16),
    };
    return _mesa_hash_data(vals, sizeof(vals)) | 1;
 }

@@ -57,7 +57,7 @@
 #include "vk_shader.h"
 #include "vk_util.h"
 
-#define FAU_WORD_COUNT 64
+#define FAU_WORD_COUNT pan_g2_fau_slots()
 
 /* PANVK_G2_PROMO_IMM (debug.mesa.panvk.g2.promo.imm, default 8): 64-bit FAU slots the driver's
  * promotions (UBO, BDA, texture size words) leave to the compiler's promoted immediates.
@@ -846,7 +846,7 @@ lower_load_push_consts(nir_shader *nir, struct panvk_shader_variant *shader)
     * needed in the blend shader. */
    shader->fau.sysval_count = BITSET_COUNT(shader->fau.used_sysvals);
    /* 32 FAUs (256 bytes) are reserved for API push constants */
-   assert(shader->fau.sysval_count <= FAU_WORD_COUNT - 32 &&
+   assert(shader->fau.sysval_count <= 64 - 32 &&
           "too many sysval FAUs");
    shader->fau.total_count =
       shader->fau.sysval_count + BITSET_COUNT(shader->fau.used_push_consts);

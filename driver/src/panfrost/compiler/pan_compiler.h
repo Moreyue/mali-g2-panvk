@@ -41,6 +41,7 @@ unsigned pan_g2_ubo_push(void);
 /* PANVK_G2_PROMO_IMM (default 8): 64-bit FAU slots panvk's promotions leave to the
  * compiler's promoted immediates. In here so that it enters the cache key. */
 unsigned pan_g2_promo_imm(void);
+unsigned pan_g2_fau_slots(void);
 
 /* PAN_G2_NO_ATEST (debug.mesa.pan.g2.no.atest, experiment, default 0): bit 0 = on v15 a
  * fragment shader that cannot change its coverage (no discard, no depth / stencil / sample
@@ -313,7 +314,7 @@ enum { PAN_VERTEX_ID = 16, PAN_INSTANCE_ID = 17, PAN_MAX_ATTRIBUTE };
  * instead of FAU, preventing large numbers of uniforms to be pushed for
  * nontrivial programs.
  */
-#define PAN_MAX_PUSH 128
+#define PAN_MAX_PUSH 256
 
 /* Architectural invariants (Midgard and Bifrost): UBO must be <= 2^16 bytes so
  * an offset to a word must be < 2^16. There are less than 2^8 UBOs */
