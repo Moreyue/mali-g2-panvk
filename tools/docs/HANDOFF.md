@@ -2640,7 +2640,14 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
    - 前两项是 shader 工作量。编译器这条线的弹性已经很低：chain238 发射 −9% 换 `GPU_ACTIVE` −2%，chain241 −1.1% 换 −0.5%。按 2.59 的单价，发射量完全追平原厂也只值约 60 万。
    - 后两项约 59 万是队列串行化和命令流开销。原厂多用一路 HWIF（`CSHWIF3_ENABLED` 每帧 700 万，我们 0）。
    - CPU 调频不是独立的杠杆：三个簇的频率两边在波动内，GPU 利用率 74% 对 75.6%，空闲时间跟着 GPU 时间等比例变。片元线程数已持平（`FRAG_SHADER_THREADS` 1.01 倍），HSR / prepass 不再看。
-   - 同时排除：TOTK 片元 shader 只用 32 位浮点（语料 157 个 NIR 的 `bit_sizes_float` 全是 0x20，没有 f16 换算），原厂多出的 `EXEC_INSTR_NARROW`（每帧 240 万对 16 万）不是游戏走了不同的 fp16 路径。
+   - 同时排除：TOTK 片元 shader 只用 32 位浮点（语料 157 个 NIR 的 `bit_sizes_float` 全是 0x20，没有 f16 换算），原厂多出的 `EXEC_INSTR_NARROW`（每帧 240 万对 16 万）不是游戏走了不同的 fp16 路径。**§70 更正**：SPIR-V 里有 `RelaxedPrecision`，原厂按 16 位编，见 §70。
+69. **队列串行化的上限：约 +19%**（chain243，238.74 MHz，DDR 2750，exp185）。p = `debug.mesa.panvk.g2.barrier.skip.pairs=130`（只为测量：去掉 VT←FRAG 和 COMPUTE←FRAG 的屏障等待，不安全）。
+   - fps：b 17.35 / 17.77 / 16.98（平均 17.37）；p 20.72 / 20.90 / 20.63（平均 20.75，+19.5%，与 chain240 原厂 20.66 相当）。l = `lazy.waits=1` 反而更慢：14.72 / 16.14 / 15.73，且 `GPU_ACTIVE MHz` 只有 158–178，GPU 有空闲，不用。
+   - 每帧：`GPU_ACTIVE` b 9.99–10.13M，p 8.54–8.72M（原厂 8.74M）。三个迭代器之和减 `GPU_ITER_ACTIVE` 的重叠 b 0.62M，p 2.2M；没有迭代器的时间 b 1.88M，p 1.55M。p 的片元迭代器不变（5.88–6.03M），tiler 和 compute 迭代器因重叠拉长。
+   - **`CSHWIFn_WAIT_BLOCKED` 不是串行化指标**：p 的 CSHWIF0 反而升到 2.89–3.13M。§67 用它判断"加宽不是 VT 等待的来源"的推理作废，结论本身另由 gn 的正对照支持：`widen=3887/0`、`3999/0`（g 为 `4466/848`），widen.never 生效，fps 与计数器仍不变。
+   - p 的截图正常。regress、dmesg 0，库和属性已还原。
+   - 系统调频器下（GPU、DDR 不锁）：exp185 23.73 / 23.20，原厂 23.49 / 22.72。**验收数字已持平**（23.47 对 23.11）；锁 238.74 MHz 下仍是 1.16 倍，即同样帧率我们要更高的频率。
+   - 下一步：chain244 把 skip.pairs=2（只去 VT←FRAG）和 =128（只去 COMPUTE←FRAG）分开测，并用 recstat 诊断轮（gd 默认、gl lazy）看延后的 VT 等待被哪类 draw 提前发出。TOTK 有 23 个顶点 shader 带 binding 22 的 `atomicAdd`（翻译器的全局内存缺页记录，运行时几乎不执行），`writes_global` 因此为真；c219 的 recstat 里这类原因（`vtdraw vs`）约每秒 340 次，占提前发出的大头。
 
 ## 3. 差距目前的结论
 
