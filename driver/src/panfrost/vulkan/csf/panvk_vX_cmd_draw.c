@@ -183,7 +183,11 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_crc_intersect_opt, "PANVK_G2_CRC_INTERSECT", 0)
  * bit 2: the same for a colour attachment no draw's shader writes or reads: no preload and no
  *        write-back for it.
  * bit 3: a colour attachment with loadOp DONT_CARE that nothing writes or reads is not written
- *        back either (its contents are undefined after the pass in any case). */
+ *        back either (its contents are undefined after the pass in any case).
+ * bit 4: for bit 1, a depth test with compareOp ALWAYS or NEVER, or a stencil test that is
+ *        ALWAYS on both faces, does not count as a use: with nothing written, the result does
+ *        not depend on the stored values. The vendor driver drops the depth buffer from such
+ *        TOTK passes (chain226 capture). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_unused_att_opt, "PANVK_G2_UNUSED_ATT", 0)
 /* PANVK_G2_FBD_WRITE (debug.mesa.panvk.g2.fbd.write), default 0. The vendor driver enables
  * colour write-back in the frame descriptor (Fragment Flags 0, Color Write Enable, one bit per
@@ -4309,7 +4313,7 @@ g2_find_unused_attachments(struct panvk_cmd_buffer *cmdbuf)
       u.zs_nostore = ok;
    }
 
-   if ((opt & 2) && zs_plain && !render->g2_zs_used &&
+   if ((opt & 2) && zs_plain && !((opt & 16) ? render->g2_zs_read : render->g2_zs_used) &&
        (u.zs_nostore || (!store->zs.store && !store->s.store)) &&
        (load->z.in_bounds_load == PAN_FB_LOAD_IMAGE ||
         load->s.in_bounds_load == PAN_FB_LOAD_IMAGE))
@@ -4450,14 +4454,25 @@ prepare_draw(struct panvk_cmd_buffer *cmdbuf,
 
       if (!zr->g2_zs_dirty && (writes_depth(cmdbuf) || writes_stencil(cmdbuf)))
          zr->g2_zs_dirty = true;
-      if (!zr->g2_zs_used &&
-          ((has_depth_att(cmdbuf) &&
-            (zdyns->ds.depth.test_enable || zdyns->ds.depth.bounds_test.enable)) ||
-           (has_stencil_att(cmdbuf) && zdyns->ds.stencil.test_enable) ||
-           (zdyns->rasterization_order_access &
-            (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) ||
-           (zfs && (z_attachment_read(zfs, &zdyns->ial) || s_attachment_read(zfs, &zdyns->ial)))))
-         zr->g2_zs_used = true;
+      if (!zr->g2_zs_read) {
+         const bool z_att = has_depth_att(cmdbuf), s_att = has_stencil_att(cmdbuf);
+         const VkCompareOp zcmp = zdyns->ds.depth.compare_op;
+         const bool z_test = z_att && zdyns->ds.depth.test_enable;
+         const bool s_test = s_att && zdyns->ds.stencil.test_enable;
+         const bool other =
+            (z_att && zdyns->ds.depth.bounds_test.enable) ||
+            (zdyns->rasterization_order_access &
+             (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) ||
+            (zfs && (z_attachment_read(zfs, &zdyns->ial) || s_attachment_read(zfs, &zdyns->ial)));
+
+         if (z_test || s_test || other)
+            zr->g2_zs_used = true;
+         if ((z_test && zcmp != VK_COMPARE_OP_ALWAYS && zcmp != VK_COMPARE_OP_NEVER) ||
+             (s_test && (zdyns->ds.stencil.front.op.compare != VK_COMPARE_OP_ALWAYS ||
+                         zdyns->ds.stencil.back.op.compare != VK_COMPARE_OP_ALWAYS)) ||
+             other)
+            zr->g2_zs_read = zr->g2_zs_used = true;
+      }
       if (zfs) {
          zr->g2_rt_dirty |= color_attachment_written_mask(zfs, &zdyns->cal);
          zr->g2_rt_read |= color_attachment_read_mask(
@@ -5725,7 +5740,7 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
 
    /* A resumed pass keeps what the suspended part recorded. */
    if (!resuming) {
-      state->render.g2_zs_dirty = state->render.g2_zs_used = false;
+      state->render.g2_zs_dirty = state->render.g2_zs_used = state->render.g2_zs_read = false;
       state->render.g2_rt_dirty = state->render.g2_rt_read = 0;
    }
 
@@ -6893,12 +6908,13 @@ panvk_per_arch(CmdEndRendering2KHR)(
                             (tr->fb.store.rts[rt].crc_header_addr ? 8 : 0);
          rtops[rt] = "0123456789abcdef"[v & 15];
       }
-      panvk_g2_trace("endpass suspend=%d zsdirty=%d zsused=%d zsnostore=%d zsnopre=%d rtdirty=%#x "
+      panvk_g2_trace("endpass suspend=%d zsdirty=%d zsused=%d zsread=%d zsnostore=%d zsnopre=%d rtdirty=%#x "
                      "rtread=%#x rtnostore=%#x rtnopre=%#x rtops=%s draws=%u verts=%llu nfs=%u "
                      "fs=%u:%u,%u:%u,%u:%u,%u:%u zl=%u sl=%u zst=%u sst=%u zf=%u sf=%u "
                      "area=%ux%u",
                      suspending, cmdbuf->state.gfx.render.g2_zs_dirty,
-                     cmdbuf->state.gfx.render.g2_zs_used, unused_att.zs_nostore,
+                     cmdbuf->state.gfx.render.g2_zs_used, cmdbuf->state.gfx.render.g2_zs_read,
+                     unused_att.zs_nostore,
                      unused_att.zs_nopreload, cmdbuf->state.gfx.render.g2_rt_dirty,
                      cmdbuf->state.gfx.render.g2_rt_read, unused_att.rt_nostore,
                      unused_att.rt_nopreload, rtops[0] ? rtops : "-",

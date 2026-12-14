@@ -2202,7 +2202,8 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
 #endif
 
    primary->state.g2_vt_synced = 0;
-   primary->state.gfx.render.g2_zs_dirty = primary->state.gfx.render.g2_zs_used = true;
+   primary->state.gfx.render.g2_zs_dirty = primary->state.gfx.render.g2_zs_used =
+      primary->state.gfx.render.g2_zs_read = true;
    primary->state.gfx.render.g2_rt_dirty = primary->state.gfx.render.g2_rt_read = 0xff;
 
 #if PAN_ARCH == 15
