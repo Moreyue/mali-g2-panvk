@@ -676,6 +676,14 @@ va_pack_alu(const bi_instr *I, unsigned arch)
 
          uint64_t v = (size == VA_SIZE_32 ? va_pack_widen_f32(I, S)
                                           : va_pack_swizzle_f16(I, S));
+         /* The scalar 16-bit SFU ops (Arm's ISA: lane0, one bit at 28, bit 29 reserved)
+          * read the half that component 0 of the swizzle selects, which is bit 0 of the
+          * swizzle code (h00 0, h10 1, h01 2, h11 3). The v15 encoder rejects the word
+          * with bit 29 set, e.g. FRCP.f16 from RelaxedPrecision code. */
+         if (size == VA_SIZE_16 &&
+             (I->op == BI_OPCODE_FRCP_F16 || I->op == BI_OPCODE_FRSQ_F16 ||
+              I->op == BI_OPCODE_FPCLASS_F16))
+            v &= 1;
          hex |= v << offs;
       } else if (src_info.widen) {
          unsigned offs = (i == 1) ? 26 : 36;

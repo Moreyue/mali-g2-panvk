@@ -17,10 +17,80 @@
 #include <unistd.h>
 #include "compiler/glsl_types.h"
 #include "compiler/nir/nir.h"
+#include "compiler/nir/nir_builder.h"
 #include "compiler/nir/nir_serialize.h"
 #include "panfrost/compiler/pan_compiler.h"
 #include "panfrost/model/pan_model.h"
 #include "util/u_dynarray.h"
+
+
+/* MALI_G2_REPLAY_MEDIUMP: compute every 32-bit float ALU op (arithmetic, transcendental,
+ * comparison) in 16 bits, as spirv_to_nir's mediump_16bit_alu does for RelaxedPrecision
+ * results: sources through f2f16, results back through f2f32. Derivatives are intrinsics
+ * here and stay 32-bit (mediump_16bit_derivatives is off). Only for finding 16-bit code the backend can't
+ * compile or the v15 encoder can't encode. */
+static bool
+replay_mediump_op(nir_op op)
+{
+    const nir_op_info *info = &nir_op_infos[op];
+
+    switch (op) {
+    case nir_op_fquantize2f16:
+        return false;
+    default:
+        break;
+    }
+    if (info->output_type != nir_type_float && info->output_type != nir_type_bool)
+        return false;
+    bool any_float = false;
+    for (unsigned i = 0; i < info->num_inputs; i++) {
+        if (info->input_types[i] == nir_type_float)
+            any_float = true;
+        else if (nir_alu_type_get_base_type(info->input_types[i]) != nir_type_bool)
+            return false;
+    }
+    return any_float;
+}
+
+static void
+replay_mediump(nir_shader *nir)
+{
+    nir_foreach_function_impl(impl, nir) {
+        nir_builder b = nir_builder_create(impl);
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr_safe(instr, block) {
+                if (instr->type != nir_instr_type_alu)
+                    continue;
+                nir_alu_instr *alu = nir_instr_as_alu(instr);
+                const nir_op_info *info = &nir_op_infos[alu->op];
+                if (!replay_mediump_op(alu->op))
+                    continue;
+                bool ok = true;
+                for (unsigned i = 0; i < info->num_inputs; i++) {
+                    if (info->input_types[i] == nir_type_float &&
+                        alu->src[i].src.ssa->bit_size != 32)
+                        ok = false;
+                }
+                if (!ok || (info->output_type == nir_type_float && alu->def.bit_size != 32))
+                    continue;
+                b.cursor = nir_before_instr(instr);
+                for (unsigned i = 0; i < info->num_inputs; i++) {
+                    if (info->input_types[i] != nir_type_float)
+                        continue;
+                    nir_def *h = nir_f2f16(&b, alu->src[i].src.ssa);
+                    nir_src_rewrite(&alu->src[i].src, h);
+                }
+                if (info->output_type == nir_type_float) {
+                    alu->def.bit_size = 16;
+                    b.cursor = nir_after_instr(instr);
+                    nir_def *f = nir_f2f32(&b, &alu->def);
+                    nir_def_rewrite_uses_after(&alu->def, f);
+                }
+            }
+        }
+        nir_progress(true, impl, nir_metadata_control_flow);
+    }
+}
 
 #ifdef __ANDROID__
 static _Unwind_Reason_Code print_frame(struct _Unwind_Context *frame, void *data)
@@ -126,6 +196,8 @@ static int replay_one(const char *path, const char *output_path)
             }
         }
     }
+    if (getenv("MALI_G2_REPLAY_MEDIUMP"))
+        replay_mediump(nir);
     if (getenv("MALI_G2_REPLAY_PRINT_NIR"))
         nir_print_shader(nir, stderr);
     if (!point) {
