@@ -236,6 +236,7 @@ bool pan_nir_lower_bool_to_bitsize(nir_shader *shader);
 
 unsigned pan_g2_uniform_if_min(void);
 unsigned pan_g2_empty_if(void);
+unsigned pan_g2_cbuf_addr(void);
 unsigned pan_g2_hoist(void);
 unsigned pan_g2_ra_tight(void);
 bool pan_g2_resched(void);

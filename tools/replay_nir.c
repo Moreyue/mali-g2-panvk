@@ -83,11 +83,27 @@ static int replay_one(const char *path, const char *output_path)
     struct pan_compile_inputs inputs;
     struct pan_shader_info info;
     struct pan_varying_layout layout;
-    if (inputs_size != sizeof(inputs) || info_size != sizeof(info) ||
+    /* Dumps made while PAN_MAX_PUSH was 128 have a smaller pan_fau_layout inside the info:
+     * 128 words and a 128-bit bitset; everything else is laid out the same. */
+    const size_t old_words = 128 * sizeof(union pan_fau_entry), old_bits = 128 / 8;
+    const size_t grow = sizeof(info.fau.words) - old_words + sizeof(info.fau.is_const) - old_bits;
+    if (inputs_size != sizeof(inputs) ||
+        (info_size != sizeof(info) && info_size + grow != sizeof(info)) ||
         (layout_size && layout_size != sizeof(layout)) || stage >= MESA_SHADER_STAGES)
         return 1;
     blob_copy_bytes(&reader, &inputs, sizeof(inputs));
-    blob_copy_bytes(&reader, &info, sizeof(info));
+    if (info_size == sizeof(info)) {
+        blob_copy_bytes(&reader, &info, sizeof(info));
+    } else {
+        uint8_t *dst = (uint8_t *)&info;
+        const size_t fau = offsetof(struct pan_shader_info, fau);
+        const size_t rest = offsetof(struct pan_fau_layout, is_const) + sizeof(info.fau.is_const);
+        memset(&info, 0, sizeof(info));
+        blob_copy_bytes(&reader, dst, fau);
+        blob_copy_bytes(&reader, info.fau.words, old_words);
+        blob_copy_bytes(&reader, info.fau.is_const, old_bits);
+        blob_copy_bytes(&reader, dst + fau + rest, sizeof(info) - fau - rest);
+    }
     if (layout_size)
         blob_copy_bytes(&reader, &layout, sizeof(layout));
     if (reader.overrun || inputs.arch != 15 || inputs.model || inputs.varying_layout)

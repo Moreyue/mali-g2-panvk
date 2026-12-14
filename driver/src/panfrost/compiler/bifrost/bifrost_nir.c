@@ -7,6 +7,7 @@
 
 #include "compiler/glsl_types.h"
 #include "compiler/nir/nir_builder.h"
+#include "compiler/nir/nir_range_analysis.h"
 #include "panfrost/compiler/pan_compiler.h"
 #include "panfrost/compiler/pan_nir.h"
 #include "util/perf/cpu_trace.h"
@@ -857,6 +858,143 @@ unsigned
 pan_g2_empty_if(void)
 {
    return debug_get_option_g2_empty_if();
+}
+
+/* PAN_G2_CBUF_ADDR (default 0): TOTK's vertex shaders address constant buffers word by word as
+ *   o = B + k;  addr = (min(o >> 4, 0xfff) << 4) + (((o >> 2) & 3) << 2)
+ * where B is a multiple of 16 (an index times 48, plus 16), one such chain per 32-bit load
+ * (vs 70ce26fa: 252 loads, 504 shifts). When B has at least s low zero bits, (B + k) >> s is
+ * (B + (k & ~(2^s - 1))) >> s, and bits [s, s + w) of B + k are those of k when B has s + w low
+ * zero bits; both hold with 32-bit wrap-around. Rewriting them leaves the words of one vec4
+ * differing by constants only, so CSE shares the clamp and the vectorizer merges the loads. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_cbuf_addr, "PAN_G2_CBUF_ADDR", 0)
+
+unsigned
+pan_g2_cbuf_addr(void)
+{
+   return debug_get_option_g2_cbuf_addr();
+}
+
+static bool
+g2_iadd_const(nir_scalar x, nir_scalar *base, uint32_t *k)
+{
+   if (!nir_scalar_is_alu(x) || nir_scalar_alu_op(x) != nir_op_iadd || x.def->bit_size != 32)
+      return false;
+
+   for (unsigned i = 0; i < 2; i++) {
+      nir_scalar c = nir_scalar_chase_alu_src(x, i);
+      if (nir_scalar_is_const(c)) {
+         *k = nir_scalar_as_uint(c);
+         *base = nir_scalar_chase_alu_src(x, 1 - i);
+         return true;
+      }
+   }
+   return false;
+}
+
+static bool
+g2_const_u32(nir_alu_instr *alu, unsigned src, uint32_t *v)
+{
+   nir_scalar c = nir_get_scalar(alu->src[src].src.ssa, alu->src[src].swizzle[0]);
+   if (!nir_scalar_is_const(c))
+      return false;
+   *v = nir_scalar_as_uint(c);
+   return true;
+}
+
+/* Bits [s, s + w) of B + k, with B + k given as x; false unless B has s + w low zero bits. */
+static bool
+g2_cbuf_field(struct hash_table *ht, nir_scalar x, uint32_t s, uint32_t w, uint32_t *v)
+{
+   nir_scalar base;
+   uint32_t k;
+   if (s >= 32 || !w || s + w > 32 || !g2_iadd_const(x, &base, &k))
+      return false;
+   if (nir_def_num_lsb_zero(ht, base) < s + w)
+      return false;
+   *v = (k >> s) & (uint32_t)BITFIELD64_MASK(w);
+   return true;
+}
+
+static bool
+g2_cbuf_addr_instr(nir_builder *b, nir_alu_instr *alu, void *data)
+{
+   struct hash_table *ht = data;
+   if (alu->def.bit_size != 32 || alu->def.num_components != 1)
+      return false;
+
+   uint32_t s, w, m, v;
+   switch (alu->op) {
+   case nir_op_ushr: {
+      nir_scalar x = nir_get_scalar(alu->src[0].src.ssa, alu->src[0].swizzle[0]), base;
+      uint32_t k;
+      if (!g2_const_u32(alu, 1, &s) || !(s &= 31) || !g2_iadd_const(x, &base, &k))
+         return false;
+      const uint32_t lo = k & BITFIELD_MASK(s);
+      if (!lo || nir_def_num_lsb_zero(ht, base) < s)
+         return false;
+      b->cursor = nir_before_instr(&alu->instr);
+      nir_def *sum = nir_iadd_imm(b, nir_channel(b, base.def, base.comp), k - lo);
+      nir_def_replace(&alu->def, nir_ushr_imm(b, sum, s));
+      return true;
+   }
+   case nir_op_iand: {
+      for (unsigned i = 0; i < 2; i++) {
+         if (!g2_const_u32(alu, i, &m) || !m || (m & (m + 1)))
+            continue;
+         nir_scalar y = nir_get_scalar(alu->src[1 - i].src.ssa, alu->src[1 - i].swizzle[0]);
+         if (!nir_scalar_is_alu(y) || nir_scalar_alu_op(y) != nir_op_ushr)
+            continue;
+         nir_scalar sh = nir_scalar_chase_alu_src(y, 1);
+         if (!nir_scalar_is_const(sh))
+            continue;
+         s = nir_scalar_as_uint(sh) & 31;
+         w = util_bitcount(m);
+         if (!g2_cbuf_field(ht, nir_scalar_chase_alu_src(y, 0), s, w, &v))
+            continue;
+         b->cursor = nir_before_instr(&alu->instr);
+         nir_def_replace(&alu->def, nir_imm_int(b, v));
+         return true;
+      }
+      return false;
+   }
+   case nir_op_ubfe: {
+      nir_scalar x = nir_get_scalar(alu->src[0].src.ssa, alu->src[0].swizzle[0]);
+      if (!g2_const_u32(alu, 1, &s) || !g2_const_u32(alu, 2, &w))
+         return false;
+      s &= 31;
+      w &= 31;
+      if (!g2_cbuf_field(ht, x, s, w, &v))
+         return false;
+      b->cursor = nir_before_instr(&alu->instr);
+      nir_def_replace(&alu->def, nir_imm_int(b, v));
+      return true;
+   }
+   default:
+      return false;
+   }
+}
+
+static bool
+g2_opt_cbuf_addr(nir_shader *nir)
+{
+   bool progress = false;
+   nir_foreach_function_impl(impl, nir) {
+      nir_builder b = nir_builder_create(impl);
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr_safe(instr, block) {
+            if (instr->type != nir_instr_type_alu)
+               continue;
+            /* Rewrites free instructions, so cached results may name freed defs. */
+            struct hash_table ht;
+            _mesa_pointer_hash_table_init(&ht, NULL);
+            progress |= g2_cbuf_addr_instr(&b, nir_instr_as_alu(instr), &ht);
+            _mesa_hash_table_fini(&ht, NULL);
+         }
+      }
+      nir_progress(progress, impl, nir_metadata_control_flow);
+   }
+   return progress;
 }
 
 static bool
@@ -2089,6 +2227,28 @@ bifrost_compile_shader_nir(nir_shader *nir,
    if (nir->info.stage == MESA_SHADER_VERTEX && info->vs.idvs &&
        (arch >= 12)) {
       bifrost_handle_unified_idvs_shader(nir, arch);
+   }
+
+   /* PAN_G2_CBUF_ADDR: here rather than in bifrost_postprocess_nir() so that it runs after the
+    * driver's UBO promotion and so that replay_nir, which starts from this point, sees it. */
+   if (arch >= 15 && pan_g2_cbuf_addr()) {
+      bool cb_progress = false;
+      NIR_PASS(cb_progress, nir, g2_opt_cbuf_addr);
+      if (cb_progress) {
+         NIR_PASS(_, nir, nir_opt_constant_folding);
+         NIR_PASS(_, nir, nir_opt_algebraic);
+         NIR_PASS(_, nir, nir_opt_cse);
+         NIR_PASS(_, nir, nir_opt_dce);
+         nir_load_store_vectorize_options vectorize_opts = {
+            .modes = nir_var_mem_ubo,
+            .callback = mem_vectorize_cb,
+            .cb_data = (void *)&arch,
+            .robust_modes = inputs->robust_modes,
+         };
+         NIR_PASS(_, nir, nir_opt_load_store_vectorize, &vectorize_opts);
+         NIR_PASS(_, nir, nir_opt_copy_prop);
+         NIR_PASS(_, nir, nir_opt_dce);
+      }
    }
 
    bi_optimize_late(nir, arch, info);
