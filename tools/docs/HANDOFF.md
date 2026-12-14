@@ -2654,6 +2654,14 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
    - 默认配置的 recstat（gd，每秒，约 18 fps）：`x01`（屏障要 VT 等 FRAG）1296 / 1155，`x02` 705 / 644，VT 延后后实际发出的等待 1881 / 1694，draw 路径提前发出 `vtdraw` tex 59 / vs 286 / fs 64，合计约 410，只占 VT 发出等待的约四分之一；其余在哪里发出要靠 exp187 的 `vtf=` 计数。
    - TOTK 的 247 个 shader（顶点 107、片元 123、计算 17）都不用 `PhysicalStorageBuffer`，内存访问全走描述符。17 个计算 shader 都是 3 个 SSBO 加若干 UBO，不写图像，一部分采样纹理。
    - 下一步：chain246 测 `PANVK_G2_VT_SPLIT=1`（exp187）：render pass 开始时 VT 同时延后了等 COMPUTE 和等 FRAG，原来两者一起发出；位 0 只发等 COMPUTE 的，等 FRAG 的照 draw 规则继续延后。
+71. **chain246：`PANVK_G2_VT_SPLIT=1` 没收益**（exp187，238.74 MHz）。负载下 `vulkan_unatt` 0–8 各 0/4，regress 36/0，dmesg 0。fps b 17.78 / 18.14 / 17.48 / 17.89（17.82），s 17.78 / 17.90 / 18.35 / 17.44（17.87）；每帧 `GPU_ACTIVE` b 9.92–9.99M，s 9.96–10.10M。默认关，不再追。
+   - 延后的 VT←FRAG 等待在哪里发出（recstat `vtf=`，每秒，约 18 fps）：默认 signal 242、render pass 开始 381、draw 393、命令缓冲结束 253；开 split 后开始处 0，draw 599（`vtdraw` vs 277 → 380，fs 61 → 161），signal 435。只是往后挪了几步，pass 里第一个带缺页记录原子写的顶点 shader 或片元存储写之后照样要等。
+   - TOTK 两 pass 之间的屏障（c219 的 8952 个 pass）：66% 只有片元屏障（`10000>780`，VT 本来不等），25% 是全屏障没有 dispatch，9% 是"全屏障、dispatch、全屏障"。后一种是 FRAG → COMPUTE → VT 的依赖链，dispatch 很可能读上一 pass 的输出；§70 里 q、c 各自都能拿到一半收益与此一致。
+   - 结论：合法地去掉这些等待需要按地址范围跟踪资源（TOTK 的 shader 不用 BDA，理论上可行），工作量大、收益上限约 +19% 且原厂本身没有这样做（它的迭代器重叠 0.94M，p 是 2.2M）。暂不做。
+72. **`PAN_G2_MEDIUMP=1` 在 exp186 上编译崩溃**（chain245）：TOTK 和 fsrun 都 0 帧，regress 36/0（回归 shader 没有 `RelaxedPrecision`），dmesg 0。fsrun 报 `Invalid v15 encoding stage=4 word=009cd80030010004: FRCP.f16 r4.h11` 后段错误。
+   - 原因：Arm 的 v9–v14 编码里 FRCP/FRSQ/FPCLASS.f16 的源只有第 28 位 lane，第 29 位保留；Mesa 按 2 位 swizzle 打包，恒等 swizzle（h01=2）和 h11 都设第 29 位，v15 转换器因此找不到匹配的旧编码。`9f448b8` 只保留第 0 位（就是第 0 分量取的半字）。
+   - 主机检查：`replay_nir` 加 `MALI_G2_REPLAY_MEDIUMP=1`，把所有 32 位浮点 ALU 改成 16 位。TOTK 157 个 NIR 全部编过，没有编码错误；fs-85（热点 `7d5010c1`）425 → 384 条指令，FMA 303 → 257，溢出 3:5 → 0:0。实际只有带 `RelaxedPrecision` 的结果走 16 位：TOTK 里是片元模块 `35e1a81a`（548 处）、`c4c0d3cf`（9）、`dee0a3e8`（5）和计算模块 `d217b2ca`（3）。
+   - 下一步：chain247 用 exp188 重测（先确认三个片元模块能编过，再测 fsrun 和 238.74 MHz 游戏轮；`EXEC_INSTR_NARROW` 是正对照，应从每帧 0.16M 往原厂的 2.4M 走）。
 
 ## 3. 差距目前的结论
 
