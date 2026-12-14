@@ -4,8 +4,7 @@
 # TOTK's hot fs 7d5010c1 (module 35e1a81a) is mostly RelaxedPrecision; the vendor runs it with
 # v2f16 (EXEC_INSTR_NARROW 2.4M per frame against our 0.16M).
 #   (1) regress with m
-#   (2) vulkan_fsrun: m=1 compiles the RelaxedPrecision fragment modules (35e1a81a, c4c0d3cf,
-#       dee0a3e8) or the chain stops; 35e1a81a 1920x1120 at 979.2 MHz, m=0 / m=1, 1 and 9 passes
+#   (2) vulkan_fsrun: m=1 compiles 35e1a81a or the chain stops; 35e1a81a 1920x1120 at 979.2 MHz, m=0 / m=1, 1 and 9 passes
 #   (3) TOTK 238.74 MHz: b = exp186 defaults, m = mediump=1, four rounds each
 # usage: sh chain247.sh exp188
 R=/data/local/tmp/mali-g2; W=$R/sgtotk; T=/storage/emulated/0/Download/panvk-totk; C=$W/c247
@@ -58,7 +57,9 @@ grep -v ' PASS' $D/$tag.txt | head -10
 echo "== 2 fsrun"
 S=$R/sgtotk/spv
 setprop $MP 1
-for h in 35e1a81a c4c0d3cf dee0a3e8; do
+# c4c0d3cf ("too many colour outputs") and dee0a3e8 (SIGSEGV, set 1 resources) don't run in
+# vulkan_fsrun even with m=0; the game rounds compile them.
+for h in 35e1a81a; do
   r=$(FSRUN_PASSES=1 timeout 60 $R/bin/vulkan_fsrun $N $S/4-$h.spv 256 256 2 2>&1); rc=$?
   echo "$h m1 rc=$rc $(echo "$r" | grep -a -E 'FSRUN_RESULT|Invalid|failed' | tail -2 | tr '\n' ' ' | cut -c1-200)"
   [ $rc = 0 ] || { setprop $MP ""; echo "m1 compile failed, stop"; exit 6; }
