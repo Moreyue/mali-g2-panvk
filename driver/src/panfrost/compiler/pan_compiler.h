@@ -71,11 +71,12 @@ unsigned pan_g2_kbits(void);
  * must unroll to keep indirect array access out of scratch are left alone. The vendor driver
  * keeps such loops (TOTK SMAA weights: 308 words against our 805 instructions). */
 unsigned pan_g2_unroll(void);
-/* PAN_G2_MEDIUMP (debug.mesa.pan.g2.mediump, default 0): on v15, SPIR-V ALU results decorated
+/* PAN_G2_MEDIUMP (debug.mesa.pan.g2.mediump, default 1): on v15, SPIR-V ALU results decorated
  * RelaxedPrecision are computed in 16 bits (spirv_to_nir's mediump_16bit_alu). Bit 0: fragment
  * shaders; bit 1: the other stages. The vendor driver builds such shaders with v2f16
  * instructions (TOTK fs module 35e1a81a, 548 RelaxedPrecision decorations, spills 3:5 at 61
- * registers with us). */
+ * registers with us). chain247 (TOTK, 238.74 MHz): EXEC_INSTR_NARROW 0.17 -> 2.8M per frame
+ * (vendor 2.4M), fragment iterator -1%, image unchanged. 0 turns it off. */
 unsigned pan_g2_mediump(void);
 
 /* PAN_G2_UBO_SPEC (debug.mesa.pan.g2.ubo.spec, default 0): on v15 a load_ubo whose buffer

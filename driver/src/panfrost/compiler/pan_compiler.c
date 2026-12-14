@@ -179,7 +179,7 @@ pan_g2_unroll(void)
 }
 
 /* PAN_G2_MEDIUMP: see pan_compiler.h. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_mediump, "PAN_G2_MEDIUMP", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_mediump, "PAN_G2_MEDIUMP", 1)
 
 unsigned
 pan_g2_mediump(void)

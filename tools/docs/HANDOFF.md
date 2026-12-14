@@ -2662,6 +2662,12 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
    - 原因：Arm 的 v9–v14 编码里 FRCP/FRSQ/FPCLASS.f16 的源只有第 28 位 lane，第 29 位保留；Mesa 按 2 位 swizzle 打包，恒等 swizzle（h01=2）和 h11 都设第 29 位，v15 转换器因此找不到匹配的旧编码。`9f448b8` 只保留第 0 位（就是第 0 分量取的半字）。
    - 主机检查：`replay_nir` 加 `MALI_G2_REPLAY_MEDIUMP=1`，把所有 32 位浮点 ALU 改成 16 位。TOTK 157 个 NIR 全部编过，没有编码错误；fs-85（热点 `7d5010c1`）425 → 384 条指令，FMA 303 → 257，溢出 3:5 → 0:0。实际只有带 `RelaxedPrecision` 的结果走 16 位：TOTK 里是片元模块 `35e1a81a`（548 处）、`c4c0d3cf`（9）、`dee0a3e8`（5）和计算模块 `d217b2ca`（3）。
    - 下一步：chain247 用 exp188 重测（先确认三个片元模块能编过，再测 fsrun 和 238.74 MHz 游戏轮；`EXEC_INSTR_NARROW` 是正对照，应从每帧 0.16M 往原厂的 2.4M 走）。
+73. **chain247：`PAN_G2_MEDIUMP=1` 能用，收益很小；默认改 1（只对片元）**（exp188，238.74 MHz，DDR 2750）。regress 36/0，dmesg 0，b1 / m1 截图都正常。
+   - fsrun `35e1a81a`（979.2 MHz，1920×1120）：输出哈希 m0、m1 相同；9 遍每帧 2.58 / 2.67 → 2.37 / 2.34 ms（约 −10%），1 遍 0.45–0.54 → 0.32–0.33 ms。`c4c0d3cf`（颜色输出太多）和 `dee0a3e8`（set 1 资源，段错误）不开 MEDIUMP 时 fsrun 也跑不了，由游戏轮覆盖。
+   - 游戏：fps b 17.55 / 17.92 / 17.81 / 17.42（17.68），m 17.53 / 17.42 / 17.74 / 17.62（17.58）。每帧 `EXEC_INSTR_NARROW` 0.17 → 2.8M（原厂 2.4M，正对照生效）；发射槽 146.3 → 144.8M（−1%），`ITER_FRAG_ACTIVE` 6.04 → 5.96M（−1%），`GPU_ACTIVE` 10.02 → 9.97M（−0.5%，m4 比所有 b 都高，在波动边上）。
+   - 默认改 1 的理由：和原厂对 `RelaxedPrecision` 的处理一致，计数器方向一致，画面无变化；LOR 的 shader 没有这个修饰，不受影响。关掉：`debug.mesa.pan.g2.mediump=0`。
+   - 同频对原厂（c240 v1/v2 对 c246 b1/b2，每帧）：`GPU_ACTIVE` 8.73 对 9.93M，`ITER_FRAG` 5.60 对 5.97，`ITER_TILER` 1.20 对 1.71，`ITER_COMP` 1.28 对 1.03；发射槽 115 对 145M，CVT 13.2 对 22.2M，FMA 27.2 对 29.5M；`ATTR_ISSUE` 1.0 对 2.6M，`LS_MEM_READ_FULL` 60 对 413k，`LS_MEM_READ_SHORT` 1.57 对 2.63M。
+   - 下一步：chain248 在 238.74 MHz 关掉缩短代码的编译器默认项（`FOLD_FRAG_W`、`LUT3`、`TEX_SIZE_FAU`、`EMPTY_IF`、`GCM_VN`、`ISEL` 位 17），量 GPU 受限时每个发射槽值多少时间。之前"发射少了、时间不变"的结论都是在 412.8 MHz（GPU 只忙 65–69%）下得到的。
 
 ## 3. 差距目前的结论
 
@@ -2758,6 +2764,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_IRD` | **59**（2.67 起；2.64 为 11；2.62–2.63 为 27） | 位 0：片元任务填 IRD 缓冲指针和 FLAGS_3；位 1：片元间屏障推迟排空，目标相同的 pass 才跳过；位 2（=7，含 0、1）不检查目标，**不安全**，vendor 行为；位 3（=11）目标不同且只有一个任务在途时用 IRD tile writeback wait 代替排空；位 4（=27）第一个屏障有等待者也放宽，信号挂在片元迭代器上异步发，**单用不安全**（丢掉读缓存失效，2.64 第 6 条）；位 5（=59，含位 4）失效保留、推迟到迭代器之后再发信号。设 0 关闭 |
 | `PANVK_G2_UNUSED_ATT` | **3**（2.69 §46 起） | pass 结束时：位 0 没被改过的深度 / 模板不写回；位 1 另外没人测试就不跑深度预载；位 2 没有 draw 读写的颜色附件不预载不写回（带 CRC 表的跳过）；位 3 loadOp DONT_CARE 且没人读写的颜色附件不写回（2.64）；位 4 深度比较 ALWAYS/NEVER、模板两面 ALWAYS 不算读深度（2.69 §37，TOTK 没命中） |
 | `PANVK_G2_FBD_WRITE` | 0 | 位 0 颜色写使能挪到帧描述符；位 1 clean-tile 写使能挪到帧描述符；位 2 关 RT dithering。TOTK 上都无效果（2.64） |
+| `PAN_G2_MEDIUMP` | 1 | 带 `RelaxedPrecision` 的 SPIR-V ALU 结果按 16 位算（spirv_to_nir 的 `mediump_16bit_alu`）：位 0 片元，位 1 其他阶段。原厂同样处理。TOTK 发射 −1%、`GPU_ACTIVE` −0.5%（2.69 §72–73） |
 | `PAN_G2_UNROLL` | 0 | 片元 shader 里带采样的循环不展开：位 0 行程数不确定（有提前 break）的，位 1 全部；行程数 < 3 和为避免 scratch 必须展开的不动。TOTK 标题画面无收益（2.69） |
 | `PAN_G2_AFBC_YTR` | **1**（2.69 起） | AFBC 图像不用 YUV 变换：位 0 R11G11B10F，位 1 其他浮点格式，位 2 全部。位 0：TOTK −1.7%，LOR 持平（2.69） |
 | `PANVK_G2_AFBC_CRC` | **1**（2.69 §46 起） | 1 时 v15 的 AFBC 渲染目标也开 CRC（transaction elimination）。早期单开 TOTK 略慢；和 `CRC_INTERSECT`、`UNUSED_ATT=3` 一起 TOTK 约 −1%、LOR −2%（2.6、2.14、2.29、2.69） |
