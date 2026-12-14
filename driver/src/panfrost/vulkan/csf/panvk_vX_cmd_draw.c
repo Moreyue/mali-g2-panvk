@@ -33,6 +33,7 @@
  * PANVK_DEBUG=hsr_prepass); 2 also lets Z/S pipelining use exactly half the Z tile buffer, which
  * is what tile-size selection gives whenever depth is the limiting factor. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_hsr, "PANVK_G2_HSR", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_hier_mask, "PANVK_G2_HIER_MASK", 0)
 
 /* PANVK_G2_HSR_PASS (debug.mesa.panvk.g2.hsr.pass), with PANVK_G2_HSR: which render passes get
  * the prepass. 0 every pass; 1 passes with a colour target (a depth-only pass has no fragment
@@ -1879,6 +1880,14 @@ get_tiler_desc(struct panvk_cmd_buffer *cmdbuf)
       /* The tiler chunk start with a header of 64 bytes */
       cfg.hierarchy_mask = panvk_select_tiler_hierarchy_mask(
          phys_dev, &cmdbuf->state.gfx, phys_dev->csf.tiler.chunk_size - 64);
+#if PAN_ARCH >= 12
+      /* PANVK_G2_HIER_MASK (debug.mesa.panvk.g2.hier.mask, default 0): when the generic
+       * choice is 0 (the hardware picks the levels), write this mask instead. The vendor
+       * driver writes 0xAC (172) for TOTK's passes; 0 is said to mean 0xAC on v12, which is
+       * not verified on v15. */
+      if (cfg.hierarchy_mask == 0 && debug_get_option_g2_hier_mask())
+         cfg.hierarchy_mask = debug_get_option_g2_hier_mask();
+#endif
       cfg.fb_width = fb->width_px;
       cfg.fb_height = fb->height_px;
 
