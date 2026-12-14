@@ -3049,7 +3049,17 @@ g2_fill_tex_size(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader_vari
          memcpy(f, (const uint8_t *)set->descs.host + w->offset, sizeof(f));
          n = f[0] ? (uint32_t)f[w->field] + 1 : 0;
       }
-      words[w->word] = w->kind == PAN_G2_TEXSZ_F32 ? fui((float)n) : n;
+      switch (w->kind) {
+      case PAN_G2_TEXSZ_F32:
+         words[w->word] = fui((float)n * w->scale);
+         break;
+      case PAN_G2_TEXSZ_RCP:
+         words[w->word] = fui(1.0f / ((float)n * w->scale));
+         break;
+      default:
+         words[w->word] = n;
+         break;
+      }
    }
 }
 

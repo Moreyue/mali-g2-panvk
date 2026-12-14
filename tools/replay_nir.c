@@ -157,8 +157,8 @@ static int replay_one(const char *path, const char *output_path)
                                                    NULL, NULL, &texsz);
         fprintf(stderr, "TEXSZ words=%u base=%u", words, inputs.fau.reserved);
         for (unsigned i = 0; i < texsz.count; i++)
-            fprintf(stderr, " [w%u t%u o%u f%u k%u]", texsz.w[i].word, texsz.w[i].table,
-                    texsz.w[i].offset, texsz.w[i].field, texsz.w[i].kind);
+            fprintf(stderr, " [w%u t%u o%u f%u k%u s%g]", texsz.w[i].word, texsz.w[i].table,
+                    texsz.w[i].offset, texsz.w[i].field, texsz.w[i].kind, texsz.w[i].scale);
         fprintf(stderr, "\n");
         inputs.fau.reserved = (inputs.fau.reserved + words + 1) & ~1u;
     }

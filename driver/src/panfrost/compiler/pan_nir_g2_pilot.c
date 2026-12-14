@@ -1059,7 +1059,49 @@ struct g2_texsz_match {
    nir_intrinsic_instr *load;
    uint8_t field, kind;
    bool ok;
+   float scale;
 };
+
+/* PAN_G2_TEX_SIZE_FAU bit 1: values the shader derives from the size alone also become
+ * words. fmul(size, c) is one rounding of an exact integer, the same on the CPU; frcp is
+ * exact on the CPU where FRCP may be off by an ulp (the vendor driver also hands shaders
+ * a precomputed reciprocal). */
+static bool
+g2_texsz_derived(const struct g2_texsz_match *m, nir_alu_instr *alu, unsigned mode,
+                 struct g2_texsz_match *d)
+{
+   if (!(mode & 2))
+      return false;
+
+   if (alu->op == nir_op_frcp) {
+      nir_scalar src = nir_scalar_chase_movs(nir_scalar_chase_alu_src(
+         nir_get_scalar(&alu->def, 0), 0));
+      const struct g2_texsz_match *s = &m[src.def->index];
+      if (!s->ok || s->kind != PAN_G2_TEXSZ_F32)
+         return false;
+      *d = (struct g2_texsz_match){s->load, s->field, PAN_G2_TEXSZ_RCP, true, s->scale};
+      return true;
+   }
+
+   if (alu->op != nir_op_fmul)
+      return false;
+   for (unsigned i = 0; i < 2; i++) {
+      nir_scalar v = nir_scalar_chase_movs(nir_scalar_chase_alu_src(
+         nir_get_scalar(&alu->def, 0), i));
+      nir_scalar c = nir_scalar_chase_movs(nir_scalar_chase_alu_src(
+         nir_get_scalar(&alu->def, 0), 1 - i));
+      if (!nir_scalar_is_const(c))
+         continue;
+      const struct g2_texsz_match *s = &m[v.def->index];
+      const float cf = uif(nir_scalar_as_uint(c));
+      /* only a scale of the plain size, so the CPU rounds once like the shader */
+      if (!s->ok || s->kind != PAN_G2_TEXSZ_F32 || s->scale != 1.0f || !isfinite(cf))
+         continue;
+      *d = (struct g2_texsz_match){s->load, s->field, PAN_G2_TEXSZ_F32, true, cf};
+      return true;
+   }
+   return false;
+}
 
 static nir_intrinsic_instr *
 g2_texsz_desc_load(nir_scalar s, unsigned *field)
@@ -1098,10 +1140,11 @@ g2_texsz_null_load(nir_scalar cond, bool *ne)
    cond = nir_scalar_chase_movs(cond);
    if (!nir_scalar_is_alu(cond))
       return NULL;
+   /* Late NIR tests the 16-bit field with ine_pan / ieq_pan (-1 / 0 of the source size). */
    const nir_op cop = nir_scalar_alu_op(cond);
-   if (cop != nir_op_ieq && cop != nir_op_ine)
+   if (cop != nir_op_ieq && cop != nir_op_ine && cop != nir_op_ieq_pan && cop != nir_op_ine_pan)
       return NULL;
-   *ne = cop == nir_op_ine;
+   *ne = cop == nir_op_ine || cop == nir_op_ine_pan;
 
    nir_scalar c0 = nir_scalar_chase_alu_src(cond, 0), c1 = nir_scalar_chase_alu_src(cond, 1);
    unsigned field = ~0u;
@@ -1144,7 +1187,7 @@ g2_texsz_match_u32(nir_instr *instr, unsigned *field)
 
    if (instr->type == nir_instr_type_alu) {
       nir_alu_instr *alu = nir_instr_as_alu(instr);
-      if (alu->op != nir_op_bcsel)
+      if (alu->op != nir_op_bcsel && alu->op != nir_op_bcsel_pan)
          return NULL;
       nir_scalar s = nir_get_scalar(&alu->def, 0);
       load = g2_texsz_null_load(nir_scalar_chase_alu_src(s, 0), &ne);
@@ -1218,14 +1261,18 @@ pan_nir_g2_tex_size(nir_shader *nir, unsigned mode, unsigned base_word, unsigned
          unsigned field;
          nir_intrinsic_instr *load = g2_texsz_match_u32(instr, &field);
          if (load) {
-            *d = (struct g2_texsz_match){load, field, PAN_G2_TEXSZ_U32, true};
+            *d = (struct g2_texsz_match){load, field, PAN_G2_TEXSZ_U32, true, 1.0f};
          } else if (instr->type == nir_instr_type_alu &&
-                    nir_instr_as_alu(instr)->op == nir_op_u2f32) {
+                    g2_texsz_derived(m, nir_instr_as_alu(instr), mode, d)) {
+         } else if (instr->type == nir_instr_type_alu &&
+                    (nir_instr_as_alu(instr)->op == nir_op_u2f32 ||
+                     /* the value is at most 65536, so i2f32 is the same */
+                     nir_instr_as_alu(instr)->op == nir_op_i2f32)) {
             nir_scalar src = nir_scalar_chase_movs(nir_scalar_chase_alu_src(
                nir_get_scalar(def, 0), 0));
             const struct g2_texsz_match *s = &m[src.def->index];
             if (s->ok && s->kind == PAN_G2_TEXSZ_U32)
-               *d = (struct g2_texsz_match){s->load, s->field, PAN_G2_TEXSZ_F32, true};
+               *d = (struct g2_texsz_match){s->load, s->field, PAN_G2_TEXSZ_F32, true, 1.0f};
          }
 
          if (d->ok && accept &&
@@ -1260,7 +1307,7 @@ pan_nir_g2_tex_size(nir_shader *nir, unsigned mode, unsigned base_word, unsigned
          for (w = 0; w < out->count; w++) {
             const struct pan_g2_texsz_word *x = &out->w[w];
             if (x->table == table && x->offset == offset && x->field == d->field &&
-                x->kind == d->kind)
+                x->kind == d->kind && x->scale == d->scale)
                break;
          }
          if (w == out->count) {
@@ -1269,7 +1316,7 @@ pan_nir_g2_tex_size(nir_shader *nir, unsigned mode, unsigned base_word, unsigned
                continue;
             out->w[out->count++] = (struct pan_g2_texsz_word){
                .word = base_word + nwords++, .table = table, .field = d->field,
-               .kind = d->kind, .offset = offset};
+               .kind = d->kind, .offset = offset, .scale = d->scale};
          }
 
          b.cursor = instr->type == nir_instr_type_phi ? nir_after_phis(block)

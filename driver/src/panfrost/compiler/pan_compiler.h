@@ -143,13 +143,16 @@ unsigned pan_nir_g2_pilot(struct nir_shader *nir, unsigned base_word, unsigned m
  * shader reads at a constant table and offset (textureSize() at LOD 0 of a fixed binding and
  * element, as pan_nir_load_va_tex_size() lowers it) is filled into FAU words by the driver when
  * the draw is recorded, instead of the shader reading the descriptor and converting the
- * 16-bit fields (LD_PKA, U16_TO_U32, IADD, U32_TO_F32 for every thread). */
+ * 16-bit fields (LD_PKA, U16_TO_U32, IADD, U32_TO_F32 for every thread). Bit 0 the size and
+ * its float conversion; bit 1 also the size times a constant and the reciprocal of either
+ * (texel size = 1 / textureSize()), which the vendor driver also precomputes. */
 unsigned pan_g2_tex_size_fau(void);
 
-#define PAN_G2_TEXSZ_MAX 8
+#define PAN_G2_TEXSZ_MAX 16
 enum pan_g2_texsz_kind {
-   PAN_G2_TEXSZ_U32, /* null ? 0 : field + 1 */
-   PAN_G2_TEXSZ_F32, /* (float)(null ? 0 : field + 1) */
+   PAN_G2_TEXSZ_U32, /* n = null ? 0 : field + 1 */
+   PAN_G2_TEXSZ_F32, /* (float)n * scale */
+   PAN_G2_TEXSZ_RCP, /* 1 / ((float)n * scale) */
 };
 
 struct pan_g2_texsz_word {
@@ -158,6 +161,7 @@ struct pan_g2_texsz_word {
    uint8_t field;    /* 16-bit field of the descriptor: 2 = width - 1, 3 = height - 1 */
    uint8_t kind;     /* enum pan_g2_texsz_kind */
    uint32_t offset;  /* bytes from the start of the table */
+   float scale;      /* F32 / RCP: a constant the shader multiplied the size by */
 };
 
 struct pan_g2_texsz {
