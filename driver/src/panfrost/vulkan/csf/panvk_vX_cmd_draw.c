@@ -166,14 +166,14 @@ DEBUG_GET_ONCE_BOOL_OPTION(g2_log_rt_opt, "PANVK_G2_LOG_RT", false)
 DEBUG_GET_ONCE_NUM_OPTION(g2_flags0_xor_opt, "PANVK_G2_FLAGS0_XOR", 0)
 static inline bool g2_log_rt(void) { return debug_get_option_g2_log_rt_opt(); }
 static inline uint32_t g2_flags0_xor(void) { return (uint32_t)debug_get_option_g2_flags0_xor_opt(); }
-/* PANVK_G2_CRC_INTERSECT (debug.mesa.panvk.g2.crc.intersect), experiment, default 0: a
+/* PANVK_G2_CRC_INTERSECT (debug.mesa.panvk.g2.crc.intersect), default 1: a
  * render target with a CRC table no longer turns the INTERSECT pre-frame modes into ALWAYS.
  * TSIX-2033 is about clean-tile write, and on v11+ a CRC target does not set it (an invalid
  * CRC is handled by changing crc_init). The vendor driver pairs CRC read/write with
  * "Pre Frame 1: Intersect" when no buffer has clean-tile write. Without this, turning CRC on
  * preloads every tile of every pass that loads, which costs more than the skipped writes save. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_crc_intersect_opt, "PANVK_G2_CRC_INTERSECT", 0)
-/* PANVK_G2_UNUSED_ATT (debug.mesa.panvk.g2.unused.att), default 0. Games keep attachments
+DEBUG_GET_ONCE_NUM_OPTION(g2_crc_intersect_opt, "PANVK_G2_CRC_INTERSECT", 1)
+/* PANVK_G2_UNUSED_ATT (debug.mesa.panvk.g2.unused.att), default 3 (bits 0 and 1). Games keep attachments
  * bound with LOAD/STORE on passes that never touch them (the depth buffer on post-processing
  * passes, G-buffer targets a decal pass does not write). Decided when the pass ends:
  * bit 0: depth/stencil loaded from the image they are stored to, and nothing recorded can
@@ -188,7 +188,7 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_crc_intersect_opt, "PANVK_G2_CRC_INTERSECT", 0)
  *        ALWAYS on both faces, does not count as a use: with nothing written, the result does
  *        not depend on the stored values. The vendor driver drops the depth buffer from such
  *        TOTK passes (chain226 capture). */
-DEBUG_GET_ONCE_NUM_OPTION(g2_unused_att_opt, "PANVK_G2_UNUSED_ATT", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_unused_att_opt, "PANVK_G2_UNUSED_ATT", 3)
 /* PANVK_G2_FBD_WRITE (debug.mesa.panvk.g2.fbd.write), default 0. The vendor driver enables
  * colour write-back in the frame descriptor (Fragment Flags 0, Color Write Enable, one bit per
  * target) and leaves Write Enable in the render target descriptors off; the clean-tile write

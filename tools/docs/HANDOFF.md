@@ -2581,6 +2581,9 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 41. **迭代器分项**（chain227 b1 / b2 对 chain215 v1 / v2，每三角形）：`ITER_FRAG_ACTIVE` 20.8 / 20.5 对 17.6 / 17.7，`ITER_TILER_ACTIVE` 5.92 / 5.80 对 4.01 / 4.00，`ITER_COMP_ACTIVE` 3.24 / 3.19 对 4.15 / 4.10。三个迭代器之和减 `GPU_ITER_ACTIVE`（重叠部分）我们 2.2、原厂 3.1：原厂的 tiler / compute 和片元重叠得更多，`CSHWIF` 的等待可能确实在串行化队列。`PRIMASSY_POS_SHADER_WAIT` 3.15 对 2.43，位置 shader 线程数相同（`POS_SHADER_WARPS` 0.121）。顶点 shader 溢出不是原因：c227 的 `dvsstat` 里带 TLS 的顶点 shader 只占 draw 的 4%、顶点数约 1.3%；c216 `map.txt` 里溢出多的顶点模块（`a116366c` 259:485 等）在标题场景几乎不画。
 42. **单独都在波动内的开关叠起来**（chain228，exp177，`sgtotk/c228`，412.8 MHz、DDR 2750，ABBA 交替 8 对）：s = `afbc.crc=1` + `crc.intersect=1` + `unused.att=19` + `tex.size.fau=1` + `isel=262143`。每三角形 `GPU_ACTIVE` 8 对全部是 s 低：b 34.97 / 34.34 / 34.56 / 37.21 / 34.82 / 34.58 / 34.87 / 34.96，s 34.18 / 33.96 / 34.16 / 34.58 / 33.95 / 32.67 / 33.98 / 34.33；成对差的中位数 −2.4%，去掉 b4、s6 两个离群轮约 −1.9%。`FRAG_WARPS` 13.3 → 12.3（深度预载少了），`EXEC_INSTR_CVT` 90 → 79，发射 503 → 478，`FRAG_TRANS_ELIM` 0 → 0.026，`ITER_TILER_ACTIVE` 不变。**`LS_MEM_WRITE_FULL` 1.8 → 4.0**，编译开关让溢出变多（chain152 四项合开也是 3.4 → 5.1）。ws、s2 两张截图是只有菜单没有背景的黑底，文件大小（约 496 KB）和原厂的 c206 / c215 `dark-v1` 一样，是标题画面本身的状态，不是画错。dmesg 0，还原已核。
 43. **拆开**（chain229，exp177，`sgtotk/c229`）：r = `afbc.crc=1` + `crc.intersect=1` + `unused.att=3`（运行时），c = `tex.size.fau=1` + `isel=262143`（编译）。8 进程负载下 `vulkan_unatt` 模式 0–8 各 4 次全 0 失败，诊断里 420 个 pass 有 80 个 `zsnostore`、60 个 `zsnopre`（路径确实走到）；带 r 回归 36/0。TOTK 4 轮轮换，每三角形 `GPU_ACTIVE`：b 34.18 / 34.83 / 34.78 / 35.20，r 34.39 / 34.61 / 33.90 / 34.69（平均 −1.0%），c 34.48 / 35.00 / 34.47 / 34.42（约 −0.4%）。`FRAG_WARPS` 的下降全在 r（13.4 → 12.3），CVT 和发射的下降全在 c（CVT 90 → 81，发射 504 → 483）；**`LS_MEM_WRITE_FULL` 1.8 → 4.0 全在 c**。主机回放（`replay-iselsp.txt`，157 个片元 shader）里 `isel=262143` 的溢出几乎不变（1488 → 1490），所以多出的写只在游戏内的编译里出现（UBO 提升或 `tex.size.fau` 的 FAU 占用），见下一条链。
+44. **两个编译开关分开**（chain230，exp177，`sgtotk/c230`，两轮轮换）：每三角形 `GPU_ACTIVE` b 34.91 / 34.25，t（`tex.size.fau=1`）34.64 / 34.76，i（`isel=262143`）34.97 / 34.88，都在波动内。t 把 `ATTR_ISSUE` 9.4 → 7.9、`LS_MEM_READ_SHORT` 9.4 → 7.9、CVT −3；**LS 写翻倍全在 i**（1.8 → 4.1），i 的 CVT −5、发射 −7 换不来时间。`isel` 255 以上的位不再考虑；`tex.size.fau` 保持关（无可测收益）。`dump.spv` 在缓存命中时不写 map，这次没拿到游戏内的编译统计。
+45. **LOR 上的运行时三项**（同链，`LOR_DDR=1`，ABBA）：每帧 `GPU_ACTIVE` lb1 / lr1 / lr2 / lb2 = 5336 / 5259 / 5241 / 5377 M（r 平均 −2.0%），`FRAG_TRANS_ELIM` 0 → 0.11 / 三角形，`BEATS_WR_TIB` 47.6 → 45.5，`L2_EXT_WRITE_BEATS` 27.5 → 26.4；60 fps 不变，dmesg 0。
+46. **默认值改动**（exp178）：`PANVK_G2_AFBC_CRC` 默认 1、`PANVK_G2_CRC_INTERSECT` 默认 1、`PANVK_G2_UNUSED_ATT` 默认 3（位 4 在 TOTK 没命中，不开）。依据：chain228 叠加 8 对全低、chain229 负载下 0 失败和回归 36/0、TOTK r 约 −1%、LOR −2%。
 
 ## 3. 差距目前的结论
 
@@ -2675,13 +2678,13 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_INV_BY_STAGE` | 1 | 屏障的只读缓存失效只放在跑目标阶段的子队列上（2.9、2.11） |
 | `PANVK_G2_HOST_BY_STAGE` | 0 | 1 时 MEMORY_READ/WRITE 只在屏障阶段含 HOST 时才按主机访问处理。文档没有记录结果 |
 | `PANVK_G2_IRD` | **59**（2.67 起；2.64 为 11；2.62–2.63 为 27） | 位 0：片元任务填 IRD 缓冲指针和 FLAGS_3；位 1：片元间屏障推迟排空，目标相同的 pass 才跳过；位 2（=7，含 0、1）不检查目标，**不安全**，vendor 行为；位 3（=11）目标不同且只有一个任务在途时用 IRD tile writeback wait 代替排空；位 4（=27）第一个屏障有等待者也放宽，信号挂在片元迭代器上异步发，**单用不安全**（丢掉读缓存失效，2.64 第 6 条）；位 5（=59，含位 4）失效保留、推迟到迭代器之后再发信号。设 0 关闭 |
-| `PANVK_G2_UNUSED_ATT` | 0 | pass 结束时：位 0 没被改过的深度 / 模板不写回；位 1 另外没人测试就不跑深度预载；位 2 没有 draw 读写的颜色附件不预载不写回（带 CRC 表的跳过）；位 3 loadOp DONT_CARE 且没人读写的颜色附件不写回（2.64）；位 4 深度比较 ALWAYS/NEVER、模板两面 ALWAYS 不算读深度（2.69 §37，TOTK 没命中） |
+| `PANVK_G2_UNUSED_ATT` | **3**（2.69 §46 起） | pass 结束时：位 0 没被改过的深度 / 模板不写回；位 1 另外没人测试就不跑深度预载；位 2 没有 draw 读写的颜色附件不预载不写回（带 CRC 表的跳过）；位 3 loadOp DONT_CARE 且没人读写的颜色附件不写回（2.64）；位 4 深度比较 ALWAYS/NEVER、模板两面 ALWAYS 不算读深度（2.69 §37，TOTK 没命中） |
 | `PANVK_G2_FBD_WRITE` | 0 | 位 0 颜色写使能挪到帧描述符；位 1 clean-tile 写使能挪到帧描述符；位 2 关 RT dithering。TOTK 上都无效果（2.64） |
 | `PAN_G2_UNROLL` | 0 | 片元 shader 里带采样的循环不展开：位 0 行程数不确定（有提前 break）的，位 1 全部；行程数 < 3 和为避免 scratch 必须展开的不动。TOTK 标题画面无收益（2.69） |
 | `PAN_G2_AFBC_YTR` | **1**（2.69 起） | AFBC 图像不用 YUV 变换：位 0 R11G11B10F，位 1 其他浮点格式，位 2 全部。位 0：TOTK −1.7%，LOR 持平（2.69） |
-| `PANVK_G2_AFBC_CRC` | 0 | 1 时 v15 的 AFBC 渲染目标也开 CRC（transaction elimination）。TOTK 略慢，LOR 无变化（2.6、2.14、2.29） |
+| `PANVK_G2_AFBC_CRC` | **1**（2.69 §46 起） | 1 时 v15 的 AFBC 渲染目标也开 CRC（transaction elimination）。早期单开 TOTK 略慢；和 `CRC_INTERSECT`、`UNUSED_ATT=3` 一起 TOTK 约 −1%、LOR −2%（2.6、2.14、2.29、2.69） |
 | `PANVK_G2_CRC_BPP` | 4 | 建 CRC 表的像素字节数上限。8 时 RGBA16F 目标也有 CRC（AFBC 目标还要 `AFBC_CRC=1`）。合成测试持平原厂，LOR 整帧 +2.8%（2.28、2.29） |
-| `PANVK_G2_CRC_INTERSECT` | 0 | 1 时 `force_clean_tile` 不再因为有 CRC 把 INTERSECT 改成 ALWAYS（去掉 `has_crc` 项）；只和 `PANVK_G2_AFBC_CRC=1`、`PANVK_G2_CRC_BPP=8` 一起开才有意义。默认关（2.41）。上机结果见 2.43 A |
+| `PANVK_G2_CRC_INTERSECT` | **1**（2.69 §46 起） | 1 时 `force_clean_tile` 不再因为有 CRC 把 INTERSECT 改成 ALWAYS（去掉 `has_crc` 项）；只和 `PANVK_G2_AFBC_CRC=1`、`PANVK_G2_CRC_BPP=8` 一起开才有意义。2.69 起默认开。上机结果见 2.43 A |
 | `PANVK_G2_ZS_EXP` | 0 | 写深度的 shader 保留 early kill：位 0 按声明的保守深度方向，位 1 无条件（**不安全**，只测量）（2.12） |
 | `PANVK_G2_ZS_PRELOAD` | **1**（2.55 起） | ZS 预载 frame shader 的模式：0 `PREPASS_ALWAYS`（默认），1 `PREPASS_INTERSECT`，2 `INTERSECT`（2.12）。开 HSR 时 2 会画错（2.69 §31） |
 | `PANVK_G2_ZS_PRE_HSR` | 0 | 位 0：深度预载 DCD 设 HSR 可被剔除、late 更新、z_write_or_stencil（照原厂合成抓帧）；TOTK 开 HSR 时无变化（2.69 §32） |

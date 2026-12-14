@@ -98,7 +98,7 @@ pan_warn_on_afbc_reverse_issue_order(const struct pan_attachment_info *att,
 }
 #endif
 
-DEBUG_GET_ONCE_BOOL_OPTION(g2_afbc_crc, "PANVK_G2_AFBC_CRC", false)
+DEBUG_GET_ONCE_BOOL_OPTION(g2_afbc_crc, "PANVK_G2_AFBC_CRC", true)
 
 bool
 GENX(pan_image_view_can_crc)(const struct pan_image_view *view,
@@ -115,8 +115,9 @@ GENX(pan_image_view_can_crc)(const struct pan_image_view *view,
       return true;
 
    /* TODO: Temporarily disallow CRC on v14+ with AFBC, re-enable after fix.
-    * PANVK_G2_AFBC_CRC (debug.mesa.panvk.g2.afbc.crc) re-enables it on v15, as
-    * the vendor driver does, to skip writeback of unchanged tiles. */
+    * PANVK_G2_AFBC_CRC (debug.mesa.panvk.g2.afbc.crc, default 1) re-enables it on
+    * v15, as the vendor driver does, to skip writeback of unchanged tiles. Paired
+    * with PANVK_G2_CRC_INTERSECT so CRC targets keep the INTERSECT preload. */
    if (PAN_ARCH >= 14 && !(PAN_ARCH == 15 && debug_get_option_g2_afbc_crc()))
       return false;
    
