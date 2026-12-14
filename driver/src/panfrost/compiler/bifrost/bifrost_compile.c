@@ -4658,7 +4658,7 @@ pan_g2_fuse_csel(void)
    return debug_get_option_g2_fuse_csel();
 }
 
-/* PAN_G2_ISEL (default 0), v15 instruction selection around tests of uniform flag words, which
+/* PAN_G2_ISEL (default 131327 = bits 0-7 and 17), v15 instruction selection around tests of uniform flag words, which
  * end every shader Lost Odyssey translates:
  *   bit 0: an if on (x != 0) or (x == 0) branches on x itself, without the compare.
  *   bit 1: a compare read only by selects is folded into each of them (PAN_G2_FUSE_CSEL only
@@ -4704,7 +4704,8 @@ pan_g2_fuse_csel(void)
  *   bit 18: with bit 17, the two opcodes are swapped (only to find out which is which).
  * Bit 14 is in bifrost_nir.c.
  */
-DEBUG_GET_ONCE_NUM_OPTION(g2_isel, "PAN_G2_ISEL", 255)
+/* Default bits 0-7 and 17 (131327) since chain238. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_isel, "PAN_G2_ISEL", 131327)
 
 unsigned
 pan_g2_isel(void)
@@ -4720,11 +4721,11 @@ pan_g2_reuse_tex_pair(void)
    return debug_get_option_g2_reuse_tex_pair();
 }
 
-/* PAN_G2_PRELOAD_DIRECT=1 (default 0): v15 fragment shaders read their inputs from r0-r4,
+/* PAN_G2_PRELOAD_DIRECT=1 (default 1 since chain238; 0 restores the copies): v15 fragment shaders read their inputs from r0-r4,
  * where the hardware puts them, instead of copying them to r26-r30 first (two or three
  * moves at the top of every fragment shader). Fragment and blend shaders must agree, so
  * this is one switch for the whole process. See bi_preload_reg. */
-DEBUG_GET_ONCE_BOOL_OPTION(g2_preload_direct, "PAN_G2_PRELOAD_DIRECT", false)
+DEBUG_GET_ONCE_BOOL_OPTION(g2_preload_direct, "PAN_G2_PRELOAD_DIRECT", true)
 
 bool
 pan_g2_preload_direct(void)

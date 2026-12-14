@@ -259,9 +259,10 @@ pan_g2_pilot(void)
    return debug_get_option_g2_pilot();
 }
 
-/* PAN_G2_TEX_SIZE_FAU (experiment, default 0): see pan_nir_g2_tex_size(). Bit 0 = the size
- * and its float conversion come from FAU words; bit 1 = also scaled sizes and reciprocals. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_tex_size_fau, "PAN_G2_TEX_SIZE_FAU", 0)
+/* PAN_G2_TEX_SIZE_FAU (default 3): see pan_nir_g2_tex_size(). Bit 0 = the size and its float
+ * conversion come from FAU words; bit 1 = also scaled sizes and reciprocals. Default since
+ * chain238 (TOTK with the GPU at 238.74 MHz, with EMPTY_IF, ISEL bit 17, PRELOAD_DIRECT). */
+DEBUG_GET_ONCE_NUM_OPTION(g2_tex_size_fau, "PAN_G2_TEX_SIZE_FAU", 3)
 
 unsigned
 pan_g2_tex_size_fau(void)

@@ -846,13 +846,13 @@ bi_optimize_late(nir_shader *nir, unsigned arch,
       NIR_PASS(_, nir, bifrost_nir_opt_boolean_bitwise);
 }
 
-/* PAN_G2_EMPTY_IF (default 0): an if that pan_nir_keep_uniform_ifs() kept as a branch can come
+/* PAN_G2_EMPTY_IF (default 1 since chain238): an if that pan_nir_keep_uniform_ifs() kept as a branch can come
  * out of value-numbered global code motion with nothing left inside: the copies of the same
  * computation in several such ifs are merged in the block that dominates them all, and the if
  * only picks between two values. It still costs two branches and a move per value on each side;
  * flattened it is one select per value, which is what the vendor compiler emits (TOTK
  * eee75a23: 12 such ifs). */
-DEBUG_GET_ONCE_NUM_OPTION(g2_empty_if, "PAN_G2_EMPTY_IF", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_empty_if, "PAN_G2_EMPTY_IF", 1)
 
 unsigned
 pan_g2_empty_if(void)
