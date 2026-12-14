@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Share of the GPU clock per counter, from totkab2 counter captures (label-cnt1..5.json).
 usage: python tools/work/lor-if104/busy.py <mhz> label=dir/prefix ...   e.g. b1=sgtotk/c236/b1
-Compare runs at the same frame rate this way, not per triangle (HANDOFF 2.69 §58)."""
+Shares move with the frame rate: divide by fps before comparing runs (HANDOFF 2.69 §58)."""
 import json, sys, xml.etree.ElementTree as ET
 ORDER = ['GPU Front-end', 'Tiler', 'Memory System', 'Shader Core']
 names = {}
