@@ -473,7 +473,13 @@ panvk_get_spirv_options(UNUSED struct vk_physical_device *vk_pdev,
                         UNUSED mesa_shader_stage stage,
                         const struct vk_pipeline_robustness_state *rs)
 {
+   /* PAN_G2_MEDIUMP: RelaxedPrecision ALU in 16 bits, as the vendor driver does. */
+   const bool g2_mediump =
+      PAN_ARCH == 15 &&
+      (pan_g2_mediump() & (stage == MESA_SHADER_FRAGMENT ? 1 : 2));
+
    return (struct spirv_to_nir_options){
+      .mediump_16bit_alu = g2_mediump,
       .ubo_addr_format = panvk_buffer_ubo_addr_format(rs->uniform_buffers),
       .ssbo_addr_format = panvk_buffer_ssbo_addr_format(panvk_ssbo_robustness(rs)),
       .phys_ssbo_addr_format = nir_address_format_64bit_global,
