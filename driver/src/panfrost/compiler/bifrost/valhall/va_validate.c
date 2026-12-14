@@ -139,6 +139,13 @@ valid_src(struct fau_state *fau, unsigned fau_page, bi_index src,
    bool valid = (fau_page == va_fau_page(src.value));
    valid &= fau_state_buffer(fau, src);
 
+   /* Uniform pages 2 and 3 (slots 64-127, only with PAN_G2_FAU_SLOTS above 64): not read
+    * directly by message instructions. TOTK faulted at VA 0x3040 with 128 slots, as if a
+    * resource handle read from such a slot came back as zero. */
+   if ((src.value & BIR_FAU_UNIFORM) && va_fau_page(src.value) >= 2 &&
+       can_run_on_message_unit(op))
+      valid = false;
+
    if (src.value & BIR_FAU_UNIFORM)
       valid &= fau_state_uniform(fau, src, op);
    else if (fau_is_special(src.value))
