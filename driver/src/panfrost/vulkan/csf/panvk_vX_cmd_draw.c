@@ -3717,6 +3717,12 @@ build_dcd_flags(struct panvk_cmd_buffer *cmdbuf,
                               !(out->rt_read & out->rt_written) &&
                               !cmdbuf->state.gfx.cb.info.any_dest_read;
 
+         /* Whether depth is written or stencil is used; hsr_can_be_culled below reads it. */
+         const struct vk_depth_stencil_state *ds =
+            &cmdbuf->vk.dynamic_graphics_state.ds;
+         cfg.z_write_or_stencil =
+            writes_z || (has_stencil_att(cmdbuf) && ds->stencil.test_enable);
+
          /* HSR can_be_culled
             * - FUTURE: We could allow write-only side effects.
             * - FUTURE: we could allow any LD_TILE that's not used in CLPER or
@@ -3753,11 +3759,6 @@ build_dcd_flags(struct panvk_cmd_buffer *cmdbuf,
              out->earlyzs.update == MALI_PIXEL_KILL_FORCE_LATE ||
              out->earlyzs.kill == MALI_PIXEL_KILL_FORCE_LATE);
 
-         /* Whether depth is written or stencil is used */
-         const struct vk_depth_stencil_state *ds =
-            &cmdbuf->vk.dynamic_graphics_state.ds;
-         cfg.z_write_or_stencil =
-            writes_z || (has_stencil_att(cmdbuf) && ds->stencil.test_enable);
       } else {
          cfg.hsr_can_cull = false;
          cfg.hsr_can_be_culled = false;
@@ -6894,7 +6895,8 @@ panvk_per_arch(CmdEndRendering2KHR)(
       }
       panvk_g2_trace("endpass suspend=%d zsdirty=%d zsused=%d zsnostore=%d zsnopre=%d rtdirty=%#x "
                      "rtread=%#x rtnostore=%#x rtnopre=%#x rtops=%s draws=%u verts=%llu nfs=%u "
-                     "fs=%u:%u,%u:%u,%u:%u,%u:%u",
+                     "fs=%u:%u,%u:%u,%u:%u,%u:%u zl=%u sl=%u zst=%u sst=%u zf=%u sf=%u "
+                     "area=%ux%u",
                      suspending, cmdbuf->state.gfx.render.g2_zs_dirty,
                      cmdbuf->state.gfx.render.g2_zs_used, unused_att.zs_nostore,
                      unused_att.zs_nopreload, cmdbuf->state.gfx.render.g2_rt_dirty,
@@ -6906,7 +6908,12 @@ panvk_per_arch(CmdEndRendering2KHR)(
                      cmdbuf->state.g2_passlog.fs_bytes[0], cmdbuf->state.g2_passlog.fs_regs[0],
                      cmdbuf->state.g2_passlog.fs_bytes[1], cmdbuf->state.g2_passlog.fs_regs[1],
                      cmdbuf->state.g2_passlog.fs_bytes[2], cmdbuf->state.g2_passlog.fs_regs[2],
-                     cmdbuf->state.g2_passlog.fs_bytes[3], cmdbuf->state.g2_passlog.fs_regs[3]);
+                     cmdbuf->state.g2_passlog.fs_bytes[3], cmdbuf->state.g2_passlog.fs_regs[3],
+                     (unsigned)tr->fb.load.z.in_bounds_load, (unsigned)tr->fb.load.s.in_bounds_load,
+                     (unsigned)tr->fb.store.zs.store, (unsigned)tr->fb.store.s.store,
+                     (unsigned)tr->fb.layout.z_format, (unsigned)tr->fb.layout.s_format,
+                     (unsigned)(tr->fb.layout.render_area_px.max_x - tr->fb.layout.render_area_px.min_x + 1),
+                     (unsigned)(tr->fb.layout.render_area_px.max_y - tr->fb.layout.render_area_px.min_y + 1));
    }
 
 #if PAN_ARCH == 15
