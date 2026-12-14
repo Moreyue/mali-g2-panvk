@@ -2584,6 +2584,8 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
 44. **两个编译开关分开**（chain230，exp177，`sgtotk/c230`，两轮轮换）：每三角形 `GPU_ACTIVE` b 34.91 / 34.25，t（`tex.size.fau=1`）34.64 / 34.76，i（`isel=262143`）34.97 / 34.88，都在波动内。t 把 `ATTR_ISSUE` 9.4 → 7.9、`LS_MEM_READ_SHORT` 9.4 → 7.9、CVT −3；**LS 写翻倍全在 i**（1.8 → 4.1），i 的 CVT −5、发射 −7 换不来时间。`isel` 255 以上的位不再考虑；`tex.size.fau` 保持关（无可测收益）。`dump.spv` 在缓存命中时不写 map，这次没拿到游戏内的编译统计。
 45. **LOR 上的运行时三项**（同链，`LOR_DDR=1`，ABBA）：每帧 `GPU_ACTIVE` lb1 / lr1 / lr2 / lb2 = 5336 / 5259 / 5241 / 5377 M（r 平均 −2.0%），`FRAG_TRANS_ELIM` 0 → 0.11 / 三角形，`BEATS_WR_TIB` 47.6 → 45.5，`L2_EXT_WRITE_BEATS` 27.5 → 26.4；60 fps 不变，dmesg 0。
 46. **默认值改动**（exp178）：`PANVK_G2_AFBC_CRC` 默认 1、`PANVK_G2_CRC_INTERSECT` 默认 1、`PANVK_G2_UNUSED_ATT` 默认 3（位 4 在 TOTK 没命中，不开）。依据：chain228 叠加 8 对全低、chain229 负载下 0 失败和回归 36/0、TOTK r 约 −1%、LOR −2%。
+47. **exp178 确认**（chain231，`sgtotk/c231`）：默认值下 8 进程负载 `vulkan_unatt` 模式 0–8 各 4 次 0 失败（80 个 `zsnostore`、60 个 `zsnopre` 命中），回归 36/0。TOTK ABBA 每三角形 `GPU_ACTIVE` exp177 34.79 / 34.85，exp178 34.68 / 34.01（约 −1.2%），`FRAG_TRANS_ELIM` 0.027、`FRAG_WARPS` 13.4 → 12.3。LOR（`LOR_DDR=1`）每帧 `GPU_ACTIVE` 45.96（c230 默认 46.64），60 fps，画面正常。**exp178 已装进 LOR 驱动槽**，之前的库备份为 `lor-pre178.so`。dmesg 0。平板删了 exp165 / 167 / 174 / 176 和 c228–c231 的截图。
+48. **tiler 的“回退”是测量条件**：按各链默认轮排，c151–c155（DDR 顶档）`ITER_TILER_ACTIVE` 4.9–5.0、`PRIMASSY_POS_SHADER_WAIT` 2.4、`GPU_ACTIVE` 29.5–30.3；c156 起锁 DDR 2750，变成 5.8–6.4 / 3.1–3.3 / 34–41。原厂锁 2750 时 tiler 4.0。所以我们顶点 / tiler 这一侧对内存带宽更敏感，跳过热点片元 shader（2.59 的 k* 计数）tiler 不变，不是核心争用。2.59 的“迭代器差距 1.9”在 DDR 顶档下会小得多；后续对比都要注明 DDR 档位。
 
 ## 3. 差距目前的结论
 
