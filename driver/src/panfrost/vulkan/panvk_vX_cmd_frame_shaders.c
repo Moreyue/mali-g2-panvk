@@ -826,7 +826,7 @@ always_load(const struct pan_fb_load *load,
 }
 
 #if PAN_ARCH == 15
-/* PANVK_G2_ZS_PRELOAD (debug.mesa.panvk.g2.zs.preload), experiment, default 0: mode of the
+/* PANVK_G2_ZS_PRELOAD (debug.mesa.panvk.g2.zs.preload), default 1: mode of the
  * depth/stencil preload frame shader when the load is not a clear. 0 PREPASS_ALWAYS (every tile),
  * 1 PREPASS_INTERSECT, 2 INTERSECT: only tiles that have primitives are preloaded; tiles without
  * primitives are not written back, so memory keeps the loaded contents. */
