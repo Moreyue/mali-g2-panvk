@@ -317,7 +317,7 @@ pan_g2_compiler_key(void)
     * pipelineCacheUUID and the disk cache, and a switch missing from it makes an A/B run
     * silently reuse binaries built with the other setting. */
    const uint32_t vals[] = {
-      pan_g2_uniform_if_min(), pan_g2_bda_push(), pan_g2_hoist(),
+      pan_g2_uniform_if_min() | (pan_g2_empty_if() << 16), pan_g2_bda_push(), pan_g2_hoist(),
       pan_g2_ra_tight(),       pan_g2_resched(),  pan_g2_ssa_slack(),
       flags,                   pan_g2_preload_direct(), pan_g2_link_vary(), pan_g2_gcm_vn(),
       pan_g2_select_limit(),   pan_g2_pilot() | (pan_g2_tex_size_fau() << 8),

@@ -235,6 +235,7 @@ pan_nir_def_as_add_imm(nir_def *def, uint8_t imm_bits, bool imm_sign)
 bool pan_nir_lower_bool_to_bitsize(nir_shader *shader);
 
 unsigned pan_g2_uniform_if_min(void);
+unsigned pan_g2_empty_if(void);
 unsigned pan_g2_hoist(void);
 unsigned pan_g2_ra_tight(void);
 bool pan_g2_resched(void);

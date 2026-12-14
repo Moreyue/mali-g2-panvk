@@ -845,6 +845,54 @@ bi_optimize_late(nir_shader *nir, unsigned arch,
       NIR_PASS(_, nir, bifrost_nir_opt_boolean_bitwise);
 }
 
+/* PAN_G2_EMPTY_IF (default 0): an if that pan_nir_keep_uniform_ifs() kept as a branch can come
+ * out of value-numbered global code motion with nothing left inside: the copies of the same
+ * computation in several such ifs are merged in the block that dominates them all, and the if
+ * only picks between two values. It still costs two branches and a move per value on each side;
+ * flattened it is one select per value, which is what the vendor compiler emits (TOTK
+ * eee75a23: 12 such ifs). */
+DEBUG_GET_ONCE_NUM_OPTION(g2_empty_if, "PAN_G2_EMPTY_IF", 0)
+
+unsigned
+pan_g2_empty_if(void)
+{
+   return debug_get_option_g2_empty_if();
+}
+
+static bool
+g2_cf_list_is_empty(struct exec_list *list)
+{
+   foreach_list_typed(nir_cf_node, node, node, list) {
+      if (node->type != nir_cf_node_block ||
+          !exec_list_is_empty(&nir_cf_node_as_block(node)->instr_list))
+         return false;
+   }
+   return true;
+}
+
+static bool
+g2_flatten_empty_ifs(nir_shader *nir)
+{
+   bool found = false;
+
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_if *nif = nir_block_get_following_if(block);
+         if (nif && nif->control == nir_selection_control_dont_flatten &&
+             g2_cf_list_is_empty(&nif->then_list) && g2_cf_list_is_empty(&nif->else_list)) {
+            nif->control = nir_selection_control_none;
+            found = true;
+         }
+      }
+   }
+   if (!found)
+      return false;
+
+   /* limit 0: only ifs with nothing inside become selects */
+   const nir_opt_peephole_select_options opts = {.limit = 0};
+   return nir_opt_peephole_select(nir, &opts);
+}
+
 /* The rest of the late optimizations, from global code motion on. With value_number, equal
  * values computed in sibling blocks are also merged at the nearest block that dominates them.
  * This has to run before booleans are lowered to their bit size: the loop analysis global code
@@ -857,6 +905,8 @@ bi_optimize_late_gcm(nir_shader *nir, unsigned arch, bool value_number)
    /* Hoist loop-invariant code out of loops */
    NIR_PASS(_, nir, nir_opt_gcm, value_number);
    NIR_PASS(_, nir, nir_opt_dce);
+   if (arch >= 15 && pan_g2_empty_if())
+      NIR_PASS(_, nir, g2_flatten_empty_ifs);
 
    NIR_PASS(_, nir, pan_nir_lower_bool_to_bitsize);
    NIR_PASS(_, nir, nir_lower_alu_width, bi_vectorize_filter, &arch);
