@@ -1165,10 +1165,23 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
       lazy->flush[i] = (struct panvk_cache_flush_info){0};
 
    if (i == PANVK_SUBQUEUE_VERTEX_TILER &&
-       !(lazy->mask[i] & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)))
+       !(lazy->mask[i] & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT))) {
       lazy->fs_storage_before = false;
+      lazy->fs_global_before = false;
+   }
+   if (i == PANVK_SUBQUEUE_COMPUTE &&
+       !(lazy->mask[i] & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)))
+      lazy->cfs_w_before = lazy->cfs_g_before = false;
 
    lazy->suppress = suppress;
+}
+
+static void
+g2_lazy_cfs_defer(__typeof__(((struct panvk_cmd_buffer *)0)->state.g2_lazy) *lazy)
+{
+   lazy->cfs_w_before |= lazy->cfs_w_after;
+   lazy->cfs_g_before |= lazy->cfs_g_after;
+   lazy->cfs_w_after = lazy->cfs_g_after = false;
 }
 
 /* Move the waits a barrier asks for that can wait into g2_lazy. */
@@ -1205,6 +1218,10 @@ g2_defer_waits(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps *deps)
       if (i == PANVK_SUBQUEUE_VERTEX_TILER) {
          lazy->fs_storage_before |= lazy->fs_storage_after;
          lazy->fs_storage_after = false;
+         lazy->fs_global_before |= lazy->fs_global_after;
+         lazy->fs_global_after = false;
+      } else if (defer & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)) {
+         g2_lazy_cfs_defer(lazy);
       }
    }
 }
@@ -1345,9 +1362,13 @@ g2_quiet_defer(struct panvk_cmd_buffer *cmdbuf,
          if (x == PANVK_SUBQUEUE_FRAGMENT) {
             lazy->fs_storage_before |= lazy->fs_storage_after;
             lazy->fs_storage_after = false;
+            lazy->fs_global_before |= lazy->fs_global_after;
+            lazy->fs_global_after = false;
          } else {
             lazy->vt_any = true;
          }
+      } else if (i == PANVK_SUBQUEUE_COMPUTE && x == PANVK_SUBQUEUE_FRAGMENT) {
+         g2_lazy_cfs_defer(lazy);
       }
    }
 
@@ -2162,6 +2183,8 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
    /* Barriers also cover fragment work of earlier command buffers, which
     * may have stored to memory. */
    cmdbuf->state.g2_lazy.fs_storage_after = true;
+   cmdbuf->state.g2_lazy.fs_global_after = true;
+   cmdbuf->state.g2_lazy.cfs_w_after = cmdbuf->state.g2_lazy.cfs_g_after = true;
    cmdbuf->state.g2_ird.need_drain = true;
 #endif
 
@@ -2385,6 +2408,8 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
    panvk_cmd_invalidate_state(primary);
 #if PAN_ARCH == 15
    primary->state.g2_lazy.fs_storage_after = true;
+   primary->state.g2_lazy.fs_global_after = true;
+   primary->state.g2_lazy.cfs_w_after = primary->state.g2_lazy.cfs_g_after = true;
    primary->state.g2_ird.need_drain = true;
 #endif
 }

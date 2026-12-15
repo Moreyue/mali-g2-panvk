@@ -755,6 +755,9 @@ struct pan_shader_info {
 
    /* True if the shader contains a shader_clock instruction. */
    bool has_shader_clk_instr;
+   /* panvk v15, diagnostics only: the shader loads, stores or atomically
+    * updates global memory (storage buffers, device addresses) */
+   bool uses_global;
 
    unsigned sampler_count;
    unsigned texture_count;

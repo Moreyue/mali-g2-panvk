@@ -670,6 +670,11 @@ struct panvk_cmd_buffer {
          /* Fragment shaders with storage writes recorded before / after the
           * last barrier the vertex/tiler wait was deferred at. */
          bool fs_storage_before, fs_storage_after;
+         /* Diagnostics: fragment shaders with any global memory access, before / after the
+          * last barrier the vertex/tiler wait was deferred at, and with stores / any access
+          * before / after the last one the compute wait was deferred at. */
+         bool fs_global_before, fs_global_after;
+         bool cfs_w_before, cfs_w_after, cfs_g_before, cfs_g_after;
          /* PANVK_G2_QUIET_SKIP deferred vertex/tiler waits, which a render
           * pass has to emit before it starts. */
          bool vt_any;

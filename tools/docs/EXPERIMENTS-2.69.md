@@ -186,4 +186,9 @@ Policy marker: biblioklept
    - 17 个里有 9 个采样纹理，这些纹理可能就是上一个 pass 的渲染目标。
    - 计算和片元 shader 经过同一个大 SSBO 和故障记录计数器互相依赖，地址在 shader 里算出，录制时按地址范围也分不开。COMPUTE←FRAG 的等待（§70 上限 −9.4%）驱动同样不能合法去掉。
    - 队列串行化这条线（§69 的 +19% 上限）整体关闭：两半的等待都是 TOTK 的资源用法要求的。
+84. **更正 §82–83：只有静态证据，不能据此关闭队列串行化这条线。**
+   - §82 / §83 统计的是 shader 里有没有原子写（顶点 107 个里 22 个、片元 123 个里 12 个、计算 17 个里 12 个）。只有被等待的片元工作里真的跑过碰全局内存的片元 shader，才存在冲突；其余大多数片元 shader 不碰 SSBO。
+   - draw 处的判断只看 `vs->info.writes_global`，没有看等待的片元工作做过什么；§83 也没查计算 shader 的 `OpStore` 写哪个 binding，“输出只能写进 binding 21”和“模拟客户机内存”是推测，而且只看了每个 shader 的第一个 `OpAtomic`。
+   - 合法收紧需要处理 WAR：片元 shader 通过 UBO / texel buffer 读过的内存，顶点或计算 shader 随后写，这要按地址比较，不能只看 SSBO。在写这部分之前先测运行时比例。
+   - exp194 加诊断计数（只在 `diagnostics=1` 时计数，默认路径不变）：`waitwhy` 行的 `vsw` 把“顶点 shader 写内存”触发的等待按“顶点 shader 也读纹理 / 等待的片元工作写过内存 / 只读过全局内存 / 没碰全局内存”分开；`csf` 对遇到延后 COMPUTE←FRAG 等待的 dispatch 做同样的拆分（再按计算 shader 写不写内存分开）；`draw_fsglobal` 是片元 shader 碰全局内存的 draw 数。shader 是否碰全局内存在后端编译前按 NIR 的 `global` / `ssbo` 访问判断（`pan_shader_info.uses_global`，放在原来的填充字节里，结构体大小不变）。测量见 chain255。
 

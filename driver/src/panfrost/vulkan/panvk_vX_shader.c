@@ -2071,6 +2071,25 @@ g2_nir_reads_images(nir_shader *nir)
    return false;
 }
 
+/* Whether the shader accesses global memory (storage buffers are lowered to it). */
+static bool
+g2_nir_uses_global(nir_shader *nir)
+{
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            const char *name =
+               nir_intrinsic_infos[nir_instr_as_intrinsic(instr)->intrinsic].name;
+            if (strstr(name, "global") || strstr(name, "ssbo"))
+               return true;
+         }
+      }
+   }
+   return false;
+}
+
 static VkResult
 panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
                   VkShaderCreateFlagsEXT shader_flags,
@@ -2138,8 +2157,11 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
          blob_write_bytes(&g2_dump, input.varying_layout, sizeof(*input.varying_layout));
       nir_serialize(&g2_dump, nir, true);
    }
+   /* Before the backend lowers UBO loads it promotes. */
+   const bool g2_global = g2_nir_uses_global(nir);
    pan_shader_compile(nir, &input, &binary, &shader->info);
    shader->info.reads_images = g2_nir_reads_images(nir);
+   shader->info.uses_global = g2_global;
    /* PANVK_G2_DUMP_SPV (see vk_spirv_to_nir()): which module each binary came from. The hash
     * and size are the ones PANVK_G2_DUMP_BIN and PANVK_G2_FS_PROFILE print. */
    if (PAN_ARCH == 15 && nir->info.name && !strncmp(nir->info.name, "g2spv-", 6)) {
@@ -4454,8 +4476,10 @@ panvk_per_arch(create_internal_shader)(
    pan_postprocess_nir(nir, compiler_inputs, &shader->info);
 
    util_dynarray_init(&binary, nir);
+   const bool g2_global = g2_nir_uses_global(nir);
    pan_shader_compile(nir, compiler_inputs, &binary, &shader->info);
    shader->info.reads_images = g2_nir_reads_images(nir);
+   shader->info.uses_global = g2_global;
 
    panvk_per_arch(compiler_unlock)();
 

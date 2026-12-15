@@ -5263,6 +5263,13 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
                               : lazy->fs_storage_before ? PANVK_G2_REC_LAZY_VT_FSSTORE
                                                         : PANVK_G2_REC_LAZY_VT_COND);
          }
+         if (panvk_g2_diagnostics && vs->info.writes_global &&
+             (lazy->mask[PANVK_SUBQUEUE_VERTEX_TILER] & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT))) {
+            panvk_g2_rec_stat(PANVK_G2_REC_VSW +
+                              (vs->info.reads_images ? 0
+                               : lazy->fs_storage_before ? 1
+                               : lazy->fs_global_before ? 2 : 3));
+         }
          panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER, 0,
                                                 PANVK_G2_LAZY_SITE_DRAW);
       }
@@ -5285,7 +5292,13 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
 
       if (fs_var && fs_var->info.writes_global) {
          lazy->fs_storage_after = true;
+         lazy->cfs_w_after = true;
          cmdbuf->state.g2_ird.need_drain = true;
+      }
+      if (fs_var && (fs_var->info.uses_global || fs_var->info.writes_global)) {
+         lazy->fs_global_after = true;
+         lazy->cfs_g_after = true;
+         panvk_g2_rec_stat(PANVK_G2_REC_DRAW_FSGLOBAL);
       }
    }
 #endif

@@ -73,7 +73,16 @@ enum panvk_g2_rec_stat {
    /* where a deferred vertex/tiler wait on the fragment subqueue was emitted
     * (enum panvk_g2_lazy_site) */
    PANVK_G2_REC_VTF_SITE,
-   PANVK_G2_REC_COUNT = PANVK_G2_REC_VTF_SITE + 6,
+   /* Deferred waits on the fragment subqueue a draw emitted because its vertex shader writes
+    * memory (vertex shader also reads textures / fragment shaders since the barrier wrote
+    * memory / only read global memory / touched no global memory), and those a dispatch found
+    * on the compute subqueue (compute shader reads textures / fragment shaders wrote memory /
+    * only read global memory / touched none and the compute shader writes memory / touched
+    * none and the compute shader writes nothing). */
+   PANVK_G2_REC_VSW = PANVK_G2_REC_VTF_SITE + 6,
+   PANVK_G2_REC_CSF = PANVK_G2_REC_VSW + 4,
+   PANVK_G2_REC_DRAW_FSGLOBAL = PANVK_G2_REC_CSF + 5,
+   PANVK_G2_REC_COUNT,
 };
 
 extern unsigned long panvk_g2_rec_stats[PANVK_G2_REC_COUNT];
