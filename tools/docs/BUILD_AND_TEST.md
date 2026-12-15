@@ -1,6 +1,6 @@
 # 构建与测试
 
-> 2026-11-25 起开发环境迁移到 Windows（WSL2 构建）+ adb，新环境的构建方法和待适配项见 [HANDOFF.md §6](HANDOFF.md#6-迁移到-windows--adb)。下面「环境」「构建辅助程序」「构建 Android 驱动」「Root 与崩溃记录」写的是旧的手机 PRoot 环境，路径只适用于旧环境。各回归测试的环境变量和判定方法两边都适用；在旧环境里本地执行的命令，迁移后改成推到 `/data/local/tmp/mali-g2/` 再用 `adb shell` 执行。
+> 2026-11-25 起开发环境迁移到 Windows（WSL2 构建）+ adb，新环境的构建方法和待适配项见 [HANDOFF.md §6](#迁移到-windows--adb)。下面「环境」「构建辅助程序」「构建 Android 驱动」「Root 与崩溃记录」写的是旧的手机 PRoot 环境，路径只适用于旧环境。各回归测试的环境变量和判定方法两边都适用；在旧环境里本地执行的命令，迁移后改成推到 `/data/local/tmp/mali-g2/` 再用 `adb shell` 执行。
 
 ## 环境（旧 PRoot）
 
@@ -430,3 +430,69 @@ env -u LD_PRELOAD LD_LIBRARY_PATH=/vendor/lib64:/vendor/lib64/egl:/system/lib64 
 Android root 的 `cmd`/`settings` 输出直接写共享存储可能触发 Failed transaction；用 `cmd ... </dev/null 2>&1 | cat > 输出文件` 可正常调用。只看退出码不够，须读回实际状态。屏幕支持值是 120.00001；即使 preferred mode 匹配成功，实际 activeMode 也可能仍为 60，不能把 setter 成功当作已锁 120。两次临时修改均已恢复。
 
 本机 `csg_scheduling_period` 原值 100，单位为毫秒，接口说明见 [内核 ABI 文档](https://android.googlesource.com/kernel/google-modules/gpu/+/c009f0a10bf01666ee94f7a3f96e8ad1f122a2ed%5E%21/)。10 毫秒短对照无改善，已恢复 100，没有持久修改。debugfs 原未挂载；可在私有临时目录只读挂载，读完卸载并删除目录，不需要改全局 `/sys/kernel/debug`。本轮快照为游戏 Priority2、SurfaceFlinger Priority0，不代表完整抢占时序。脚本/原始数据在 `tools/work/eden-perf44/`，不要无依据修改优先级或时钟。
+
+## 迁移到 Windows + adb
+
+### 6.1 什么在 Git 里，什么不在
+
+Git 里有：驱动源码、`tools/` 下的源码和脚本、`tools/device/` 设备端脚本、`tools/fixtures/` 测试输入和结果摘要、文档。
+
+**只在本机（手机的 PRoot 里）、clone 拿不到的：**
+
+| 路径 | 大小 | 迁不迁 |
+| --- | --- | --- |
+| `tools/artifacts/` | 161 MB | **要迁**。test45–74 的 ZIP 和 `symbols/*.zst`，tombstone 符号化离不开它们 |
+| `tools/work/` | 218 MB | **要迁**。`vendor-snap/`（原厂命令流快照、解码工具、`compare.md`）、`vsdump/` 和 `fsdump/`（LOR shader NIR）、各轮 A/B 原始数据 |
+| `tools/build/bin/` | 187 MB（整个 `build/`） | 建议迁。Android 版辅助程序（`vulkan_tiles`、`counter_percore`、`replay_nir_android` 等）可以直接推到设备上用，换了工具链之后也能重建 |
+| `references/malibridge/`、`references/eden-upstream/` | 22 MB | 可迁，也可以重新获取（来源见 `references/SOURCES.md`） |
+| `toolchain/`、`driver/build-*` | 1.2 GB | **不迁**，已随 PRoot 工作区删除（2026-12-01）。这些依赖 Termux clang 和 PRoot 路径，在 Windows 上用不了。要在手机上重建，见 [BUILD_AND_TEST.md「从零重建 PRoot 环境」](BUILD_AND_TEST.md#从零重建-proot-环境) |
+| Claude Code 项目记忆 `/root/.claude/projects/-root-mali-g2-project/memory/` | 6 个小文件 | **已迁**，复制到共享存储副本的 `tools/work/claude-memory/`。在新环境里复制到 `~/.claude/projects/<新项目路径改写后的目录名>/memory/`（例如 `/home/u/mali-g2-project` 对应 `-home-u-mali-g2-project`），否则新会话读不到 |
+| `/root/lor/LostOdysseyRecomp` | — | 不用迁。诊断分支 `diag/pipeline-stats`（`9850419`）已推到 GitHub |
+
+**2026-11-25 已完成搬迁**：仓库和上表中“要迁”“建议迁”“可迁”的本地数据，已复制到手机共享存储 `/storage/emulated/0/mali-g2-project`（约 521 MB）。复制方式是 `git clone` 加 tar，文件数和 `tools/artifacts` 的内容已核对一致。`references/eden-upstream` 只带了源码，没带它的 `.git`（PRoot 里的符号链接已损坏）。`origin` 已指向 GitHub，`core.filemode=false`。PC 上直接拉取：
+
+```sh
+adb pull /storage/emulated/0/mali-g2-project
+```
+
+拉到 Windows 以后，建议在 WSL2 的 ext4 里再 `git clone` 一份用于构建，`tools/artifacts`、`tools/work` 等本地数据从拉下来的副本里拷过去。原来的 `/root/mali-g2-project`（PRoot）已在 2026-12-01 删除。删除前核对过：本地独有的 `tools/references/`、`tools/build/{crashprobe,devcaps,shaders}` 已补进共享存储副本；`backup/pre-github-shallow` 分支和 `v1.4.0` 标签的内容与 GitHub `main` 上的 `c3da772`、`30ffe1b` 树完全相同（它们是浅克隆，推不上 GitHub），共享存储副本里仍保留了这两个引用。在 Windows 能出包之前，如果要临时在手机上构建，按 BUILD_AND_TEST.md 重建 PRoot 环境。
+
+共享存储不支持符号链接和可执行位。这份副本只适合查看、`adb pull` 和提交文档，不要在里面构建。
+
+### 6.2 构建环境
+
+建议用 **WSL2 Ubuntu** 构建，adb 用 Windows 端的 platform-tools；WSL 里也可以直接调用 `adb.exe`。原生 Windows 不行：第一步的 host 工具（`mesa_clc`、`vtn_bindgen2`、`panfrost_compile`）需要 LLVM、libclc 和 SPIR-V LLVM Translator，`driver/build.sh` 已经写明只支持 Linux 和 WSL。
+
+1. 装依赖：meson、ninja、python3（mako、packaging、pyyaml）、pkg-config、glslangValidator，以及**同一主版本**的 llvm-dev、libclang-dev、libclc-XX-dev、libllvmspirvlib-XX-dev 和 clang。SPIRV-Tools 要比 2023.6 新；旧环境是自己编译后用 `PKG_CONFIG_PATH` 指过去的。
+2. 下载 Android NDK r29，然后运行 `driver/build.sh <NDK 路径>`。它会依次构建 `build-host`，生成 gralloc 桩，再交叉编译 `build-android`（API 31，arm64）。旧环境里手写的 `toolchain/android-cross.ini` 和 Termux clang 的包装脚本都不再需要。
+3. 构建完必须检查：`llvm-readelf -d libvulkan_panfrost.so` 的 NEEDED 列表里**不能有 `libc++.so`**，否则应用一创建设备就闪退（test8 出过这个问题）。
+4. 改了 `src/panfrost/compiler` 里的结构体以后，要先重编 host 的 `panfrost_compile`，再删掉 `libpan_shaders_v*` 重新生成。
+5. 打包：`python3 driver/android/package.py <stripped.so> <输出目录> <标签>`。标签必须是新的，否则应用不会替换已装的驱动。
+6. 第一次在新环境出包时，先用同一个提交构建，和 `tools/artifacts/test74` 里的库对比；行为一致之后再开始改代码。
+
+**2026-12-07 已跑通**：WSL2 Ubuntu 26.04，apt 装 `llvm-17-dev libclang-17-dev clang-17 libclc-17-dev libllvmspirvlib-17-dev spirv-tools-dev`（SPIRV-Tools 2026.1，不用自己编），以及 meson、ninja、glslang-tools、python3-mako/packaging/yaml/pycparser；NDK r29 在 `/opt/android-ndk-r29`，构建用的 clone 在 `/root/mali-g2-project`。构建时 PATH 只留 Linux 路径并把 `/usr/lib/llvm-17/bin` 放最前（WSL 默认会混入 Windows 的 PATH）。`build.sh` 现在按路径静态链接 NDK libc++，并在构建后检查 NEEDED。用 `24db87d`（驱动代码等于 `cbb43fc`）出的包和 test74 比：NEEDED、导出符号相同；`regress.sh` 下原厂、test74 和新包都是 MSAA 24/24、tiles 12/12 通过。
+
+### 6.3 待适配（迁移后先做）
+
+- **设备端回归**：`tools/device/regress-prep.sh` 用设备上已有的文件准备 `/data/local/tmp/mali-g2`（测试程序和 SPIR-V 来自共享存储副本，驱动 ZIP 来自 Download 或单独 push），`tools/device/regress.sh vendor <tag>...` 跑 MSAA 和 tiles 回归，结果写到 `Download/panvk-regress/<tag>.txt`。Python 的 `test_*.py` 仍然只能在手机上跑，见下。
+
+- `tools/build_helpers.py` 第 57 行写死了 `/data/data/com.termux/files/usr/bin/clang`，要改成 NDK 的 `aarch64-linux-android31-clang`。（2026-12-09 核对：仍然是这样。）
+- `test_android.py`、`test_msaa.py`、`test_eden_compute.py` 和 `fixtures/sweep*.sh` 默认在手机本机执行测试程序（`LD_LIBRARY_PATH=/vendor/lib64...`，驱动路径 `/vendor/lib64/hw/vulkan.mali.so`）。要加一层 adb 封装：把程序、驱动和 SPIR-V 推到 `/data/local/tmp/mali-g2/`，再用 `adb shell` 执行，然后把输出拉回来。
+- **未验证**：`shell` 用户能不能直接打开 `/dev/mali0` 跑 Vulkan 测试。不能的话改用 `adb shell su -c`。2.20 的平板测试都是用 `adb shell su -c` 跑的。
+- 仓库已加 `.gitattributes`，`*.sh` 强制 LF。Windows 端不要用会把换行改成 CRLF 的编辑器保存设备脚本。
+
+### 6.4 设备操作对照
+
+| 以前（PRoot + TermuxService） | 现在（adb） |
+| --- | --- |
+| `tools/work/takeover/run.sh x.sh marker` | `tools/device/adb-run.sh x.sh [--bg]` |
+| 直接读写 `/storage/emulated/0/...` | `adb pull` / `adb push` |
+| 读 LOR 私有目录要 `nsenter -t 1 -m --` | `adb shell su -c 'cp ... /storage/emulated/0/Download/...'`，再 `adb pull` |
+| `pm install` 报 binder 错误 | `adb install -r <apk>`，签名冲突时**不要卸载** |
+| `/system/bin/getprop`、`setprop` | `adb shell getprop`、`adb shell su -c 'setprop ...'` |
+| 本地 `llvm-symbolizer` | NDK 里的 `llvm-symbolizer`，配合 `tools/artifacts/symbols/` |
+
+- KernelSU 管理器里要给 `com.android.shell` 授予 root。
+- LOR 日志在 `/storage/emulated/0/Android/data/io.github.freefrank.lostodyssey/files/logs/runtime-*.log`；驱动在应用私有目录的 `files/gpu_driver`。
+- GPU 频率：`/sys/class/devfreq/gpufreq_core/cur_freq`；kbase 调度周期：`/sys/class/misc/mali0/device/csg_scheduling_period`（默认 100 ms）。
+

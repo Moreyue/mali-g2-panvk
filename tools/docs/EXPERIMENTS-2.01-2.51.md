@@ -1,0 +1,1430 @@
+# 实验记录 2.1–2.51（2026-12-07 至 12-10）
+
+从 [HANDOFF.md](HANDOFF.md) 拆出，原文未改。章节号是稳定编号，提交说明和脚本里的“2.N”指这里。
+
+Policy marker: biblioklept
+
+### 2.1 2026-12-07 夜间自动模式（memory group 等）
+
+- **memory group**（`7767ec5`）。CSF 上普通读写 BO 默认 group 10（`PANVK_G2_MEM_GROUP`，代码默认 10，0 关闭）。图像和 TRANSFER_DST 缓冲由 vendor 分配在 group 10，storage 缓冲在 12，CPU-cached、tiler heap、着色器代码在 0。合成测试（979 MHz）：texelFetch 3.29 → 1.72 ms（vendor 1.60），写难压缩噪声 1.74 → 1.30 ms（vendor 0.84）。游戏内没有 group 开关的同场对照（见 2.2）。
+- **撤回**：`fcb1b38` 的“采样 YTR 慢”是误判，慢的是往 AFBC 渲染目标写难压缩内容，纹理采样本身与 vendor 持平。
+- **TOTK 显存泄漏**已修（`6e1d416`，WLS/TLS 全设备共享），稳定在约 1.5 GiB。
+- **工具**：vendor 命令流用 `tools/build/bin/libtrace_ioctl.so` 抓；分析用 `tools/trace_fragment.py`；分配标志从 `ioctls.jsonl` 的 nr 59 解析。
+
+### 2.2 2026-12-08 TOTK 计数器、UBO、HSR
+
+- **基准场景**：`totkbench.sh` 用 `LARECOMP_NO_LAUNCHER=1` 启动，停在标题菜单（动态背景）。2.4 把同一基准写作过场动画（见 0.5）。进游戏的输入没有解决（见 0.5）。
+- **同场对比**（979 MHz 锁频，`totkab.sh`，每次 40 s）：vendor 28.57 FPS，grp2 21.30，ytr1 19.78（ytr1 平均只有 938 MHz）。
+- **HSR 预处理（TOTK）**：`debug.mesa.panvk.g2.hsr=1/2` 生效（FRAG_WARPS_PRE_PASS 非零），但每帧只剔除约 15 万个 quad，主通道被预处理卡住约 3000 万周期。20.73 / 20.43 FPS，比不开慢。
+- **差距分布**（每帧，vendor 对我们）：GPU_ACTIVE 14.2M 对 26.3M；ITER_FRAG_ACTIVE 7.5M 对 12.5M，占差距约 41%；GPU 活跃但没有迭代器在跑的时间 4.5M 对 10.2M，占约 46%。片元全部追平也只到约 24 FPS。另一半在命令流和前端（MCU_ACTIVE 2.5 倍，CSHWIF0_WAIT_BLOCKED 19 倍），还没查清。
+- **UBO 读取**（`fixtures/tiles_ubo.frag`，每像素 N 个 vec4）：N=0/16/32 时我们 1.73 / 4.59 / 8.56 ms，vendor 1.58 / 2.10 / 3.51 ms（`fixtures/tiles-ubo-vendor-vs-grp2.txt`）。我们每次读都是一条 LD_PKA。vendor 的片元 FAU 在提交时为 0，由 GPU 执行时写入；推测是配套的 pilot 程序，未确认。按合成测试折算，TOTK 标题画面的 UBO 读约 1 ms/帧，优先级低于着色器质量。
+- **每通道固定开销**（`tools/device/tilescnt.sh`）：我们 13.2 µs/通道（去掉通道间 barrier 为 11.5 µs），vendor 5.4 µs。共享 scoreboard 当时视为有挂死风险，未尝试；2.3 后来实现。
+- **TOTK 着色器统计**：`debug.mesa.panvk.g2.dump.bin=1` 把着色器写到 `Download/panvk-bin`，用 `tools/v15_bin_stats.py` 按 `isa-v15.xml` 解码（现成反汇编器只支持 v9–v14）。标题画面片元中 MOV 占 13%（7745/59144），其中 6 成以上是给消息指令拼连续寄存器的搬移。LD_PKA 占 4.8%。
+- **进游戏**：没有解决。触屏、按键都不生效，`LARECOMP_INPUT` 的格式未知（见 0.5）。
+
+### 2.3 2026-12-08 着色器质量、共享 scoreboard、每通道开销
+
+- **RA MOV 偏好**（`261db53`）：TOTK 片元 MOV 减 31%。**FAU 常量成对**（`2d693c0`）：片元 MOV+MOV_IMM 7177 → 5326。两项在 TOTK 上都在噪声内（20.5–21.1 FPS）。片元只占 GPU_ACTIVE 的一半，发射槽少 6.5% 最多值约 3%，FPS 分辨不出来。
+- **帧时间构成**：in-flight=1 时帧时间约等于 CPU 加 GPU。vendor 28.57 FPS（35 ms）里 GPU_ACTIVE 14.5 ms，我们 21.3 FPS（47 ms）里 26.9 ms。
+- **屏障不等片元**（`PANVK_G2_VT_NO_FRAG_WAIT=1`，不安全）：约 +2%，不采用。
+- **共享 scoreboard**（`PANVK_G2_SHARED_SB`）：照 vendor 做法实现。合成每通道 13.4 → 11.6 µs（−13%），渲染结果正确。TOTK 属性开启时 21.22 / 21.21 对 20.70 / 21.42，计数器前后差在 2% 以内。当时看不出收益；2.5 起默认开。
+- **计数器里未解释的大头**（每帧，我们对 vendor）：CSHWIF0_WAIT_BLOCKED 12.7M 对 0.68M，EXEC_INSTR_CVT 2.87 倍，LS_MEM_READ_FULL 15 倍，LS_MEM_WRITE_FULL 5.7 倍，BEATS_RD/WR_LSC 3.3 倍，EXEC_STARVE_ICACHE 2.1 倍，L2_SNP_MSG_IN 24 倍，L2_RD_MSG_IN_CU 157 倍。
+- **刷新和屏障**：TOTK 每帧约 165 个渲染通道、550 个屏障，约 1600 次 FLUSH_CACHE2。vendor 每通道也有约 3 条 FLUSH_CACHE2，所以刷新条数本身不解释差距。`PANVK_G2_FRAG_IMPLICIT_INV` 和 `PANVK_G2_FLUSH_DEDUP` 在 TOTK 上都在噪声内（2.3）。
+- **屏障类型**（seq1 诊断）：几乎全是不带资源的全局内存屏障。每帧约 158 个 `M:780>780`、128 个 `M:700>80`（模拟器的纹理屏障，反馈环）、108 个 `M:10000>10000`、103 个 `M:10000>780`、14 个 `M:10000>4000`。驱动没法按资源缩小范围。
+- **最大的两个片元着色器**：`4-9c431eee`（7450 条，像是间接下标被展开成 if-else 树）和 `4-0ea21a4a`（6245 条，局部数组放在 scratch）。哪个热还没测。
+
+### 2.4 2026-12-08 帧率曲线、跨队列等待、GPU heap
+
+- **帧率曲线**：TOTK 的基准是过场动画（日志 `cutscene: presents held at 30 fps`）。前约 14 s 双方都跑满 30 FPS。t≈15 s 起 vendor 降到约 28，我们降到约 20。掉帧时我们的 GPU 映射多出一块 55296 KiB（大栈档位的 TLS）。片元 shader `tls 3024 scratch 256 spills 990 fills 2365`。
+- **跨队列等待按对拆分**（`PANVK_G2_BARRIER_SKIP_PAIRS`，只测量）：只去掉 VT 等 FRAG（x01，与 x21 一起去）有效，约 +5%。`PANVK_G2_LAZY_WAITS` 就是为了合法地拿到这部分而加的，热缓存下约 +1.7%（21.19 / 21.62 / 21.28 对 21.04 / 20.51 / 21.17）。默认关。
+- **GPU heap**：游戏的 `LARECOMP_VK_MEMFD=1` 在这颗 SoC 上不可用。把 guest heap 放进导出的非缓存内存后，原子访问报 SIGBUS；换成缓存的 system heap 又没有一致性。默认 auto 模式回退到上传路径。复核 TOTKDroid 的 `runtime/nvn/vulkan/exec.c:1660`，`stat_upload_bytes` 在分配上传区间时累加申请大小。按该指标，原厂每帧分配 34.00 MiB，PanVK 为 33.94–33.98 MiB。实际 CPU 拷贝字节数和耗时需要另测。
+- **kbase 内存导出**（修复）：可导出的分配改从 `/dev/dma_heap/system-uncached` 申请，`vkGetMemoryFdKHR` 可以用。游戏的探测结果改为 opaque 和 dma-buf 都能导出、映射（exp1）。
+- **更正**：3948dae 说的“TOTK 21 → 28 fps”是测量假象。pipeline cache 一换驱动就作废，exp2 每轮都是冷编译，基准窗口里每 2 s 跳过 1200–1700 个 draw。以后 A/B 必须先预热，并确认 `skipped=0`（1.1）。
+- **寄存器溢出的根因**：SSA spiller 之后，LCRA 还要再溢出几百轮（fs-5 395 轮，vs-1 550 轮）。修复后循环回边的 phi 直接写进槽：fs-5 的 tls 3680 → 2704，fills 2970 → 2549；vs-1 的 tls 2816 → 1904；全语料 TLS 21856 → 19680。编译时间也减半。但帧率不变（exp4：vendor 28.69 / 28.74 / 28.12，exp4 20.72 / 20.84 / 20.47，exp2 20.87，都是 skipped=0）。溢出最重的 shader 不在热点上。
+- **游戏自带 GPU profile**（`LARECOMP_GPUPROF_SLOW`，`tools/totk_gpuprof.py`）：每帧 GPU 忙碌时间 vendor 8.4 ms，我们 15.4 ms。小 pass 2.85 → 5.09 ms，大 pass 3.85 → 6.35 ms，present 0.78 → 2.02 ms，dispatch 0.50 → 1.26 ms。每个 pass 的固定开销约多 20 µs，每帧约 140 个 pass。
+- **60 fps 设置**：`files/totkrecompandroid.ini` 中 `frame_rate=60` 已开，基准场景是过场动画，游戏自己限制在 30。
+
+### 2.5 2026-12-08 同步指令的固定开销
+
+- **派发微基准**（`tools/vulkan_dispatch.c`，`tools/device/dispatchlat.sh`，979 MHz，每次派发的 GPU µs）。模式 0 无屏障，模式 2 是 ALL→ALL 屏障，模式 3 是每 4 次派发加一次模式 2 的屏障：
+
+  | 配置 | 模式 0 | 模式 1 | 模式 2 | 模式 3 |
+  | --- | --- | --- | --- | --- |
+  | vendor | 0.13 | 0.94 | 1.15 | 0.37 |
+  | 基线 | 2.9 | 6.0 | 23 | 9.2 |
+  | `QUIET_SKIP=1` | 2.9 | 6.0 | 14.5 | 7.1 |
+  | `QUIET_SKIP=3` | 2.9 | 6.0 | 8–9 | 4.9 |
+  | `DISPATCH_NOSIG=1` | 0.16 | 3.15 | 19–21 | 4.6–5.3 |
+  | 两个都开 | 0.16 | 3.15 | 4.7–5.2 | 1.45 |
+
+- **SYNC_ADD 每次约 2.8 µs**：上游每次派发后都在计算队列的同步对象上做一次 signal。屏障本身会先排空计算队列，所以这次 signal 是多余的。`PANVK_G2_DISPATCH_NOSIG` 只对应用的 `vkCmdDispatch*` 生效。
+- **只读缓存失效每次约 3 µs**。TOTK 每帧约 1600 次 FLUSH_CACHE2，分布在三个队列上。
+- **跨队列等待的代价在被等的一方**：有队列阻塞在 SYNC_WAIT 上时，计算队列每次派发多花 5–10 µs。`QUIET_SKIP=3` 把空闲队列的等待推迟到它真正需要时。
+- **TOTK 热缓存 A/B**（exp8）：`QUIET_SKIP=3` 21.81 / 21.27，关闭 20.79 / 20.76 FPS，约 +3.6%。
+- **每个 pass 的同步**（`tools/device/passlat.sh`，`vulkan_tiles` 64×64，979 MHz，每 pass µs）：
+
+  | 配置 | 无屏障 | 附件屏障 | LOR 型屏障 |
+  | --- | --- | --- | --- |
+  | vendor | 5.3 | 6.6 | 16.7 |
+  | 基线 | 13.3 | 15.3 | 33.9 |
+  | 共享 SB | 11.9 | 13.5 | |
+  | 共享 SB + PASS_NOSIG=3 | 7.0 | 11.5 | 26.3（加 QUIET=3） |
+  | 再加 LAZY 规则的 VT→FRAG 推迟 | 7.0 | 11.5 | 16.0 |
+
+- **四个开关一起**（exp11，36/36 回归）：TOTK 21.91 / 21.90 / 22.09 对 20.95 / 20.89 FPS，约 +5%，截图一致。exp12 起 `SHARED_SB`、`PASS_NOSIG=3`、`QUIET_SKIP=3`、`DISPATCH_NOSIG` 默认开启（代码默认值与此一致）。
+
+### 2.6 2026-12-08 AFBC CRC、LOAD pass、TOTK 屏障对
+
+- **AFBC 写回慢一倍是 CRC 造成的测量差**。vendor 在 AFBC 目标上开 CRC，跳过内容没变的 tile。`PANVK_G2_AFBC_CRC=1`（exp13，默认关）后，噪声 898 µs，tiles.frag 1850–1903 µs，与 vendor 持平。TOTK 上开 21.86（skipped=17）、关 22.17 / 22.14。游戏画面每帧都在变，CRC 只增加开销，保持关。
+- **LOAD pass**：我们 13.8 µs/pass（vendor 6.3）。多出来的是 `cmd_init_render_state` 给每个 LOAD pass 加的“附件写→片元采样读”屏障，它排空片元队列并失效纹理缓存。TOTK 有 77% 的颜色 pass 和 92% 的深度 pass 是 LOAD。
+- **TOTK 的屏障对**（`MALI_G2_TILES_TOTK_BARRIER=1`）：vendor 每 pass 6.4–6.6 µs，与无屏障相同。我们 17.6 µs（CLEAR）、19.9 µs（LOAD）。
+- **vendor 的做法**：片元队列两个 pass 之间没有 FLUSH_CACHE2，只有 `SHARED_SB_DEC`。RUN_FRAGMENT2 的 `FLAGS_3` 是 `IRD serialize = Image region`，第一个 pass 还带 `IRD tile writeback wait`。IRD 缓冲指针是本 pass 所有输出缓冲的地址。推测硬件按图像区域让后面的读等前面的写回。见 2.7。
+
+### 2.7 2026-12-08 IRD（`PANVK_G2_IRD`）
+
+- **位的含义**：位 0 每个 pass 填 IRD_BUFFER_POINTER_0..10 和 `FLAGS_3 = Image region`。位 1 让只在片元之间排序的屏障不排空片元队列，目标相同的 pass 才跳过。位 2（=7）不检查目标，和 vendor 一样，**不安全**。位 3（=11）目标不同且只有一个任务在途时，用 `IRD tile writeback wait` 代替排空。位 4（=27）见 2.11。
+- **正确性**：`tools/vulkan_ird`（RAW、WAR 两种模式）。RAW 在没有屏障时 IRD 也正确。WAR 下 vendor 在 TOTK 式屏障上也会错，所以 exp15 起位 1 加了同目标检查。回归 36/36。
+- **TOTK**：每秒约 4200 个 pass、1.1 万次屏障，但每个 pass 的目标都和前一个不同。所以 IRD=3 只是把排空挪到下一个 pass 开头，帧率 22.0 对 21.7–22.2，没有收益。位 3 之后 `wb` 约 2700/s，`diff`=0。exp17 三对交替测试 22.40 / 22.43 / 22.66 对 22.08 / 22.14 / 22.04（+1.9%）。
+- **LOR**：2.7 写时还没测。2.10 的 LOR 对比两边都开着 `ird=11`，不能算作 IRD 的收益。
+- **GPU profile**（`LARECOMP_GPUPROF_SLOW=1`，exp19）：IRD=11 时小 pass 4.63 → 4.14 ms/帧。
+- **`BARRIER_SKIP=2` 的 24 fps 不是 IRD 的上界**：它包含不安全的修正，IRD 只能拿到其中一部分。
+
+### 2.8 2026-12-08 dma-buf 导入的 memory group、线性目标
+
+- `PANVK_G2_IMPORT_GROUP`（默认 0）：设 10 时 kbase 接受。TOTK 22.21 / 22.52 对 22.11 / 22.00，present 1.78 对 1.95 ms，看不出收益。
+- `vulkan_tiles` 线性颜色目标（`MALI_G2_TILES_RENDER_LINEAR=1`）：tiles.frag 线性 vendor 710、我们 636 µs；写噪声线性 vendor 94、我们 325 µs。vendor 写噪声几乎不随格式变，多半是对每帧相同的内容做了 CRC 跳写回。
+
+### 2.9 2026-12-08 屏障只读缓存失效按目标阶段（`PANVK_G2_INV_BY_STAGE`）
+
+- **原因**：`collect_cache_flush_info` 只按子队列的阶段过滤目标访问，不看屏障本身的目标阶段。TOTK 那对屏障的目标只有片元阶段，但 VT 和计算队列也各发一次 FLUSH_CACHE2。
+- **改法**（c20cfff）：目标访问按 `子队列阶段 & 屏障目标阶段` 过滤；HOST 相关的维护不变。
+- **结果**：passlat 11.47 → 8.35 µs（vendor 当天 4.97）。TOTK 开 22.91 / 22.68 / 22.76，关 22.47 / 22.73 / 22.40（约 +1%）。正确性：vulkan_ird 和回归 36/36 通过。
+- 默认值后来改为 1（2.11）。
+
+### 2.10 2026-12-08 时间戳查询链只在推迟过时间戳时遍历
+
+- **原因**：`CmdEndRendering` 只要命令缓冲写过时间戳查询就遍历 `render.ts_chain`，在三个子队列上各一次。LOR 每帧在 render pass 外写时间戳，这条链每个 pass 都是空的，却要白走一遍。它还让计算子队列失去“静默”状态，于是 FRAG 多等一次。
+- **改法**：新增 `deferred_timestamps`，只有 render pass 内写、且推迟到 pass 结束的时间戳才置位。**没有开关。**
+- **结果**：passlat TOTK 屏障加 LOAD 9.60 → 6.37 µs（vendor 6.33）；无屏障 6.82 → 6.26。LOR 型屏障 15.65 → 15.78（vendor 16.61）。
+- **LOR 1.2.0 游戏内**（`lorbench.sh`，979 MHz，同一存档，两边都开 `ird=11` 和 `inv.by.stage=1`，交替三轮）：exp21 29.69 / 29.63 / 28.82 对 exp20 25.26 / 27.29 / 25.53，约 +13%。这是本节的收益，不是 IRD 的。
+
+### 2.11 2026-12-08 默认值、LOR 1.2 屏障对、LOR 的纹理特化
+
+- **默认值**（1dc9adf、0b6ce75）：`PANVK_G2_IRD` 默认 11，`PANVK_G2_INV_BY_STAGE` 默认 1。设 0 关闭。TOTK（exp23，979 MHz，交替三轮）：默认 21.64 / 21.70 / 21.38，属性设 0 为 20.65 / 20.08 / 20.70，约 +5%。回归 36/36。
+- **LOR 1.2 的屏障对**：每个 pass 之间是 `700>1780 : 500>fa0`，紧接 `1780>700 : 1520>780`。dst 里的 TRANSFER 让计算子队列等 FRAG，所以第一个屏障里 FRAG 有等待者，IRD 放宽走不到。`MALI_G2_TILES_LOR2_BARRIER=1` 复现这一对。
+- **IRD 位 4**（3725fec，`PANVK_G2_IRD=27`，默认关）：第一个屏障有等待者时也放宽。passlat 屏障 18.50 → 9.48 µs/pass，但游戏里不快。LOR 默认 28.40 / 28.14 / 26.53，`ird=27` 27.14 / 27.47 / 29.68，看不出差别。TOTK 默认 21.99 / 22.04 / 21.80，`ird=27` 21.29 / 21.41 / 21.27，慢约 3%。
+- **纹理特化（LOR 计数器的主要原因）**：LOR 为每个 pipeline 异步编译一份用 specialization constant 特化的纹理 info 版本。编好之前 draw 用的是通用版本，`XeDecodeTexture` 的全部 CSEL 都在。原厂在 77 s 时 1628 个变体全部编完（cv.log），我们到 114 s 只编完 452 / 1699（cx.log）。Mesa 在 Android 上默认不开磁盘 shader 缓存，`lorbench` 用 force-stop 结束 LOR，所以每次启动都要重新编译。exp26 把磁盘缓存放到应用目录，结果没有记录（见 0.5）。
+- **LOR 的计数器**（按三角形归一，窗口 37.1 fps）：GPU_ACTIVE 1.44 倍，片元线程 1.34 倍（多出的基本是 late-ZS kill，LZS_TEST 2.1 倍），指令发射 2.05 倍（CVT 2.5、LD_PKA 2.6、SFU 2.6、LS 读 3.6）。同样的负载放到 `vulkan_tiles` 里两边一样（2.11 的合成对照）。差距来自 LOR 在两个驱动上实际执行的工作量，不是 tiler。
+- **early-ZS 直方图**（LOR，约 34 万次 draw）：Force Late 的只有写深度的 shader，约 6%，这是 Xenos shader 真的导出了 `oDepth`。原厂写深度的片元 shader 有 40 个（共 3812），我们 32 个（共 3851），判定逻辑一致。
+- **shader 结构**：LOR 用 push constant 里的设备地址读常量（`RawBufferLoad`）。`XeDecodeTexture` 的 gamma 分段解码每次采样都算，被 `nir_opt_peephole_select` 全部拍平。原厂静态指令数和我们差不多（1.03 倍）。
+- **`PAN_G2_UNIFORM_IF=N`**（默认 0）：条件 uniform、分支体至少 N 条指令的 if 不拍平。N=8 时回归 36/36；LOR 每三角形指令发射 −10%、DIVERGED 减半、SFU −29%，但每三角形 GPU_ACTIVE 不变（1.01）；LOR 帧率 29.74 对 29.84，TOTK 21.42 对 21.49。算术不是瓶颈，保持关闭。
+
+### 2.12 2026-12-08 LOR 的 late-ZS、拷贝和深度预载
+
+- **完全特化、缓存预热后**（cnt26，按三角形归一）：光栅化 quad 1.23 倍，TEX_FILT 1.23 倍，TIB 写入 1.20 倍，BLEND_ISSUE 1.01 倍；LZS_TEST 2.07 倍，LZS_KILL 2.17 倍，FRAG_PTILES 1.48 倍。每帧多约 2.2 M 个 quad，各做一次纹理读取和一次 late-ZS，但不出颜色。
+- **`PANVK_G2_ZS_EXP`**（默认 0，不安全）：写深度的 shader 保留 early kill。LOR 写深度的 draw 都是 `depth_layout=ANY`、LEQUAL，位 0 不生效。位 1 时 LZS_TEST 不变，但 late-ZS 仍然存在，没有确认它真的生效。
+- **copy_image**：LOR 每帧有几次 RGBA16F AFBC 图的子区域拷贝。单次拷贝和原厂持平（1920×1280 我们 289–293 µs、原厂 267–328 µs），不是差距来源。`PANVK_G2_SKIP_OPS` 跳过 clear 会让游戏内容变掉，不能用来分账。
+- **深度预载**（`PANVK_G2_ZS_PRELOAD`，默认 0）：v15 上 ZS 预载 frame shader 原来用 `PREPASS_ALWAYS`，每个 tile 都跑。1 用 `PREPASS_INTERSECT`，2 用 `INTERSECT`，只预载有图元的 tile。exp30 的深度 LOAD 正确性（D32S8、D24S8、D32，有无 scissor）三种模式都通过，回归 36/36。按三角形归一，光栅化 quad 216 → 172（原厂 175），LZS_TEST 84 → 40（原厂 40.5）。帧率不变：LOR 默认 28.10 / 29.80，开关 28.22 / 28.52；TOTK 默认 21.81 / 22.50 / 21.97，开关 21.63 / 21.70 / 21.83。默认保持关闭。
+- **片元没有寄存器溢出**：exp29 的 diag 里 44 个 FS 的 `tls=0`，只有 7 个 VS 有 TLS。所以多出的 LS 读是常量读取，不是溢出重载。
+- **对齐 quad 后的剩余差距**（原厂 cv 对 exp30 `zs.preload=1`，每帧）：GPU_ACTIVE 1.60 倍，FRAG_ACTIVE 1.60 倍，指令发射 1.98 倍（CVT 2.33、FMA 1.65、SFU 2.60），LS_MEM_READ_SHORT 3.61 倍，EXEC_STARVE_ICACHE 4.04 倍，EXEC_MSG_STALLED_LSC 7.6 倍。纹理操作数 1.04 倍，片元线程 1.0 倍。
+- **BDA 常量读取**（2026-12-09，`fixtures/tiles_bda.frag`，`device/bdabench.sh`，979.2 MHz，1920×1308，9 pass，两轮）：N=0/16/32 时原厂 1.77 / 1.60–1.90 / 2.41 ms，exp30 1.81–1.91 / 2.85 / 5.06 ms。UBO 版本原厂 N=16/32 为 1.58–1.85 / 2.37 ms，exp30 为 2.71–2.78 / 5.02 ms。原厂每多 32 个 vec4 约加 0.65 ms，我们约加 3.2 ms（文档原数，约 5 倍）。用 `MALI_G2_TILES_BINDING` 时计算 shader 必须用 `tiles_sample_b2.comp.spv`，否则原厂驱动 page fault。
+
+### 2.13 2026-12-09 push constant 指针常量预载进 FAU（`PAN_G2_BDA_PUSH`，默认 0）
+
+- **做法**：编译时把“64 位 push constant 指针 + 常量偏移”的全局读取改成读 FAU 字（`g2_promote_bda_consts`），draw 时命令流把值批量拷进本 draw 的 FAU 缓冲。开关位：位 0 片元、位 1 顶点、位 2 允许分支里的读取。
+- **LOR 地址形式**：`pack_64_2x32_split(iadd(lo, imm), hi)`。exp34 起能识别。诊断中片元 86.5 k 次全局读取里 77.6 k 被提升；顶点 103 k 里 50.7 k 被提升。
+- **合成测试**：`bdabench` 每像素 16 个 vec4 从 2.80 ms 降到 1.4–1.9 ms，与原厂持平。
+- **LOR 结果：不提升**。LS_MEM_READ_SHORT 减少 38%，但每 tile 片元耗时不变；MCU_ACTIVE、TILER_ACTIVE 多约 60%（每个 draw 前的拷贝和两次 LS 等待拖慢顶点和 tiler 队列）。帧率 A/B（60 s，两轮）：默认 26.57 / 29.96，`=3` 28.22 / 27.40，`=7` 24.88 / 27.81，都在噪声内。没有 device lost 或 page fault。
+- **结论**：常量读取不是 LOR 片元的瓶颈，保持默认关闭。
+- **测量注意**：原来的合成计数器是在程序跑完后才抓的，抓到的是 Wallpaper Engine 的后台负载，已作废（见 1.1）。A/B 前还要确认 `building=0`。
+
+### 2.14 2026-12-09 LOR 原厂基线、tile 数、AFBC CRC、BDA 复测
+
+- **原厂基线**（vc，979.2 MHz，同一场景，每帧三角形 31.6 万，两边一样）：59.7 fps，每帧 GPU_ACTIVE 16.4 M 周期（16.8 ms），core 负载 99%。我们 26.2 M（26.7 ms），帧间隔 32–38 ms，GPU 空闲 20–30%，core 负载 71–94%。原厂有 FRAG_QUADS_HSR_BUF_EZS_UPDATE 和 FRAG_MAIN_PASS_STALLED_BY_PRE_PASS，我们是 0。
+- **FRAG_ACTIVE 不是工作量**：FRAG_ACTIVE ÷ ITER_FRAG_ACTIVE 我们 14.9，原厂 14.6（16 个核）。它基本是片元迭代器墙钟时间乘以核数。
+- **每帧 pass**（`lor-pass34.log`，诊断开，4.8 s 内 107 帧）：每帧约 113 个渲染通道，按 16×16 算渲染区域合计 77 万个 tile。主要是 1920×1308 和 1920×1280 的颜色、深度 pass，另有 3408×2272、1760×1792 的深度 pass 和若干小图（工具 `tools/work/passstat.sh`）。
+- **tile 数来源**：G2 登记的 tile buffer 为 32 KiB，RGBA16F 目标得到 2048 px 的 tile；原厂用 4096 px。`PANVK_G2_TIB_SIZE=65536` 后，`vulkan_tiles` 的 PTILES 从原厂的 1.79 倍降到 0.97 倍，输出一致。LOR 每帧 PTILES 29.4 万 → 19.7 万（原厂 19.6 万），但 FRAG_ACTIVE 0.98、GPU_ACTIVE 0.99，时间不变。保持默认 32 KiB。
+- **AFBC CRC 在 LOR 无效**（k0 对 k1）：每帧 PTILES、TIB 写入、L2 外部写都是 0.98–1.00。
+- **BDA 复测**（exp34b）：`bda.push=1` 与 0 对比，LS 读 0.55，FRAG_ACTIVE 0.99，GPU_ACTIVE 0.98。帧率的顺序偏差大于差距（每轮都是先跑的偏快）。
+- **`gpufreq_top`**：governor 是 `userspace`，由 perfflinger 管理。sysfs 标称值原厂约 979 MHz，我们 238 MHz，但 GPU_ACTIVE × fps 说明 238 只能当标称值看。锁 top（ot1）后计数器没有变化。
+- **64 KiB 帧率**（t 组，轮换顺序）：开 30.29 / 26.88 / 28.18，关 29.80 / 26.84 / 29.81，无差别。
+- **变频敏感度**（只改我们自己的 core 频率）：748.8 对 979.2 MHz（频率比 0.765），每帧 ITER_FRAG_ACTIVE 周期 0.91–0.93，GPU_ACTIVE 0.90–0.93，TILER_ACTIVE 0.71–0.82，顶点 COMPUTE_ACTIVE 0.67–0.78。片元大部分随 core 时钟走，tiler 和顶点更多受别的因素限制。
+- **排除项**（2.26 更正：这些摆动是 DDR 频率造成的，GPU_ACTIVE 会跟着动 13–16%）：我们自己几轮之间 EXEC_STARVE_ICACHE、EXEC_MSG_STALLED_LSC、顶点 COMPUTE_ACTIVE、TILER_ACTIVE 摆动约 25%，但每帧 GPU_ACTIVE 不动，所以它们不是片元时间的瓶颈。默认配置五次抓取 GPU_ACTIVE 为 26.2–27.4 M/帧。
+- **CPU 采样**（`simpleperf`，15 s）：驱动只占 LOR 进程 CPU 的 7%。GPU CmdProc 约 0.3 个核，Guest Main 约 0.35 个核，没有线程跑满。
+- **帧间空档**：在途数为 1 时，帧时间约等于 CPU 段加 GPU 段。原厂 GPU 时间约等于帧间隔，CPU 和 GPU 完全重叠。
+- **按 pass 归因**（exp35，`PANVK_G2_FRAG_SKIP=W*10000+H`，只测量）：x0 的片元迭代器 23.6 M 周期（每帧）。1920×1280 跳过后 −6.8 M（−29%），PTILES 只少 15%；3408×2272 −3.7 M（−15.5%），quad 只少 3%；1760×1792 深度 −4%；720×853 −3%。1920×1308 跳过后三角形只剩 23%（游戏逻辑变了），不能用。
+- **空档两种状态**（`obs.sh`，每秒采样）：26.5 fps 时 core 负载约 70%，`gpufreq_usage` 979 行每秒加约 110；29.8 fps 时负载约 82%，那一行不变。哪次启动落在哪种状态，原因在 2.20 查明。
+
+### 2.15 2026-12-09 差距集中在 LOR 自己的全屏后处理 shader
+
+- **按 pass 类对账**（exp35 对原厂 vc，每帧）：我们比原厂多 8.58 M 个片元迭代周期。跳过 3408×2272 少 3.66 M，跳过 1920×1280 少 6.78 M，两类合计是多出部分的 122%。这两类也占了多出的发射指令约 87%、SFU 约 113%、LS 读约 88%、CVT 约 60%。
+- **这两类用的 shader**（exp37，`device/passstat2.py`）：1920×1280 RGBA8 每帧 7 个 pass，5 个是 128 字节的小 shader，另外是 17664:64 和 18176:48。3408×2272（交换链尺寸，非 AFBC）每帧 2 个，18176:48 和 1408:32。960×640 RG32F 用 37376:48。
+- **shader 内容**：fs-3、fs-4 的参数块是 projection、extent、raster、radius、strength、mode、debugView。每像素 32 次 texelFetch，每次采样前都在小 if 里重新读 UBO 的 extent，算 1/extent。fs-4 的 106 次 UBO 读里 95 次和别处重复。原厂把只依赖 uniform 的计算放进 pilot shader，每个 draw 算一次。
+- **`PAN_G2_HOIST`**（默认 0，位 0 片元、位 1 其它阶段）：把不发散、来源都在入口块的 uniform 读取和 ALU 提到入口块，再 CSE。replay 字节：fs-4 18176 → 15616，fs-3 17664 → 15488，fs-2 37376 → 34048，fs-1 18176 → 17920。
+- **LOR 结果：不提升**（exp39）：GPU_ACTIVE 1.016，ITER_FRAG_ACTIVE 1.015，指令发射 1.017，LS 读 0.79，但 DIVERGED 1.63、SFU 1.15。帧率：默认 27.88；开关 30.69 和 27.93，在 2 fps 波动内。保持关闭。这些 shader 慢，不是因为重复算 uniform。
+- **合成对照注意**：`vulkan_tiles` tiles.frag，LOAD，9 pass。1920×1308 我们 1.6–2.0 ms、原厂 1.4–1.8 ms；3408×2272 我们 8.1–8.4 ms、原厂 4.6–4.8 ms。每 pass 要读一张同尺寸纹理再写回，3408×2272 下完全受带宽限制，所以这个差距不能直接当成 LOR 的原因。
+- **工具**：`tools/build_helpers.py` 的 `build_android_replay` 可以链出 `replay_nir_android`，推到平板用 `BIFROST_MESA_DEBUG=shaders` 看最终 MIR。
+
+### 2.16 2026-12-09 寄存器需求刚过档位（`PAN_G2_RA_TIGHT`，默认 0）
+
+- **需求**（`PAN_G2_RA_STATS` 打印的 `demand=`）：fs-1 33（分到 48 档）、fs-2 42（48）、fs-3 49、fs-4 49（64）、fs-30 57（64）。
+- **`PAN_G2_RA_TIGHT=N`**（dbd8244）：片元需求在 (32, 32+N] 或 (48, 48+N] 时封顶再编一次，溢出不超过 4N 条才换用。离线 N=4：fs-1、fs-39 从 48 降到 32；fs-6、fs-15、fs-18、fs-20 从 64 降到 48（每个多 32 字节 TLS）；fs-3、fs-4 硬压要 180 条以上回填，自动放弃。
+- **另一种 RA 前排序**（d1479fd，`g2_sched_mode=1`）：超过 32 个寄存器的片元再编一次，取档位低的。两种排序一起用时 N=4 下 10/50 个降一档，没有升档。
+- **平板结果**（exp42，979.2 MHz，计数器按 fps 归一到每帧）：全部片元声明 64 时 GPU_ACTIVE 0.98，ITER_FRAG_ACTIVE 0.99，`EXEC_WARP_REG_BLOCKS_3_5` 变为 ×3.75，说明开关生效。RA_TIGHT=4 时 GPU_ACTIVE 1.00，ITER_FRAG_ACTIVE 1.01，出现溢出读写。fps（t0 25.79、r64 26.44、t1 29.68、t0b 26.86、t1b 26.50）在噪声内。**RA_TIGHT 保持关闭。** r64 下仍有 55% 的片元 warp 停在最低档，来自 frame shader（`panvk_vX_cmd_frame_shaders.c:253`，没被 `PANVK_G2_FS_REGS_MIN` 覆盖）。
+- **vulkan_tiles fetch32 / samp32**（render_median，9 pass）：1920×1280 我们 3.0–3.2 ms，原厂 2.75–2.9 ms；3408×2272 我们 8.9–9.1 ms，原厂 7.5–7.7 ms。fetch 和 samp 差不多。这组不能用来判断 shader 质量（见 1.1）。
+
+### 2.17 2026-12-09 两类慢 pass 是两种问题；平板测试暂停，转离线检查
+
+- **用户决定**：平板测试先停，改做离线开发和逻辑验证（2.18）。2.20 已恢复平板测试。
+- **数据**（每帧，计数器 × 316000 / 三角形数；跳过某类 pass 后减少的量）：
+
+  | | 1920×1280 | 3408×2272 |
+  |---|---|---|
+  | ITER_FRAG_ACTIVE | −6.74 M | −3.68 M |
+  | 发射指令 | −284 M（原厂整帧 380 M） | −73 M |
+  | 发射 ÷ EXEC_CORE_ACTIVE | 2.68 | 1.24 |
+  | 外部读 / 写 | −48% / −60% | −1% / −12% |
+  | L2_EXT_W_STALL | −4% | −43% |
+
+  整帧的发射 ÷ EXEC_CORE_ACTIVE：我们 2.24，原厂 1.81。
+- **含义**：1920×1280 类是指令发射打满，描述符层面的开关（纹理 interleave、预载 kill 模式、TE、dithering）救不了。跳过的线程里每线程只有 3.1 次纹理采样、34.5 条指令，说明 32 次采样的路径大多被分支跳过。下一步要代入实际 UBO 值。3408×2272 类是唯一的线性颜色目标（交换链，gralloc NO_AFBC），在等写侧 L2 停顿（每条写消息约 12 次写查找，别处约 3.2）。
+- **外部内存不是瓶颈**：每帧外部读写 1.35 倍，与线程数 1.35 倍一致。
+- **未测的描述符差异**（子代理排查，原厂描述符来自合成抓包，LOR 没有原厂描述符抓包）：
+  1. 纹理描述符 `Texel interleave`：我们 AFBC 纹理全是 true（`lib/pan_texture.c:1346`、`:1409`），原厂 25 个全是 false。
+  2. 3408×2272 线性目标（见上）。
+  3. 颜色预载 kill 模式：我们 FORCE_EARLY（`panvk_vX_cmd_frame_shaders.c:722-725`），原厂 Weak Early 且允许被 kill。
+  4. Transaction elimination 覆盖：FRAG_TRANS_ELIM 原厂 73.5k，我们 20.8k（`pan_desc.c:120`、`panvk_image.c:499`、`:513`）。预期时间收益小。
+  5. FBD/RT 标志：我们每个 RT 都开 dithering（`pan_desc.c:1125`、`:1147`），原厂关。原厂开 blend 的 Inf/NaN/负零抑制。
+- **`TEX_CFCH_NUM_DIRECT_PATH_OPERATIONS`**：fetch32 合成里两个驱动都是 0，所以不是 texelFetch 编码造成的。要看慢 pass 的输入纹理是线性还是 u-interleaved。
+
+### 2.18 2026-12-09 离线审计：对照上游 panvk、逻辑检查、理论优化
+
+**本节的改动只做过编译和主机 replay。平板检查单的第 1、4 步已在 2.20 执行，其余仍未做。**
+
+- **上游对照**：导入点约为上游 `3e7b0b6313`（2026-10-16），对照到 `65315b5`（2026-12-09），其间 264 个提交改 `src/panfrost`。上游的 Kraid（Rust）编译器不支持 arch ≥ 15，Android 构建也没有 Rust。结论：按需把单个 pass 移到我们的 C 后端。
+- **已移植（默认生效）**：`37a0836` 编译器 5 个（`45ea3ed8c`、`763ae2afa`、`4be8828ef`、`ea40598a6`、`13ebbc00a`）；`32100ca` panvk 12 个（`ec7b2f322`、`75217eabf`、`0a65740a9`、`e90d50892`、`c1584b1bb`、`0ac3efa9f`、`c309b6126`、`fc930002f`、`087e1fe4e`、`25e1e2397`、`a2de3317a`、`13835ddc2`）；`151c40e`：`aa0c65155`、`1fe05a796`、`bf4721021`。`37a0836` 的提交说明写 replay 输出不变，但实际 fs-8、fs-23、fs-28 里部分 `TEX_SINGLE` 多了 `.skip`，这是 helper 依赖修正的预期结果。
+- **未移植**：`141f953e8`（tiler OOM 时保留 FBD）、`63454ef4e`（inline uniform block 跨 binding）、`764198392`/`8222022a7`（maxUniformBufferRange 2 GiB）、`332f1a891`（blend shader 的 sample_id）、`a0d593804`（compute max_threads，`STATUS-2026-10.md:506` 记过相关闪退，不能默认开）。
+- **本地修复（默认生效）**：编译器缓存 key 漏了 `PAN_G2_RESCHED`、`PAN_G2_SSA_SLACK` 且被截断（`151c40e`）；不支持几何着色器时 `maxGeometryShaderInvocations` 报 1，改为 0。
+- **未修的逻辑问题**：列表全文在快照 2.18 节。要点见 0.5。
+- **新增开关（默认关）**：
+  - `PANVK_G2_WSI_AFBC`：交换链不再向 gralloc 要 linear。2.20 测过，LOR 上无效。
+  - `PAN_G2_PRELOAD_DIRECT`：v15 片元输入在 r0–r4，开头的 MOV 省掉，blend shader 的颜色输入挪到 r8–r15，片元 shader 全程保留 r1。LOR 50 个片元 shader 中开头的 MOV 是 2–3 条/个（静态估算占 CVT 的 14–21%）。主机 replay 全部编过。2.20 测过 LOR 帧率，无收益。
+  - `PAN_G2_FUSE_CSEL`：`m = FCMP/ICMP(a, b)`、`d = CSEL.eq(m, 0, x, y)` 且 m 只用一次时并成 `CSEL.cmp`。LOR 50 个片元 shader 静态指令 107216 → 87520，但两类慢 pass 的 shader（fs-1、fs-2、fs-3、fs-4）几乎不变。
+- **FAU 规则（结论：不做）**：Kraid 说 v14 起一条指令可读两个 uniform 槽，但 `2d693c0` 已经做了同一条指令的常量合并。真正起作用的是“零也占一个 FAU 字”，3245 处修补。v15 上没有证据说零可以不占。
+- **未测的性能线索**（都要平板）：交换链和 AHB 图像被强制 linear（`panvk_android.c:430-448`、`panvk_physical_device.c:561-563`）；深度/模板带 mip 或数组时不用 AFBC（`panvk_image.c:241`，原因未记录）；tiler hierarchy mask 写 0（上游注释说硬件当成 0xAC，v15 未验证）。
+- **原厂 shader 对照**：`tools/v15_trace_shaders.py` 解码了 52 个原厂 shader（2896 条指令，样本小）。片元 shader 开头没有搬寄存器的 MOV；`CSEL.u32` 有 245 条（共 346 条 CSEL），原厂把整数比较并进了 CSEL；698 条读 FAU 的非消息指令里没有一条读两个 uniform 槽。
+- **检查单**（平板回来后执行，用当时的 HEAD 重新构建，不用 exp43–exp54）：
+  1. 正确性回归 `fb1741a` 对当前 HEAD。**2.20 已完成**，见 2.20。
+  2. `PAN_G2_PRELOAD_DIRECT=1`：回归、logic op（blend shader）、MSAA、多 RT、alpha test，再测 LOR 帧率和每帧 `EXEC_INSTR_CVT`。**2.20 完成了回归、logic op、LOR 帧率；MSAA、多 RT、alpha test 未记录。**
+  3. `PAN_G2_FUSE_CSEL=1`：回归加 LOR 画面，确认 `CSEL.f32` 结果，再看计数器。**2.20 完成了回归和 LOR 画面；`CSEL.f32` 结果未记录。**
+  4. `PANVK_G2_WSI_AFBC=1`：**2.20 完成。**
+  5. IRD 乒乓测试（渐变加 `1-uv` 采样，3 个 pass 来回，对 IRD=3）；SHARED_SB（`PANVK_G2_TILER_MAX_CHUNKS=8`，300 个以上无屏障 pass）。**未做。**
+  6. 2.17 的未测差异清单；fs-1、fs-3 的实际 UBO 值。**未做。**
+
+### 2.19 2026-12-09 补充审计：队列、kbase kmod、间接 draw、延迟等待（离线）
+
+- **已修（默认生效，无开关）**。前两项 2.20 已在平板验证；第三项只在 `PANVK_G2_LAZY_WAITS=1` 时有效，未在平板验证：
+  - `d0635cf` kbase 同步对象归属。完成回调现在只标记代号没变的对象（`ks_obj.gen`）。原来，应用每帧复用同一个 semaphore 时，present 导出的 sync file 会是 −1，合成器不等 GPU。
+  - 间接 draw 之后，`VS_PUSH_UNIFORMS`（顶点 shader 用 first_vertex、base_instance 时）和 `VB`（按 draw 复制了描述符时）标脏。
+  - 屏障里 signal 之前冲掉本子队列挂着的延迟等待。只在 `PANVK_G2_LAZY_WAITS=1` 时生效。
+- **未修，默认路径**：列表见 0.5 和快照 2.19。
+- **未修，开关默认关**：`PAN_G2_BDA_PUSH` 每个 draw 都重新分配并拷贝（旧值和 bit 2 越界保护两条已在 2.37 修）。`ks_transfer` 没有带 `external`。
+- **测不出的**：事件线程从 seqno 到位到 `csf_wait` 返回的延迟（见 0.5）。
+
+### 2.20 2026-12-09 平板回来：2.18 检查单第 1、4 步
+
+- **驱动**：exp55 = HEAD `9a62abf`。基线用平板上已有的 exp42（`fafc349`），它和 `fb1741a` 只差默认关的 `PANVK_G2_FS_REGS_MIN`。平板无线调试端口换成 34275，`st-send.sh`、`tablet-st-scan.sh` 已改。
+- **回归**（`work/chain-exp55.sh`）：exp42 和 exp55 都是 36/36。dmesg 无 page fault 或 reset。
+- **2.19 的两个用例都能抓到原问题，修复后通过**：
+
+  | | exp42 | exp55 |
+  |---|---|---|
+  | `vulkan_draw … instbase` | FAIL，128/256 像素对，中心蓝 | PASS 256/256 |
+  | `MALI_G2_COMPLETION_REUSE=1 vulkan_completion … 16 64 1048576`（两次） | FAIL，early=64/64 | PASS，early=0，overlapped=64 |
+
+  exp42 上每帧复用 semaphore 时，第二次导出的 sync file 每帧都是 −1。
+- **编译器开关的合成正确性**（`work/chain-syn55.sh`，exp55）：`PAN_G2_PRELOAD_DIRECT=1`、`PAN_G2_FUSE_CSEL=1` 各自回归 36/36；`vulkan_draw` 的 texture、vertex_store、fragcoord、drawid、instbase 全过；`MALI_G2_TEST_LOGIC_OP=1` 三种设置都过。LOR 结束画面三种设置都正常。没测到 MSAA 加 blend shader、多 RT。
+- **`vulkan_draw` 的 native、texture_native、texture_ahb 模式**在 `adb shell su -c` 下卡在 `AHardwareBuffer_allocate`（exp42 也一样），是运行环境问题，不是驱动问题。
+- **`PANVK_G2_WSI_AFBC=1`**（`work/chain-afbc55.sh`）：LOR 的 10 个交换链 buffer 全是 `3408x2272 format 37 modifier 0x0 row pitch 13632`，去掉 NO_AFBC 后 gralloc 照样给 linear。没有拒绝，没有警告。对 LOR 没有作用。
+- **LOR 帧率分两种状态**，A/B 必须分组。`busy979≈10%` 的轮次约 27 fps，`busy979=0.0%` 的约 30 fps。哪一轮落在哪种状态与驱动、开关无关。979 MHz 锁频，采样窗口内 building 都是 0：
+
+  | | 慢状态 | 快状态 |
+  |---|---|---|
+  | exp42 | 28.14 / 27.88 / 27.77（另一轮 33.33 离群） | 29.84 / 29.91 |
+  | exp55 | 26.85 / 26.77 / 26.79 / 27.68 / 25.89 / 27.90（均值 26.98） | 29.83 |
+  | exp55 + PRELOAD_DIRECT | 26.89 / 28.18 / 26.78 / 26.85 | 29.98 / 29.97 |
+  | exp55 + FUSE_CSEL | 27.21 / 28.24 / 27.07 / 26.95 / 27.42 | 30.27 |
+
+- **两种状态来自 CPU 频率，不是 GPU 下电**：
+  - GPU 电源策略（exp55，都只测量，跑完恢复）：`power_policy=always_on` 30.18 / 27.73 / 28.32；`idle_hysteresis_time` 5 ms 28.45 / 27.33 / 29.88；`mcu_shader_pwroff_timeout` 5 ms 29.94 / 29.93；两者都 5 ms 28.01 / 28.00；默认 26.63 / 26.80 / 29.94 / 27.82 / 29.92。都不能稳定进入快状态。
+  - CPU 采样（`chain-st55.sh`）：LOR 的线程在 4–7 号核（policy4，硬件上限 3.69 GHz）。26.7 fps 的轮次 policy4 平均 556 MHz（最低档），28 fps 的轮次 810–1120 MHz。在途数为 1 时 CPU 线程多半在等 GPU，负载看起来低，调频器就把这簇压在最低。
+  - 锁 policy4 下限（`chain-cpu55.sh`）：默认 27.74 / 27.96 / 29.82；1.4688 GHz 32.42 / 30.67 / 30.67；2.1312 GHz 31.64 / 31.73 / 31.62。只要不停在最低档就有约 +10%，再往上没有差别。perf HAL 会动态改 `scaling_min/max_freq`，写这两个值只适合测量。
+  - 原厂对照（`chain-vst55.sh`）：原厂 59.07 / 59.61 fps，policy4 平均 2428 / 2671 MHz，GPU util 94–99%，还有一个 `mali-compiler` 线程常驻 30–45%。两种驱动下 LOR 都没有 hint session，原厂的高频来自更高的帧率和后台编译线程，不是 ADPF。
+  - LOR 的线程（`work/thcpu.sh`，10 s）：`GPU CmdProc`（提交和 present，37%）、`Guest Main`（36%）、`Guest 82beca90` 几个、`Guest 82cc4d98`（20%），全在 4–7 号核。驱动直接见到的只有 `GPU CmdProc`。
+- **`PANVK_G2_ADPF=<fps>`**（默认 0，6a07418）：打开后，给调用提交和 present 的线程建 hint session，每次 present 按 1/fps 的目标上报帧间隔。`PANVK_G2_ADPF_THREADS=<k>`（默认 0，最多 6）每约 4 s 扫一次 `/proc/self/task`，把本进程最忙的 k 个线程放进会话。
+  - 979 MHz 锁频，各 3 轮：exp56 只登记 Vulkan 线程 27.81 / 29.78 / 27.95，对关 26.67 / 27.74 / 26.72；exp57 同样设置 27.46 / 26.29 / 26.46，对关 27.68 / 26.54 / 32.00（32.00 那轮没有会话，policy4 1130 MHz，是离群值）。只登记 Vulkan 线程的收益不可靠。
+  - exp57 `ADPF=60` + `ADPF_THREADS=6`：33.40 / 34.48 / 31.00，均值 32.96，比关的中位数 27.68 高约 19%。会话里 6 个线程，GPU util 87%（关 76%），dmesg 无错误。
+  - **GPU 不锁频**（`LOR_HZ=0`，用户实际玩的状态，`work/chain-adpf57u.sh`）：关 19.73 / 19.68 / 19.74，GPU 调频器停在约 576 MHz，policy4 556 MHz；`ADPF=60` + `ADPF_THREADS=6` 37.68 / 35.85 / 36.09（均值 36.5），GPU 约 930 MHz，policy4 2.55–2.69 GHz。原厂同场景 59.39 / 59.42。dmesg 无错误。
+  - 持续 9 分钟（`work/chain-long57.sh`，开始前冷却 3 分钟）：关 20.31（首分钟 19.88，末分钟 19.90），开 35.76（首分钟 36.97，末分钟 35.32，降约 4.5%）。开的时候 `cpu-ss-max` 53 → 58 °C、`gpu-ss-max` 60 → 67 °C；关的时候约 38 / 42 °C。perf HAL 中途把 policy4 上限从 3686 降到过 2668 MHz。
+  - TOTK（exp58，`totkab.sh gov`，`work/chain-totk58.sh`，取 t ≥ 50 s）：关 12.05 / 11.50，开 12.01 / 12.83。TOTK 是 GPU 瓶颈，没有收益也没有变差。
+  - exp58 修了两处：`/proc` 扫描上限从 256 改为 1024 个线程；已登记的线程退出后，组会话时去掉它（否则 `setThreads` 整体失败）。会话仍然到进程退出才释放。
+  - **这是调频策略，要先问用户才能默认开（0.6）。**
+- **GameNative 调研**：它的 Mali 支持是套在 ARM 原厂驱动上的 Vulkan 包装层，没有调频、ADPF 或帧节奏方面的工作。它补的功能我们大多已有。留给兼容性的两条：`MAX_SETS` 是 7（vkd3d 要 8），v15 上 `shaderClipDistance` 是 false（DXVK 的 D3D9 路径会用到）。
+- **二分结论**（`work/chain-bis55u.sh`，不锁频，每个构建预热 2 轮后测 2 轮）：bis3 25.06 / 19.88，bis1 22.14 / 22.18，exp55 23.40 / 20.05，bis2 22.05 / 29.70，exp42 22.01 / 19.79。每个构建都在约 20、约 22、偶尔 25–30 之间跳。**exp42 和 exp55 之间没有代码造成的差距，“exp55 慢 3.5%”是调频器落档的随机性，此项关闭。**
+- **不锁频重测**（`work/chain-chk55u.sh`，分块预热）：exp55 18.36 / 19.59 / 19.90；exp42 22.02 / 22.03 / 23.38；PRELOAD_DIRECT 19.20 / 19.31 / 19.50；FUSE_CSEL 19.43 / 19.97 / 23.64。两个编译器开关和基线持平，结论不变。
+- **结论**：两个编译器开关在 LOR 上看不出收益，保持默认关。
+
+### 2.21 2026-12-09 交换链的 transaction elimination（`PANVK_G2_ANB_CRC`，默认 0）
+
+- **原厂的交换链也是 linear**：`dmabuf_dump` 显示原厂和我们的 5 个 SurfaceView buffer 都是 30248 kB，heap 都是 `system-uncached`，合成方式都是 DEVICE。所以 3408×2272 pass 的差距不在布局。
+- **我们的交换链没有 CRC**：`panvk_should_checksum` 只给 Mesa 自己的 WSI 图像开 CRC，而 gralloc buffer 只比像素多 2 KB，放不下 CRC 表（约 243 KB）。
+- **实现**（exp59–exp61）：`crc_external` 布局只算 CRC 的行跨度和大小；绑定内存时另建一个 BO 放 CRC 头和表。
+  - `PANVK_G2_ANB_CRC=1`：和 Mesa WSI 图像同样的条件，带 STORAGE usage 的不开。LOR 交换链 usage 是 `0x1f`（含 STORAGE），所以对 LOR 不生效。
+  - `PANVK_G2_ANB_CRC=2`：带 STORAGE 也开，**只用于测量**。通过 storage 描述符写交换链的 shader 不会更新 CRC 表，会留下旧 tile。
+- **LOR 结果**（exp61，979 MHz，各 3 轮，按每帧）：开 2 后 10 个交换链图像都建了 CRC，画面正常。`FRAG_TRANS_ELIM` 20.7k → 31.8k，外部写 −4%，但外部读 +6%，每帧 GPU_ACTIVE 对同状态的关（27.1 M）是 27.96 M（+3%）。帧率关 26.96 / 27.97 / 27.96，开 28.23 / 28.22 / 28.09，在噪声内。**结论：交换链 TE 在 LOR 上没有收益，保持关。** `=1` 在平板上还没有一个真正建出 CRC 的应用跑过（LOR 带 STORAGE 不生效），正确性未验证。
+- 同一配置下每帧 GPU_ACTIVE 也分两档（26.0 M 和 27.1 M），比较时要注意。
+- 回归（开关关）36/36。
+
+### 2.22 2026-12-09 LOR 没有 DVS：varying 大小，不是瓶颈
+
+- **现象**：原厂每帧 11.7 万个可见图元里 9.87 万走 DVS（`PRIM_VISIBLE_DVS`），我们是 0。`VAR_SHADER_WARPS` 7817 对 1503。v15 的 `RUN_IDVS2` 早就设了 `Vertex Shading Mode = Deferred`，`vulkan_tiles` 里我们和原厂的 DVS 图元数一样，所以是 LOR 的 draw 让硬件退回了 early。
+- **draw 统计**（exp62，`dvsstat` 行）：LOR 每个 VS 都写满 256 字节 generic varying，连没有 FS 的纯深度 draw（占 58%）也是。我们没做 VS/FS 之间的 varying 链接。
+- **`PAN_G2_LINK_VARY=1`**（exp63，默认 0）：VS 和 FS 一起编译时删掉 FS 不读的输出。有 FS 的 draw 降到 32–176 字节；DVS 图元 0 → 3.36 万，外部写 −9%，`L2_EXT_W_STALL` −42%，`COMPUTE_ACTIVE` −25%，tiler −16%。同状态的 GPU_ACTIVE +0.5%，片元 +1%，帧率在噪声内。
+- **`PANVK_G2_VARY_NOFS=1`**（exp64，默认 0）：没有 FS 的 draw 把 `VARY_SIZE` 设成 0。DVS 图元再翻倍到 6.9 万（59%），GPU_ACTIVE、片元时间、外部读写全都 1.00。
+- **结论**：DVS 比例和 varying 大小都不影响 LOR 的帧时间，两个开关保持关。剩下的差距仍在片元：每帧 `ITER_FRAG_ACTIVE` 25 M 对原厂 15 M，指令发射 2.07 倍。
+- **979 MHz 锁频、不开 ADPF 时**，每帧 GPU_ACTIVE 约 27 M（27.6 ms），帧率 26–28，GPU 只忙约 75%。A/B 最好在开 ADPF 的条件下做（2.20）。
+- **fs-3 的 NIR**（`MALI_G2_REPLAY_PRINT_NIR=1`）：5×5 卷积加十字，31 个 texelFetch，各自在越界检查的 if 里，正常路径全部执行。`MALI_G2_REPLAY_FASTMATH=1` 只小 1.5%。`pipeline-stats.txt` 里原厂的 Texture 14 / Arithmetic 592 是周期数，和我们的指令数不能直接比，“3.7 倍”不成立。
+- **PD / FC 计数器对**（exp61，979 MHz，各两轮）：`PRELOAD_DIRECT` 指令发射 0.999 / 1.008；`FUSE_CSEL` 0.980 / 0.974（CVT −5%），同状态 GPU_ACTIVE 0.98。编译器开关这条线空间很小。
+
+### 2.23 2026-12-09 LOR 上的 HSR 预处理（exp65，结论：无收益，保持默认关）
+
+- **开关**：`PANVK_G2_HSR`（0/1/2，见 2.2）。新增 `PANVK_G2_HSR_DISCARD`（`debug.mesa.panvk.g2.hsr.discard`，默认 0）：有 discard 但不写内存的片元 shader 也允许被 HSR prepass 剔除。代码在 `driver/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c`，已在 `7f42858` 提交（整理时用 `git log` 核对）。
+- **离线**（原 2.2 之前的测试，见快照）：HSR 离线 MSAA 48/48 通过，深度、discard、blend 和局部渲染也都通过。
+- **LOR 游戏内**（exp65，同一场景，979 MHz 锁频，带计数器，各两轮）：
+
+  | 配置 | 两轮 FPS |
+  |---|---|
+  | 基线 | 26.78 / 27.88 |
+  | `HSR=1` | 29.98 / 30.09 |
+  | `HSR=1` + `HSR_DISCARD=1` | 26.34 / 28.50 |
+
+- **每帧计数器（相对基线）**：
+  - `HSR=1`：GPU_ACTIVE 1.05 倍，FRAG_MAIN_PASS_STALLED_BY_PRE_PASS 约 9800 万周期，FRAG_PRIMITIVES_HSR_CULLED 为 0（没有剔除任何图元）。
+  - 加 `HSR_DISCARD=1`：剔除约 3.9 万个图元、17 万个 quad，但片元线程 1.07 倍，GPU_ACTIVE 1.09–1.12 倍，主通道被卡约 1.5 亿周期。
+- **不带计数器的确认**（交替三轮）：基线 26.99 / 26.96 / 28.02；`HSR=1` 27.97 / 28.08 / 28.08。不锁频加 ADPF：基线 35.90 / 36.20，`HSR=1` 35.81。
+- **结论**：HSR 在 LOR 上没有收益，第一次看到的 +10% 是噪声。两个开关保持默认关。TOTK 上 HSR 变慢（2.2）。
+
+### 2.24 2026-12-09 LOR 自带的环境光遮蔽（AO）和呈现 shader；跳过两者 26.8 → 48.5 fps
+
+- **更正（见 2.25）**：这一节原来把 48.5 fps 全算在 AO 头上，不对。`PANVK_G2_SKIP_FS` 按字节数匹配，18176 这个值同时丢掉了 3408×2272 上的呈现程序。真正关 AO 只到 31.5 fps。下面“读法”里“占 GPU 时间三分之一”“去掉以后和原厂持平”说的是 AO 加呈现两部分。
+
+- **身份**：2.15 里那几个带 projection / extent / raster / radius / strength / mode 参数的全屏 shader，是 LOR 运行时自己加的环境光遮蔽，不是游戏原生 shader。源码在 LOR 仓库 `LostOdysseyRecomp/gpu/shader/ambient_occlusion_hlsl.h`（`origin/main`），设置项 `ambient_occlusion`（0 关、1 SSAO、2 GTAO，默认 0）。用户的配置是 1：原厂和我们的日志里都有 `renderer: ambient occlusion mode=1`，没有初始化失败的记录，所以原厂也在跑同一套 shader。
+- **每帧三个大 draw**：960×640 RG32F 的 `visibility`（37376 B），1920×1280 的 `composite`（17664 B 和 18176 B，5×5 滤波，每个 tap 用 `positionAt` 同样的算法重建位置），3408×2272 上还有一个 18176 B 的。
+- **测量开关** `PANVK_G2_SKIP_FS` / `PANVK_G2_SKIP_FS2`（默认 0，只用于测量，画面会错）：片元 shader 二进制字节数等于给定值的 draw 直接丢掉。
+- **结果**（exp66，979 MHz，带计数器，`skip.fs=17664` 加 `skip.fs2=18176`，各两轮，`work/chain-skip66.sh`）：帧率 26.66 / 31.02 → 48.94 / 48.33。每帧 GPU_ACTIVE 26.1 M → 17.3 M 周期（原厂整帧 16.6 M），ITER_FRAG_ACTIVE 23.5 M → 15.5 M，指令发射 0.62 倍，FMA 0.51，CVT 0.69，SFU 0.41，DIVERGED 0.07，纹理操作 0.72，LS 读 0.56，L2_EXT_W_STALL 0.60。片元线程只少 7%。
+- **读法**：
+  - 这三个 draw 占片元线程的 7%，占我们每帧 GPU 时间的三分之一、帧间隔的 45%（37 ms → 20.6 ms）。帧间隔省下的（约 17 ms）比 GPU 忙时省下的（约 9 ms）多，GPU 的空档也跟着缩小。
+  - 去掉以后我们的 GPU_ACTIVE 和原厂带 AO 的整帧差不多。原厂整帧 FMA 61 M、SFU 5.2 M，我们不含 AO 的部分已经是 52 M、5.65 M，所以原厂跑 AO 的算术量比我们少得多（我们 AO 部分 FMA 51 M、SFU 8 M）。
+  - 不含 AO 的部分 CVT 仍是 133 M，原厂整帧才 77 M：场景 shader 的转换和搬移指令也偏多，这是第二个目标。
+  - 按字节数匹配会连带丢掉同尺寸的其它程序，下游输入也变了，所以这是粗定位，不是精确分账。
+- **astra（gpt-6.2-astra）独立分析**：全文在 [archive/astra-analysis-2026-12-09.md](archive/astra-analysis-2026-12-09.md)。要点：
+  - 每帧差 19 ms，其中约 11 ms 是 GPU 多忙，约 8 ms 是没有 GPU 工作覆盖的空档。
+  - `fs-4` 最终 MIR 开头有一组恒真的判断：两个 16 位无符号坐标零扩展后取有符号 `min` 再比 `>= 0`，`CSEL + ICMP + BRANCH` 一直留到寄存器分配之后（`work/rp/fs4.txt:9276`）。
+  - 采样后的“有限、`x>0`、`x<=1`”用四条 `FCMP_OR` 加一个物化的 `Inf`；两个有序比较就能同时排除 NaN 和无穷。
+  - `bi_fexp_32` 是三条指令、`bi_flog2_32` 是五条，v15 另有单源的 `FEXPF.f32`、`FLOG.f32`。3408×2272 那个程序有 61 个 `FEXP` 和 61 个 `FLOGD`，静态最多省约 16%，语义要先核对。
+  - 95 处 `frcp` 里 62 处、114 处 `f2i32` 里 62 处只读同一个 UBO 的 extent，合起来只有 8 个不同的值。`nir_opt_preamble` 可以做离线收益核算。
+  - IRQ 的 12 倍差换算成时间只有约 0.05 ms，不值得做。相邻 pass 合并的候选 428 对，中间全有布局转换，收益上限约 0.64 ms。
+  - 按现有数据，1080p120 没有依据：原厂整帧 16.9 ms，按像素数线性缩到 1080p 也要约 14 ms。
+- **离线估算**（`tools/nir_uniform_share.py`，对打印出的 NIR）：fs-3、fs-4 里只依赖 uniform 的 ALU 占 10.5%（主要是 `f2i32`、`frcp`、`iadd`），加上全部 106 次 UBO 读，pilot 式提走的上限约 15% 的指令，解释不了几倍的差距。
+
+### 2.25 2026-12-09 AO 开关 2×2；`PAN_G2_GCM_VN`（默认 0）LOR 每帧 GPU 时间 −8.3%
+
+- **AO 开关 2×2**（exp66 对原厂，979 MHz，每帧，各两轮，两轮相差 1% 以内；改的是 LOR 的 `settings.ini` 里 `ambient_occlusion`，测完已恢复用户原值；`work/chain-ao67.sh`）：
+
+  | | 我们 AO 开 | 我们 AO 关 | 原厂 AO 开 | 原厂 AO 关 |
+  |---|---|---|---|---|
+  | fps | 26.97 / 26.76 | 31.43 / 31.53 | 59.2 / 59.3 | 60.0 / 60.0 |
+  | GPU_ACTIVE | 25.7 M | 20.7 M | 16.5 M | 14.75 M |
+  | ITER_FRAG_ACTIVE | 23.2 M | 18.3 M | 15.15 M | 12.95 M |
+  | EXEC_ISSUE_SLOT_ANY | 778 M | 542 M | 381 M | 248 M |
+  | CVT | 190 M | 147 M | 77.4 M | 46.3 M |
+  | FMA | 101.8 M | 59.6 M | 61.4 M | 40.4 M |
+  | SFU | 13.57 M | 7.38 M | 5.21 M | 2.15 M |
+  | 纹理过滤操作 | 74.5 M | 56.2 M | 60.4 M | 41.9 M |
+  | FRAG_SHADER_THREADS | 54.1 M | 53.3 M | 40.6 M | 39.7 M |
+  | LS_MEM_READ_SHORT | 74.7 M | 57.7 M | 20.67 M | 20.64 M |
+  | L2_EXT_W_STALL | 10.3 M | 10.0 M | 4.0 M | 4.1 M |
+
+- **读法**：
+  - AO 花我们 5.0 M 个 GPU 周期，原厂 1.74 M（2.9 倍）。两边的纹理操作和线程数一样（18.3 M 对 18.5 M，0.81 M 对 0.85 M），差在算术：发射 236 M 对 133 M，FMA 42 M 对 21 M，SFU 6.2 M 对 3.1 M，LS 读 17 M 对 0.02 M。原厂 AO 一次 UBO 都不读，说明只依赖 uniform 的值在别处算好了。
+  - 关掉 AO 以后差距更大：GPU_ACTIVE 20.7 M 对 14.75 M，发射 2.18 倍，CVT 3.2 倍，SFU 3.4 倍，LS 读 2.8 倍，线程 1.34 倍。
+  - 2.24 的跳过实验比真正关 AO 多省了约 3.8 M 周期，这部分是同样 18176 字节的呈现程序（`work/lorbin24/4-ba810a0c.bin`：2266 条指令，61 个 `FEXP` 加 61 个 `FLOGD`，即 61 次 `pow`，28 次采样）。原厂在它上面花多少不知道。
+- **`PAN_G2_GCM_VN`**（`debug.mesa.pan.g2.gcm.vn`，默认 0，位 0 片元、位 1 其它阶段，进编译器缓存 key）：`bi_optimize_late` 里那次 `nir_opt_gcm` 打开值编号。各个兄弟块里算的同一个值，合并到离它们最近的公共支配块，不提到入口块，所以提前退出的像素不用为它付钱。`PAN_G2_HOIST` 当时变慢就是因为提到了入口块（2.15）。
+  - 离线（`replay_nir`，LOR 的 50 个片元 shader）：AO 的 `composite` 两个变体 16768 → 9728 字节、17152 → 9984 字节（−42%），`visibility` 37376 → 35072（−6%），其余 45 个 ±1% 以内，合计 −2.1%。TLS 没有增加，只有 fs-1 的寄存器档位从 48 升到 64。
+  - fs-3 的指令：2082 → 1207 条。采样 31 次、`FEXP` 26 条不变；`LD_PKA` 104 → 8，`FRCP` 94 → 14，`F32_TO_S32` 140 → 44，`FMUL` 359 → 143。少掉的是每个采样点各算一遍的 extent 换算。
+  - **LOR**（exp68，979 MHz，AO 开，默认 / 开关 / 开关加 `PAN_G2_RA_TIGHT=16` 三方交替三轮，`work/chain-gcm68b.sh`；九轮都在同一种状态）。每帧：
+
+    | | 默认 | `GCM_VN=1` | 加 `RA_TIGHT=16` |
+    |---|---|---|---|
+    | GPU_ACTIVE | 27.37 / 27.02 / 27.17 M | 24.97 / 25.11 / 24.71 M | 26.50 / 26.68 / 26.75 M |
+    | ITER_FRAG_ACTIVE | 24.48 M | 22.30 M | 24.05 M |
+    | EXEC_ISSUE_SLOT_ANY | 783 M | 718 M | 728 M |
+    | FMA / SFU | 102.3 M / 13.6 M | 89.3 M / 10.8 M | 89.5 M / 10.8 M |
+    | LS 读（short / full） | 75.1 M / 0.13 M | 58.7 M / 0.13 M | 61.3 M / 9.3 M |
+    | EXEC_CORE_OCCUPANCY_75 | 80.7 M | 81.6 M | 53.1 M |
+    | fps | 25.78 / 29.91 / 26.03 | 27.64 / 29.24 / 30.07 | 34.46 / 30.40 / 28.34 |
+
+    开关单独用：GPU_ACTIVE −8.3%，片元迭代 −8.9%，线程数和纹理操作不变。帧率三轮平均 27.2 → 29.0，但同一配置单轮能差 4–6 fps，帧率只能当旁证。上一条链（`work/chain-gcm68.sh`，两轮）是 26.56 / 27.60 → 29.67 / 30.00，同样不能单独当证据。`skipped=0`；`building=` 只出现在启动后 2 秒，不在采样窗口里。
+  - **`RA_TIGHT=16` 叠上去变差**（比只开 `GCM_VN` 多 6.9%）：fs-3、fs-4 用 16 条溢出进了 48 档，占用率计数器也变了，但同时有 23 个场景 shader 被压低一档并带上溢出（LS full 读 9.3 M、写 5.7 M）。溢出的代价比档位的好处大。只压 AO 两个 shader 的情况没有单独测。
+  - 按 AO 开减 AO 关算，AO 部分现在是：发射 175 M（原厂 133 M），FMA 29.6 M（21.0 M），SFU 3.38 M（3.06 M），LS 读 1.0 M（0.02 M）。AO 关的那组没有带这个开关重测，用的是 exp66 的数。
+  - **正确性证据有限**：结束画面和基线看上去一致，但两张截图不是同一时刻。`regress.sh` 36/36、`vulkan_draw` 五项与基线相同（`work/chain-syn68.sh`），可这些用例的 shader 很简单，不清楚开关有没有改到它们的二进制；native、texture_native、texture_ahb、logicop 四项在这次环境里基线也没有输出。默认开之前要补。
+  - **没测**：TOTK；位 1（顶点等其它阶段，之前在 LOR 的顶点 shader 上让溢出从 6 KB 涨到 62 KB，见 `bifrost_nir.c` 里的注释）。
+- **同一构建的两种状态**（原因见 2.26：DDR 频率）：有的轮次顶点侧更贵：COMPUTE_ACTIVE 39.5 M 对 47 M，TILER_ACTIVE 3.7 M 对 4.3 M，L2_EXT_W_STALL 10.3 M 对 12.8 M，GPU_ACTIVE 多 1.1–1.4 M。比较 GPU_ACTIVE 之前先看 COMPUTE_ACTIVE 是不是同一档。原因没查。
+- **`PANVK_G2_ZS_PRELOAD=1` 用每帧计数器复测**（exp68，`work/chain-zs68.sh`，两轮）：线程 0.745、光栅化 quad 0.80、纹理操作 0.815、LZS 0.45–0.48，都和原厂对上；外部读 0.86，外部写不变。GPU_ACTIVE 同状态下 26.0 M → 25.33 M（−2.6%），另一轮落在贵的状态，26.40 M 对那一档的 27.19 M（−2.9%）。和 2.12 的结论一致：每帧 1380 万个预载线程只值约 0.7 M 周期。和 `GCM_VN` 一起开（一轮）23.18 M，原厂 16.48 M。
+- **top 时钟域**：`gpufreq_top` 的 `gpufreq_usage` 在我们跑的时候只有 979200 那一行在涨（`work/topobs.sh`），所以 top 域跟着 core 走，`cur_freq` 的 238 MHz 是标称值。和 2.14 的结论一致，不用再查。
+- **占用率计数器**：AO 部分我们 `EXEC_CORE_OCCUPANCY_75` 是 62.8 M（占那部分 core 周期的 82%），原厂三个档都接近 0。fs-3、fs-4 用 64 寄存器档（需求 49，开关打开后 55）。把它们压进 48 档的尝试见上面 `RA_TIGHT=16` 一条。
+
+### 2.26 2026-12-10 `GCM_VN` 位 2；“三种状态”是 DDR 频率；memory group 游戏内对照；GPU 只忙 70%
+
+- **`PAN_G2_GCM_VN` 位 2（=4，默认仍是 0，`513c272`）**：片元 shader（不含 blend、不走 kraid）在晚期 GCM 之前克隆一份 NIR，一份带值编号、一份不带，两份都编到二进制。带值编号的那份只有同时满足这些条件才采用：NIR 指令数少 5% 以上、二进制小 5% 以上、溢出和回填不多、寄存器档位和 TLS 不变大、寄存器分配没有放弃。克隆放在 `pan_nir_lower_bool_to_bitsize` 之前，否则 `nir_opt_gcm` 的循环分析会在已降级的比较上断言。
+  - 离线：LOR 采用 fs-2（37376 → 35072 字节）、fs-3（16768 → 9728）、fs-4（17152 → 9984），fs-1 留在 48 档（位 0 会把它推到 64 档），合计 −1.9%。TOTK 的 7 个片元 shader 一个都不采用，二进制和关时逐字节相同（位 0 会让 fs-5 的 TLS 2576 → 4144、字节 +12.5%，fs-2/6/7 的 TLS 0 → 48）。
+  - LOR（exp69，979 MHz，AO 开，关 / =4 交替三轮，`work/chain-gcm69.sh`）：每帧指令发射 780 / 784 / 781 M → 684 / 685 / 686 M（−12.3%），CVT 0.92，FMA 0.84，SFU 0.72，LS short 读 0.79，`EXEC_CORE_OCCUPANCY_75` 80 M → 47 M。同状态的 GPU_ACTIVE 27.11 / 27.03 M → 24.75 / 24.84 M（−8.4%）。`skipped=0`，回归 36/36，没有 page fault 或 device lost。
+  - 默认开之前还差：TOTK 游戏内的热缓存 A/B（离线已确认二进制不变，所以预期无变化）、一个证明 AO 输出没变的正确性用例。
+- **`PAN_G2_SELECT_LIMIT=N`**（默认 0，进编译器 key，`513c272`）：v15 片元 shader 的 `nir_opt_peephole_select` 上限从 64 改成 N（`bifrost_nir.c` 的优化循环和 `panvk_vX_shader.c` 的 push constant 降级两处）。fsdump 出来的 NIR 已经拍平过，离线看不出效果，只能上平板。
+- **“三种状态”就是 DDR 频率**（更正 2.25 的“原因没查”和 2.14 排除项里“COMPUTE_ACTIVE 摆动而 GPU_ACTIVE 不动”的说法：它们一起动）。
+  - 现象（exp69/exp70，同一构建、指令数相同，`tools/work/states.py`）：每帧 COMPUTE_ACTIVE 落在约 31.8 / 39.5 / 47.2 M，ITER_TILER_ACTIVE 3.3 / 4.0 / 4.6 M，L2_ANY_LOOKUP 36 / 49 / 55 M，L2_EXT_W_STALL 7.1 / 10.2 / 12.8 M，GPU_ACTIVE 21.5 / 23.8 / 24.8 M。片元队列落在 CSHWIF0 还是 CSHWIF2 和状态无关。
+  - `ddr_devfreq`（governor 显示 `powersave`，实际由投票驱动）在我们跑的时候每 5 s 采样一次，一轮 23 个样本里 9600 MHz 6 个、7500 5–6 个、5472 9 个、4200 1–3 个（`work/freqlog.sh`；mksh 的 32 位算术会溢出，要按 9600 → 1010、7500 → −1089、5472 → 1177、4200 → −94 解码）。
+  - 对照（`work/chain-ddr70.sh`，exp70，`GCM_VN=4`，不锁 / 把 `min_freq` 写成 9600000000 交替三轮）：
+
+    | 每帧 | 不锁（三轮） | DDR 锁 9600 MHz（三轮） |
+    |---|---|---|
+    | GPU_ACTIVE | 23.82 / 23.72 / 23.79 M | 20.76 / 20.77 / 20.74 M |
+    | COMPUTE_ACTIVE | 39.5 / 39.6 / 39.8 M | 28.6 / 28.5 / 28.3 M |
+    | ITER_TILER_ACTIVE | 4.0 M | 3.0 M |
+    | L2_ANY_LOOKUP | 49 M | 32.2 M |
+    | L2_EXT_W_STALL | 10.2 M | 5.8 M |
+    | fps | 28.8 / 28.7 / 28.8 | 33.1 / 31.8 / 31.9 |
+
+  - 原厂同样敏感：不锁（v11，平均 8.2 GHz）16.48 M，锁 9600（qv1 / qv2）14.33 / 14.40 M；COMPUTE_ACTIVE 14.7 → 11.5 M，L2_ANY_LOOKUP 38 → 25.3 M。所以这不是我们特有的访存问题，是测量时要控制的变量。**锁频后的差距是 20.8 M 对 14.36 M，1.45 倍**（不锁时 23.8 对 16.48，也是 1.44 倍）。
+  - `lorbench.sh` 加了 `LOR_DDR=1`（见 1.1）。
+- **已否定：空闲掉电**。这台平板的 kbase 把 `idle_hysteresis_time` 设成 300 µs、`mcu_shader_pwroff_timeout` 设成 50 µs（kbase 自己的默认是 10000 / 800），`power_policy` 是 `coarse_demand`。用 sysfs 改成 10000 / 50 和 10000 / 800 各跑三轮（`work/chain-pm70.sh`，测完恢复 300 / 50）：GPU_ACTIVE 还是 23.3–24.6 M，COMPUTE_ACTIVE 还是 39.5 或 47 M，和不改一样。
+- **提交结束的缓存刷新不能简单去掉**。`pan_kmod_kbase_csf_submit` 在每次提交的三个子队列末尾都发 `FLUSH_CACHE2`（L2、LSC clean+invalidate，other invalidate，flush id 0，即无条件），上游 panthor 是在每个 job 的 CALL 之前按用户态给的 `latest_flush` 号发，重复的会被跳过。`PANVK_KBASE_FLUSH_MODE=1`（只 clean 不 invalidate）在 LOR 里：第 8 次提交一直不完成（`CQS_WAIT_OPERATION live_value 7`），约 10.5 s 后 kbase fence 超时，内核软复位 GPU 并重载固件，LOR 的 context 被踢掉。平板没重启。这个开关只在合成测试里用过，游戏里不要再设。按 panthor 的方式重做需要改代码，而且每帧 CACHE_FLUSH_CYCLES 只有 0.13 M（原厂 0.06 M），不值得冒险。
+- **memory group 的游戏内对照**（`work/chain-grp70.sh`，DDR 锁频，exp70，`GCM_VN=4`，两轮）：`PANVK_G2_MEM_GROUP=0` 时每帧 GPU_ACTIVE 24.12 / 24.09 M，默认（10）20.86 / 20.81 M（+16%）；ITER_FRAG_ACTIVE 18.8 → 22.2 M，L2_ANY_LOOKUP 32.3 → 54.2 M，L2_WRITE_LOOKUP 7.9 → 14.75 M，L2_EXT_AR_STALL 2.5 → 10.9 M；帧率 31.5 / 32.6 → 28.7 / 28.7。group 0 的访存计数器和“DDR 低频状态”很像。2.1 留下的“游戏内没有同场对照”到此补上。
+- **DDR 锁频下我们对原厂的每帧比值**（qg1 对 qv1）：GPU_ACTIVE 1.46，ITER_FRAG_ACTIVE 1.45，ITER_TILER_ACTIVE 1.90，COMPUTE_ACTIVE 2.43，指令发射 1.81，CVT 2.28，FMA 1.41，SFU 1.90，片元线程 1.34，纹理过滤 1.24，LS short 读 2.87，L2_ANY_LOOKUP 1.26，L2 外部读写拍数 1.34 / 1.36，L2_EXT_W_STALL 2.19，EXEC_MSG_STALLED_LSC 4.4，MCU_ACTIVE 2.87，`EXEC_CORE_OCCUPANCY_75` 9.9；IDVS 任务数 1.23 倍而 warp 数 0.77 倍。`TEX_CFCH_NUM_DIRECT_PATH_OPERATIONS` 我们每帧 343 万、原厂 90，含义没查。
+- **GPU 只忙 70%**。用 GPU_ACTIVE × fps ÷ 979.2 M 算占用率：原厂 88%（锁 DDR，被 60 fps 封顶）到 100%；我们 DDR 锁频的轮次 68%，不锁的 70%，个别轮次 91%（41.7 fps 那轮）。多数轮次帧间隔 ≈ GPU 时间 + 约 10 ms：按 DDR 锁频后的 GPU 成本，跑满是 47 fps，实际 32。这段空档和 2.14、2.20 说的是同一件事；采样时三个 CPU 簇平均 1.1–1.4 GHz，原厂跑的时候中簇 2.1–2.3 GHz。
+- **帧时间线：LOR 每帧提交两次，在途数 1 让 CPU 段和 GPU 段完全串行**（`work/framecap.sh`：采样窗口里 4 s 的 `atrace gfx sched`，exp70，DDR 锁频，这一轮 34 fps）。
+  - LOR 的 `GPU CmdProc` 线程每帧：`vkQueueSubmit`（场景，0.1 ms 返回）→ `vkAcquireNextImageKHR`（0.1 ms）→ `vkQueueSubmit`（呈现那一步，**阻塞 19.8 ms**，135 次平均）→ `vkQueuePresentKHR`（0.6 ms）→ 约 8 ms 录下一帧 → 下一次场景提交。第二次提交在等第一次提交跑完（在途数 1 等的是 seq−1，而 seq−1 就是同一帧的场景）。
+  - 所以帧间隔 29.35 ms ≈ GPU 约 20–21 ms + CmdProc 录制约 8 ms，GPU 忙 68–70%。present 间隔是 3 或 4 个 8.33 ms（屏幕 120 Hz），各占一半。
+  - `dequeueBuffer` 平均 0.01 ms，不缺缓冲；`GPU CmdProc` 在窗口里占 CPU 32%（每帧约 9.5 ms），`Guest Main` 32%、最忙的 `Guest` 线程 33%，都在 4–7 号核。
+  - 诊断构建（exp71，`submitstat` 多了 `extwait_ms`，新增 `acqstat`；`work/chain-dg71.sh`，这一轮 37.7 fps）把同一轮拆成了两种相位，每 5 s 一行，交替出现：
+
+    | | 快相位 | 慢相位 |
+    |---|---|---|
+    | 帧率（`acqstat per_s`） | 44 | 32.5 |
+    | 每帧提交数 | 2 | 2 |
+    | 每帧在途等待（`blocked_ms` × 2） | 19.7 ms | 20.3 ms |
+    | 每帧两次提交之外的时间（`between_ms` × 2） | 3.0 ms | 10.5 ms |
+    | release 到下一次 acquire | 3.0 ms | 10.0 ms |
+
+    两种相位的 GPU 段一样长，差的是 present 之后到下一帧开始提交的那一段：3 ms 对 10 ms。这段是游戏自己的线程在跑（驱动只占进程 CPU 的 7%，2.14），和 2.20 查到的 CPU 簇调频是同一件事。所以“2.20 的快慢两种状态”其实是一轮之内来回切换的相位，单轮帧率 32–39.5 取决于两种相位各占多少。
+  - acquire 拿到的 fence 从来不是未触发的（`pending_per_s=0`，`extwait_ms=0`），提交没有在等合成器。
+  - 推算（DDR 锁频、979 MHz）：一直停在快相位是约 44 fps（ADPF 的作用就是这个，2.20）；CPU 和 GPU 再重叠起来是约 50 fps。
+  - 这就是“在途数 2 约 +40%”的来源：对 LOR 来说在途数 2 才等于“领先一帧”。按 1 节的约定没有去动它，是否改由用户决定（0.6）。
+- **memory group 扩到所有 BO 没有用**（`PANVK_KBASE_MEM_SET=0x2800000`，CPU-cached 的池和按缺页增长的堆也进 group 10；回归 36/36）：每帧 GPU_ACTIVE 20.81 / 20.75 M，对照 20.79 / 20.68 M。
+- **`PAN_G2_UNIFORM_IF=8` 和 `PAN_G2_SELECT_LIMIT=8` 在 DDR 锁频下各有约 4%**（`work/chain-mg70.sh`，exp70，都带 `GCM_VN=4`，交替两轮，先各自预热，`skipped=0`）：
+
+  | 每帧 | `GCM_VN=4` | 加 `UNIFORM_IF=8` | 加 `SELECT_LIMIT=8` |
+  |---|---|---|---|
+  | GPU_ACTIVE | 20.79 / 20.68 M | 19.93 / 19.71 M（−4.4%） | 19.92 / 19.99 M（−3.8%） |
+  | ITER_FRAG_ACTIVE | 18.8 M | 17.8 M | 17.9 M |
+  | 指令发射 | 686 / 682 M | 606 / 604 M（−11.6%） | 613 / 613 M（−10.4%） |
+
+  2.11 当时写“GPU_ACTIVE 不变（1.01）”，是被 DDR 状态的波动盖住了。基线四轮（qg1/qg2/qh1/qh2）在 20.68–20.86 M 之间，重复性约 ±0.5%。带 `SELECT_LIMIT=8` 的合成回归结果见链日志。阈值 4 / 2 和两者叠加在测（`work/chain-u70.sh`）。
+- **帧率仍然不能当证据**：同样的每帧 GPU 成本下，日志帧率有 32–34 和 37–39.5 两档（2.20 的 CPU 调频状态）。另外 `states.py` 按每帧 31.6 万三角形折算的 fps 在场景里物体数变化时会偏（qs1 那轮 draw 数多 30%），只用 `lorbench` 打出来的 `fps=`。
+- **原厂 LOR 的 shader 二进制拿不到**：`/proc/<pid>/mem` 读不了（应用不可调试、user 版系统、SELinux enforcing）。要拿就得出一个带 `wrap.sh` 的可调试 LOR 诊断包，由用户决定。
+- **这次的事故**：`FLUSH_MODE=1` 那一轮卡死后清理时，链的下一轮已经起来，被留下成了孤儿进程；之后改成先 `kill -9` 链、等当前这一轮自己跑完再接新链。受影响的轮次（fk2）已丢弃。
+
+### 2.27 2026-12-10 单 shader 对照（`vulkan_fsrun`）；原厂的 pilot 程序确认；开关锁 DDR 重测；LOR 的 Mesa 缓存上限
+
+都在 exp70、979 MHz、DDR 锁最高档下测，看每帧 GPU_ACTIVE（M 周期）。原厂同条件 14.33 / 14.40（qv1 / qv2）。
+
+- **`UNIFORM_IF` 的阈值没有影响**（`work/chain-u70.sh`，都带 `GCM_VN=4`，交替两轮）：
+
+  | 设置 | 每帧 GPU_ACTIVE |
+  |---|---|
+  | `GCM_VN=4` | 20.79 / 20.86 |
+  | 加 `UNIFORM_IF=8` | 19.89 / 19.98 |
+  | 加 `UNIFORM_IF=4` | 19.88 / 19.83 |
+  | 加 `UNIFORM_IF=2` | 19.86 / 20.20 |
+  | 加 `UNIFORM_IF=8` 和 `SELECT_LIMIT=16` | 19.88 / 19.87 |
+
+  指令发射 683 → 605 M。`SELECT_LIMIT` 叠在 `UNIFORM_IF` 上没有额外收益，两个开关是同一件事，只留 `UNIFORM_IF=8`。
+- **其余开关叠在 `GCM_VN=4` + `UNIFORM_IF=8` 上重测**（`work/chain-re70.sh`，交替两轮，`skipped=0`，dmesg 无 page fault / reset）：
+
+  | 设置 | GPU_ACTIVE | 相对基线 | 其他 |
+  |---|---|---|---|
+  | 基线（sk） | 19.92 / 19.74 | | 发射 604 M，片元线程 53.9 M，PTILES 29.3 万 |
+  | `PAN_G2_FUSE_CSEL=1` | 19.53 / 19.53 | −1.5% | 发射 591 M，CVT 156 → 150 M |
+  | `PAN_G2_PRELOAD_DIRECT=1` | 19.88 / 19.97 | +0.5% | |
+  | `PAN_G2_HOIST=1` | 19.96 / 19.99 | +0.7% | |
+  | `PAN_G2_LINK_VARY=1` + `PANVK_G2_VARY_NOFS=1` | 20.32 / 20.25 | +2.3% | ITER_TILER 3.0 → 2.5 M，ITER_FRAG 17.8 → 18.3 M |
+  | `PANVK_G2_ZS_PRELOAD=1` | 18.83 / 18.94 | −4.8% | 片元线程 40.3 M、quad 54.5 M、LZS_TEST 12.7 M，都落在原厂值上；L2 外部读 16.7 → 14.4 M 拍 |
+  | `PANVK_G2_TIB_SIZE=65536` | 19.57 / 19.62 | −1.2% | PTILES 19.6 万（原厂 19.7 万） |
+
+  有收益的是 `ZS_PRELOAD=1`、`FUSE_CSEL=1`、`TIB_SIZE=65536`。前两轮重测（2.12、2.14、2.20）说“帧率不变”，是被 DDR 状态的波动盖住了。这一组的帧率在 27.5–43.2 之间乱跳，不能用（见下面缓存一条）。
+- **基线对原厂还剩什么**（sk 对 qv，每帧）：GPU_ACTIVE 1.38 倍；ITER_FRAG 17.8 对 12.9 M；ITER_TILER 3.0 对 1.57 M；MCU 2.0 对 0.8 M；发射 604 对 379 M，其中 CVT 156 对 77 M，FMA 72.6 对 61.2 M，SFU 5.85 对 5.19 M；LS short 读 58.5 对 20.7 M；L2 外部写 8.46 对 6.25 M 拍，`FRAG_TRANS_ELIM` 2.1 万对 7.4 万 tile。原厂有 `ITER_COMP_ACTIVE` 0.36 M，我们是 0。
+- **LOR 给 Mesa 磁盘缓存设了 256M 上限**（应用里 `MESA_SHADER_CACHE_MAX_SIZE=256M`，目录 `cache/mesa_shader_cache`）。缓存已经满了（约 4.3 万个文件）。每组编译开关的 key 不同，三组以上交替跑就互相挤掉，这两条链每一轮结束时都还有 900–1300 个变体在编（`building>0`）。每帧 GPU_ACTIVE 不受影响（和之前同一设置连续跑的值一样），帧率和 CPU 侧的观察会受后台编译线程影响。2.26 的“快相位 / 慢相位”是在这种状态下看的，要在完全预热后复核。以后一条链里最多放两组设置，或者每组先预热到 `building=0`。
+- **事故：预热轮游戏启动时崩了，`lorbench` 把按键发给了前台的别的应用**。`pwb` 那一轮 LOR 在 hwui 里 abort，`lorbench` 没检查进程还在不在，之后约 140 次按键落到了前台的 `com.netease.uuremote` 上。已加保护：连续 8 次查不到游戏进程就停（`tools/device/lorbench.sh`）。这一轮的输出作废。
+- **`tools/vulkan_fsrun.c`：把一个 SPIR-V 单独拿出来跑**。按模块反射出描述符、push constant 和颜色输出，片元跑全屏三角形，compute 按目标大小 dispatch；纹理内容、UBO、push constant 用环境变量给。用途：抓原厂对同一个 shader 的编译结果、比两个驱动的画面、给单个 shader 计时。构建用 `tools/fsrun-build.sh`。
+  - LOR 自带的 shader 在 `files/cache/shaders/builtin_v28_spirv.lostore`：32 字节文件头（`LOSTORE1`），每条记录 64 字节头（标记 `LSSR`，SPIR-V 长度在 +48）加 SPIR-V。66 个模块里有 AO 的 `visibility` / `composite` / `compositePair`、呈现的 `pixel` 和 `presentCompute`。源码在 LOR 工程的 `gpu/shader/ambient_occlusion_hlsl.h`、`gpu/presentation.cpp`。
+  - 用默认开关在 harness 里编出来的大小：呈现 18176 字节、`composite` 17664，和游戏里一致；`visibility` 37504，游戏里是 37376（差 16 条指令）。harness 编的基本就是游戏里那份。
+  - **原厂二进制现在拿得到，不需要可调试的 LOR 包**。原厂用用户态门铃提交，建完管线以后没有 kick ioctl，`libtrace_ioctl.so` 原来按 kick 触发的快照抓不到。加了 `mali_g2_trace_snapshot()`，`vulkan_fsrun` 跑完后调用。原厂的可执行内存是 gpu_va `0x8000_0000_x000` 的映射，应用的片元 shader 在 `0x80000000d000` 那一块。
+- **LOR 的呈现路径**：`aa=1` 时先用 `pixel` 在 1920×1280 上做一遍 FXAA（片元），再用 `presentCompute`（compute，16×16 一组）双三次放大到 3408×2272，每像素 20 次采样。
+- **原厂的 pilot 程序确认了**（2.2、2.12 的推测）。每个管线除了主 shader，在 `0x80000000c000` 还有一小段代码，里面有 `LOAD`（读 UBO）→ `FRCP` / `FMUL` / `FADD` / `F32_TO_S32` → `STORE.i128` 的程序，以及 `LEA_BUF_IMM` + `LOAD.i128` + `STORE.i128` 的整段拷贝。`composite` 和 `compositePair` 的这一段完全相同（两者的 uniform 表达式相同）。它每个 draw 跑一次，把只依赖 uniform 的值算好写进 FAU，主 shader 直接当操作数用。原厂的计数器里有 `ITER_COMP_ACTIVE`（每帧 0.36 M），我们没有。还差一步没做：对上主 shader 读的 FAU 槽就是这段代码写的那几个。
+  - 静态指令数：`composite` 原厂主 shader 566 条，我们默认 2208、`GCM_VN=4` 1216；`visibility` 原厂 1382，我们 4384（我们按 `[unroll]` 全展开，原厂没有）；呈现 `pixel` 原厂 1671，我们 2288。
+  - **场景 shader 里约三成指令只依赖 uniform**（`work/pilotest.py`，对 `work/lorbin25u` 的 2341 个片元二进制做线性的寄存器追踪，是默认开关编的）：193 万条里 29.8% 的源全部来自 FAU、常量和 uniform 地址的读取，主要是 `ICMP` 15.8 万、`MOV` 13.6 万、`AND` 6.4 万、`IADD_IMM` 5.3 万、`RSHIFT` 4.5 万、`CSEL` 3.1 万。另有 uniform 地址的 `LOAD` 2.5%、`MOV_IMM` 3.1%、条件是 uniform 的 `BRANCH` 7.7%。这是 Xenos 翻译出来的 shader 里“读标志字、移位、与、比较”的模式。
+  - **但原厂没有把这三成搬走。** `fixtures/lor-pipeline-stats-compare.txt`（3029 对片元变体，管线统计）里原厂主 shader 合计 182.8 万条、pilot 13.4 万条，我们 202.1 万条。pilot 平均每个变体 44 条，只占主 shader 的约 7%；原厂主 shader 比我们少约 10%。所以静态上 pilot 只对应约 7% 的指令，上面的 29.8% 是我们自己代码里“可以搬”的上限，不是原厂实际搬走的量。
+  - 动态上我们每帧 CVT 146.5 M、原厂 77 M（带 `ZS_PRELOAD=1`），差 69 M。这个数和 29.8% 只是量级相近，没有按执行次数加权，不能当证据。静态指令数接近而执行数差这么多，更像是执行路径不同（哪些块被跳过），不是 pilot。
+  - 按已有的弹性估收益：`UNIFORM_IF=8` 是发射 −11.6% 换 GPU_ACTIVE −4.4%。发射数完全追平原厂（580 → 379 M）按这个比例也只有约 −13%，pilot 是其中一部分，大概是个位数百分比。实现它要动编译器和 draw 路径（每个 draw 一个 compute 任务），先不做。
+  - pilot 写的 FAU 槽和主 shader 读的槽没有逐个对上：`composite` 的 `STORE` 覆盖 0–103 字节，主 shader 读的 FAU 半字是 0–25 连续再加 27 / 29 / 31–36；`visibility` 写 0–109 字节，主 shader 读 0–27 连续、跳过 28。边界对得上，但 pilot 里有一段三个 shader 完全相同的代码，没有拆开看。保持“静态证据，槽位未逐个核对”。
+  - 2.13 的 `BDA_PUSH` 是这个思路的一小部分（只搬读取，用命令流指令在 tiler 队列上拷），当时没有锁 DDR，“无收益”的结论不能当成对 pilot 的否定。
+- **AO 和呈现 shader 单独计时：开 `GCM_VN=4` + `UNIFORM_IF=8` 以后和原厂持平**（`work/fsrun-check.sh`，每个 pass 的时间取两个 pass 数之间的斜率，两轮；每次提交的固定开销 0.1–1 ms，已经不在里面）：
+
+  | shader（目标） | 原厂 | 我们默认 | 我们 `GCM_VN=4` + `UNIFORM_IF=8` |
+  |---|---|---|---|
+  | `visibility` SSAO（960×640） | 1.43 ms | 0.91 | 0.80–0.87 |
+  | `visibility` GTAO（960×640） | 1.43 | 1.41 | 1.22 |
+  | `composite`（1920×1280） | 1.67 | 4.00 | 1.81 |
+  | `pixel` FXAA（1920×1280） | 0.18 | 0.40 | 0.26 |
+  | `presentCompute` 放大（3408×2272） | 2.03 | 2.24 | 1.85 |
+  | `pixel` 放大（片元后备路径） | 2.1–2.2 | 1.7–2.3 | 1.85 |
+
+  - 画面对过：FXAA 逐位相同；放大的 RGBA8 结果有 0.02% 的像素差 1；`visibility` 的深度分量相同，遮蔽分量 38400 个像素里 5 个差超过 0.01（SSAO 一个采样点落在阈值两边）。原厂 compute 的目标确实被写了。我们的默认 / `GCM_VN=4` / 加 `UNIFORM_IF=8` 三种设置在所有用例上哈希相同，这几个 shader 上两个开关的输出没有变。
+  - **限制**：输入是合成的（深度是带台阶的斜坡，没有天空，UBO 是手填的）。游戏里按 AO 开关算，原厂的 AO 每帧只花 1.74 M 周期（2.25），harness 里是 3.1 ms，说明游戏里的内容让带分支的代码提前退出得更多。所以这张表只说明“同样的输入下两边一样快”，游戏里各占多少由 `work/chain-ao70.sh`（AO 开 / 关，我们对原厂，锁 DDR）来回答。
+- **TOTK 上 `GCM_VN=4` 和 `UNIFORM_IF=8` 没有影响**（`work/chain-totk70.sh`，exp70，标题画面，979 MHz，DDR 锁最高档，每组先预热一轮再交替三轮，取 t ≥ 50 s）：
+
+  | 设置 | 三轮 fps |
+  |---|---|
+  | 默认 | 27.63 / 28.18 / 27.83 |
+  | `GCM_VN=4` | 28.27 / 27.65 / 28.41 |
+  | 加 `UNIFORM_IF=8` | 28.03 / 27.39 / 28.12 |
+
+  三组平均 27.88 / 28.11 / 27.85，在噪声内。个别轮次有 1–34 个跳过的 draw（预热不完全），不影响结论。**锁 DDR 以后 TOTK 是约 27.9 fps**，之前不锁时是 21.4–21.7（2.11）；原厂的 28.57（2.2）是不锁 DDR 测的，两边要在同样的 DDR 状态下重测才能比。
+- **结论**：后处理这几个 shader 在合成输入下已经持平。剩下的差距在哪些 pass 上，要看 `work/chain-ao70.sh` 的游戏内对账。pilot 不是主要来源（静态约 7%）。
+
+### 2.28 2026-12-10 开关叠加后的对账；`BDA_PUSH` 锁 DDR 是 −7%；RGBA16F 目标没有 transaction elimination
+
+都是 979 MHz、DDR 锁最高档，看每帧 GPU_ACTIVE（M 周期）。
+
+- **五个开关一起，AO 开 / 关各测两轮**（`work/chain-ao70.sh`，exp70，`GCM_VN=4`、`UNIFORM_IF=8`、`ZS_PRELOAD=1`、`FUSE_CSEL=1`、`TIB_SIZE=65536`，下面叫“开关栈”；先预热到 `building=0`）：
+
+  | 每帧 | 原厂 AO 开 | 我们 AO 开 | 原厂 AO 关 | 我们 AO 关 |
+  |---|---|---|---|---|
+  | GPU_ACTIVE | 14.22 / 14.25 | 18.37 / 18.42 | 12.08 / 12.13 | 15.76 / 15.80 |
+  | ITER_FRAG_ACTIVE | 12.81 | 16.34 | 10.47 | 13.77 |
+  | ITER_TILER_ACTIVE | 1.56 | 2.99 | 1.55 | 2.99 |
+  | 指令发射 | 379 | 567 | 245.6 | 423 |
+  | CVT | 77.2 | 140.6 | 46.2 | 112 |
+  | LS short 读 | 20.7 | 59.0 | 20.7 | 57.2 |
+  | 纹理读拍数（`BEATS_RD_TEX`） | 38.8 | 45.4 | 29.4 | 37.0 |
+  | L2 外部写拍数 | 6.26 | 8.50 | 6.18 | 8.21 |
+  | `FRAG_TRANS_ELIM` | 7.4 万 | 2.1 万 | 6.7 万 | 2.1 万 |
+  | `TEX_CFCH_NUM_DIRECT_PATH_OPERATIONS` | 0 | 3.52 | 0 | 1.49 |
+  | 日志帧率 | 60（封顶） | 34.2 / 34.4 | 60 | 37.9 / 38.0 |
+
+  - 开关栈把我们从 19.83 M 降到 18.39 M（−7.3%），对原厂 1.29 倍。
+  - **AO 不是差距所在**：AO 本身我们 2.61 M、原厂 2.13 M，只差 0.48 M。关掉 AO 还差 3.67 M（1.30 倍），在场景和呈现部分。
+  - 片元线程数、tile 数两边已经一样（40.5 M、19.6 万）。
+  - 画面对过（b11 对 n11 的结束截图）：一致。场景里有火星、烟和角色身上的光球在动，不是完全静止的画面。
+- **`PAN_G2_BDA_PUSH=5` 是 −7.1%**（`work/chain-bp70.sh`，叠在开关栈上，交替两轮，测量轮 `building=0`）：
+
+  | 每帧 | 开关栈 | 加 `BDA_PUSH=5` |
+  |---|---|---|
+  | GPU_ACTIVE | 18.40 / 18.34 | 17.01 / 17.13 |
+  | ITER_FRAG_ACTIVE | 16.43 / 16.38 | 14.91 / 14.93（−9.0%） |
+  | ITER_TILER_ACTIVE | 3.05 / 2.99 | 3.46 / 3.45 |
+  | MCU_ACTIVE | 1.98 / 1.97 | 2.07 / 2.18 |
+  | LS short 读 | 59.0 / 59.2 | 23.2 / 23.3（原厂 20.7） |
+  | 指令发射 | 568 | 515 |
+  | CVT | 141 | 127 |
+
+  对原厂 1.20 倍。2.13、2.14 说“LS 读少了但时间不变”，是没锁 DDR 时被波动盖住了；位 2（分支里的读取也搬）当时也没单独测。代价是 tiler 多 0.44 M（每个 draw 前在命令流里拷）。**2.19 记的三个问题还在**（片元的常量在顶点队列上拷，目标阶段是片元的屏障管不到；位 2 会无条件读分支里才会读的地址；每个 draw 都重新拷），所以仍然默认关，只适合 LOR 这种 CPU 写常量、指针始终有效的应用。
+- **RGBA16F 的渲染目标上我们没有 transaction elimination，原厂有**。LOR 的场景目标都是 RGBA16F 的 AFBC 图像（格式 97，每帧约 29 个 1920×1308 的 pass）。
+  - 两处把它挡掉了：`panvk_should_checksum` 只给不超过 4 字节的格式建 CRC 表；v14 以上 AFBC 目标的 CRC 要 `PANVK_G2_AFBC_CRC=1` 才开。所以 2.14 测 `AFBC_CRC` 在 LOR 上“无效”：它只管到 RGBA8 的几个 pass。
+  - 新开关 `PANVK_G2_CRC_BPP`（默认 4，exp72）：CRC 表的像素字节数上限。
+  - 合成测试（`work/te-probe.sh`，`vulkan_tiles` 1920×1308，每帧 400 个内容相同的 pass，两轮；每个 pass 的时间 = 帧中位数 ÷ 400）：
+
+    | 目标格式 | 原厂 | 我们默认 | `AFBC_CRC=1` | `AFBC_CRC=1` + `CRC_BPP=8`（exp72） |
+    |---|---|---|---|---|
+    | RGBA8 | 105 µs | 120–125 | 104–110 | |
+    | RGBA16F | 120–126 | 202–203 | 210–215 | 111–113 |
+
+    计数器：原厂在两种格式上 `FRAG_TRANS_ELIM` 都满（每个 tile 都跳过）；我们默认是 0，RGBA16F 上外部写拍数是原厂的 89 倍、`L2_EXT_W_STALL` 75 倍；exp72 打开后和原厂一样。**内容不变的 RGBA16F pass，我们默认比原厂慢 1.65 倍，全部是写回。**
+  - 这只说明内容没变的 tile。游戏里能跳过多少要看 `work/chain-x72.sh`（exp72，开关栈 / 加 CRC / 再加 `BDA_PUSH=5`）。内容变化时的正确性还没有专门的用例。
+  - 另外 RGBA16F 上我们的 `FRAG_PTILES` 是原厂的 1.85–1.94 倍，就是 2.14 的 tile buffer 大小（`TIB_SIZE=65536` 修）。
+
+### 2.29 2026-12-10 按功能拆分；exp72 的 CRC 在游戏里是负收益；TOTK 锁 DDR 和原厂在 2% 以内；纹理读偏多还没查清
+
+条件同 2.28（979 MHz、DDR 锁最高档、每帧 M 周期，开关栈 = 2.28 的五个开关）。
+
+- **差距按功能拆开**（`work/chain-feat70.sh` 逐项改 LOR 的 `settings.ini`，跑完恢复并 `cmp` 过；AO 一行取自 2.28）：
+
+  | 部分 | 原厂 | 我们 | 差 | 比值 |
+  |---|---|---|---|---|
+  | 整帧（n11 / b11） | 14.22 | 18.37 | 4.15 | 1.29 |
+  | 动态阴影（`dynamic_shadows=0`） | 1.71 | 3.06（另一种换算 4.1） | 1.35（2.4） | 1.79 |
+  | AO | 2.13 | 2.61 | 0.48 | 1.23 |
+  | bloom、景深、运动模糊 | 0.51 | 1.00 | 0.49 | 1.96 |
+  | 其余 | 9.87 | 11.70（10.7） | 1.83（0.8） | 1.19 |
+
+  - **阴影最集中**。打开阴影多出来的量：指令发射我们 83.5 M、原厂 30.8 M（2.7 倍），CVT 24.0 对 5.4（4.5 倍），LS short 读 10.1 对 0.45，`CSHWIF0_WAIT_BLOCKED` 7.7 对 0，粗 quad 数两边一样（14–15 M）。打开阴影时多跑的 shader 在我们这边多做了一倍半的算术，常量全靠 LS 读。数据分不出是阴影图 pass 还是接收阴影的场景 shader。下一步从这里入手：抓 `dynamic_shadows` 开 / 关时不同的那几个片元 shader，离线对指令。
+  - **阴影一行是一个范围**。关掉阴影后每帧三角形数变了，`cntdiff.py` 的归一要换数。表里按原厂稳定 60 fps 反推出每帧 25.2 万（基线 31.6 万），两边都用它；这样换算，我们每帧的 tile 数也和原厂对上（11.5 万）。如果改用我们自己的日志帧率（45.39）换算，是每帧 23.4 万，阴影成本变成 4.1、差 2.4，“其余”只剩 0.8。计数器窗口只有 6 秒，日志帧率是 20 秒平均，所以我更信前一种，但没有直接证据。“先查阴影”两种算法下都成立。同一配置下两边的比值不受影响：关阴影后是 1.22 倍。
+  - **原厂的 `vsh`、`vpp` 两轮没确认锁在 979 MHz**：日志里 `usage=` 是空的（`busy979=0.0%`），进地图也多按了几次键。阴影和后处理两行的原厂数字按“可能没锁频”看待。
+  - 后处理三项：我们多出来的主要是纹理读（`BEATS_RD_TEX` 7.3 对 3.1）和 `EXEC_MSG_STALLED_TEX`（4.2 对 0）；指令发射也多 6.6 M（原厂 −0.6）。
+  - 内部分辨率 720：8.67 对 11.17（1.29 倍）。按片元线程数线性拟合，每线程成本 1.29 倍，固定部分 1.28 倍（2.92 对 3.75 M）。差距不随分辨率变。
+- **exp72 在游戏里打开 CRC 是负收益**（`work/chain-x72.sh`，两轮交替，`building=0`）：
+
+  | 每帧 | 开关栈 | 加 `AFBC_CRC=1`、`CRC_BPP=8` | 再加 `BDA_PUSH=5` |
+  |---|---|---|---|
+  | GPU_ACTIVE | 18.34 / 18.30 | 18.92 / 18.74（+2.8%） | 17.37 / 17.64 |
+  | `FRAG_TRANS_ELIM` | 2.1 万 | 8.4 万（原厂 7.5 万） | 8.4 万 |
+  | L2 外部写拍数 | 8.51 | 6.81（原厂 6.24） | 6.84 |
+  | L2 外部读拍数 | 14.42 | 16.40 | 16.41 |
+  | 纹理读拍数 | 45.4 | 49.3 | 49.4 |
+  | 指令发射 | 567 | 582 | 530 |
+
+  - 跳过的 tile 数和写拍数都到了原厂的水平，但读多了 2.0 M 拍、纹理读多 3.9 M、发射多 14.5 M，净结果变慢。多出来的像是预载：CRC 打开后有更多 tile 要先读回再写（猜测是 CRC 还没有效时强制写干净 tile，`pan_crc_maybe_enable_flushed` 的 `force_clean_tile_write`；没有验证）。查清这一条之前 `PANVK_G2_CRC_BPP` 没有用处。
+  - exp70 上单开 `AFBC_CRC=1`（`work/chain-crc70.sh`）：18.35 对 18.34，没有变化，只多跳过 1.4 万个 tile。
+  - 画面：x11、x21 的结束截图各看了一张，没有残留块。只有静止截图，不算正确性验证。
+  - `BDA_PUSH=5` 在 exp72 上重复出来：比同一行的 CRC 配置低 7.0%。
+- **TOTK 锁 DDR 对原厂**（`work/chain-tv70.sh`，标题场景，各预热一轮再测两轮，`skipped` 0 或 1）：原厂 28.79 / 29.03（预热轮 29.08），exp70 默认 28.49 / 28.41（预热轮 28.47）。三轮平均 28.46 对 28.97。两边是先后跑的，没有交替；同一个默认配置在 2.27 那次是 27.88，场次间的漂移和这个差一样大，所以只能说“在 2% 以内”。之前记的“21.5 对 28.6”是我们没锁 DDR、原厂那次 DDR 恰好在高档的结果。
+- **纹理读偏多、direct path：没查清**。`TEX_CFCH_NUM_DIRECT_PATH_OPERATIONS` 在游戏里我们 3.5 M、原厂 0。
+  - `vulkan_tiles` 探针（`work/dp-probe.sh`）没有在我们这边复现出 direct path（默认、`noafbc`、`linear` 三种布局都是 0），触发条件没找到。原厂关掉压缩后走 direct path，那两组也更慢（37.9 对 34.8 ms，26.9 对 21.3 ms），但和压缩本身分不开。
+  - 单 shader 计数器（`work/fsrun-cnt.sh`）：`visibility` 我们全走 direct path，每个 pass 862 µs，原厂走纹理缓存，1455 µs，我们快 41%。但两个 shader 上我们的外部纹理读都更多：`BEATS_RD_TEX_EXT` 在 `visibility` 是 41.6 万对 26.1 万，`composite` 是 42.9 万对 34.7 万（多 24–59%）。游戏里同一个量是 26.8 对 23.4 M。
+  - 所以“外部纹理读偏多”在单 shader 测试里复现了。单独跑快，不代表在带宽吃紧的整帧里没有代价。
+- **`composite` 在合成输入下慢的 8% 是 transaction elimination**（1814 对 1675 µs）：测试里每个 pass 内容相同，原厂的外部写拍数是 0，我们照写。和 2.27 的“持平”不矛盾。
+- **之前几段链打印的 dmesg 计数无效**：`chain-re70`、`chain-totk70`、`chain-ao70` 用的是 `grep "a\|b"`，toybox 的 grep 不认 `\|`，永远是 0。这一节和 2.28 的链都改成 `grep -E`，结果都是 0；07:14 手工用 `-E` 查过一次也是 0。
+- **GPU 之外的帧时间（2.30 复核）**。`p11` 打开了 `BDA_PUSH=5`，为 43.58 fps。`b11` 只用五个开关，为 34.15 fps。从各自的平均帧间隔扣除 GPU 忙时，分别剩约 5.6 和 10.5 ms。若保留这样的空档，即使 GPU 成本追平原厂的 14.5 ms，整帧也约为 40–50 fps。同一配置内的快慢相位见 2.26，仍需在缓存预热到 `building=0` 后复核（2.27）。
+
+### 2.30 LOR 原始帧时间复核与两倍性能预算
+
+离线复算 `work/framecap-qh1.ftrace` 中进程 4708、提交线程 12632 的 135 个完整帧。相邻两次 `QueuePresentKHR` 入口间隔平均 29.35 ms，P95 为 34.21 ms。前一次 present 返回到下次场景 submit 入口平均 8.44 ms，P95 为 11.16 ms。第二次 submit 平均 19.85 ms，P95 为 21.55 ms，其中包含等待本帧场景 GPU 工作完成的时间。acquire 平均只用 0.10 ms。
+
+GPU 979.2 MHz、DDR 锁最高档，以同场景每帧 31.6 万个三角形折算 `GPU_ACTIVE`，单位为百万周期。原厂两轮（n11/n12）为 14.219 / 14.252，五个实验开关（b11/b12）为 18.368 / 18.421，加 `BDA_PUSH=5`（p11/p12）为 17.005 / 17.130。
+
+| 同画质目标 | 每帧 GPU 预算 | 相对 17.07 M 还需削减 |
+| --- | ---: | ---: |
+| 120 个真实帧/秒，整帧 8.33 ms | 最多 8.16 M | 52% |
+| 同频、同工作量的 GPU 吞吐达到原厂两倍 | 约 7.12 M | 58% |
+
+原厂这组游戏设置封顶 60 fps。验证 120 fps 需要无此上限的同场景样本并测实际呈现。按 2.29 的分项，即使把阴影、AO 和三项后处理都视为零成本，原厂其余部分仍用 9.87 M 周期。要达到两倍还要分析基础场景中高频 draw 的实际 GPU 成本。
+
+阴影优先区分阴影图绘制和之后读取阴影的 draw。相邻 LOR 源码 `patches/graphics_effects.cpp:42–54` 显示关闭 `dynamic_shadows` 会直接跳过逐光源绘制投影物深度的函数。应先核对被测应用对应版本，再按 draw 和 pipeline 区分两端的开销。另一个可验证的线索来自 RGBA16F CRC。v15 的 `csf/panvk_vX_cmd_draw.c` 与 `pan_desc.h` 在有 CRC header 时可将局部预载改为全 tile 预载（TSIX-2033）。原始四轮（x01/x02、x11/x12）的光栅化 quad 从 54.69 / 54.77 M 升至 63.73 / 63.59 M。还需记录哪些 pass 实际更改了预载模式才能确定原因。
+
+**与骁龙 8 Gen 3 的对照。** 用户提供的 3DMark Wild Life Extreme 分数约为 O3 12000、8 Gen 3 4600。按分数等于平均 fps 乘以 167 换算，约为 71.9 和 27.5 fps。2.61 倍描述的是这一 4K 测试场景，两台设备的驱动版本和测试模式仍待核实。[UL 计分公式](https://support.benchmarks.ul.com/support/solutions/articles/44002201775-how-is-the-3dmark-wild-life-extreme-score-calculated-)
+
+用户确认骁龙 8 Gen 3 的 TOTK 1080p 60 fps 使用 Turnip，同机高通原厂驱动达不到该帧率。另一组上游记录采用不同条件，Adreno 750 在 720p 空岛场景关闭 GPU heap 约 15 fps，打开后为 27.6–30 fps。O3 的上传分配量约为 34 MiB/帧（2.4），实际 CPU 拷贝量和时间待测。O3 的现有帧率来自标题或过场，跨平台游戏差距仍需同场对照。用相同游戏构建、存档位置、内部分辨率和输出分辨率，在 8 Gen 3 同机比较高通原厂与 Turnip，在 O3 同机比较原厂与 PanVK，记录每帧 GPU 毫秒数、呈现间隔、CPU 拷贝量与耗时。[TOTK 上游 GPU heap 记录](https://github.com/mamcjr/TOTKDroid/blob/727915858666f3381a2cc244c5b077a0de4b86e9/runtime/nvn/vulkan/device.c#L2164-L2169)
+
+### 2.31 v15 BDA 常量预载合并相邻写入
+
+同一批 BDA 常量写向连续的 FAU 目标字时，用一条 `STORE_MULTIPLE` 合并写入，源地址和读取数量保持不变。`PAN_G2_BDA_PUSH` 仍默认关闭。2.19 记载的跨阶段可见性、条件分支提前读取和每个 draw 重复拷贝问题仍需处理。
+
+[离散 BDA 测试 shader](../fixtures/tiles_bda_sparse.frag) 从 12 个间距 32 字节的源地址读取 vec4，逐分量核对预填值。日志为 `globals=12 cand=12 promoted=12 words=48 runs=12`。测试在 64×64 目标上每帧绘制 1 个全屏 draw 和 256 个单像素 draw，GPU 锁 979.2 MHz，DDR 锁 9600 MHz。每轮取 61 帧的 GPU 时间戳中位数。
+
+| GPU 时间（µs） | 旧版 exp72（第 1、4、5、8 轮） | 仅含合并写入的候选版（第 2、3、6、7 轮） |
+| --- | --- | --- |
+| 各轮中位数 | 572.192、568.032、568.576、573.856 | 454.112、461.728、460.064、459.744 |
+| 四轮中位数 | 570.384 | 459.904 |
+
+八轮均为 `render_bad=0`，故意跳过数据填充时检出 8192 个像素不匹配。ASan/UBSan 模型另测了 1.5 万个场景。此次合并令该合成负载的 GPU 时间下降 19.4%。LOR 的 7.1%（2.28）来自旧版 BDA 开关对比，合并写入与编译器改动叠加后的游戏实测见 2.33。
+
+### 2.32 v15 省去零扩展后的符号判断
+
+16 位无符号数零扩展到 32 位后必定非负。v15 编译器将 `zext16(a) >= 0` 折叠为真，将 `imin(zext16(a), b) >= 0` 简化为 `b >= 0`，随后清理因此恒真的分支。离线重编 50 份 LOR NIR，默认配置下 48 份二进制逐字节相同。fs-3 从 16768 降至 16512 字节，fs-4 从 17152 降至 16896 字节，两者均保持 64 寄存器档、TLS 为 0。开 `GCM_VN=4`、`UNIFORM_IF=8`、`FUSE_CSEL=1` 重编全部 50 份时仍有 48 份逐字节相同。fs-3 和 fs-4 的字节数持平，fs-4 的 `CSEL.s32.lt` 从 15 条降至 10 条，`BRANCHZ` 从 109 条降至 107 条。
+
+在 Mali-G2 上用只含本节改动的 exp74 跑 LOR 环境光遮蔽合成 shader（`composite.spv`），输入为合成纹理，目标 1920×1280。GPU 锁 979.2 MHz，DDR 锁 9600 MHz。默认和调优配置各按基线、候选、候选、基线顺序测量。每次分别跑 4 和 16 个 pass，各取 20 帧的中位时间，两者相减后除以 12，得到下表每个 pass 的耗时。原始数据见本地 `tools/work/nir-comp-test-result.log`。
+
+| 编译配置 | 基线两轮（ms） | exp74 两轮（ms） | 两轮均值（ms） | 变化 |
+| --- | ---: | ---: | ---: | ---: |
+| 默认 | 4.042、4.018 | 3.866、3.869 | 4.030 → 3.867 | −4.04% |
+| `GCM_VN=4`、`UNIFORM_IF=8` | 1.813、1.820 | 1.804、1.784 | 1.816 → 1.794 | −1.24% |
+
+16 次输出的哈希均为 `26464d9b81045988`。调优配置的差值只有 0.022 ms，两轮对照尚不足以确认稳定收益。这组离屏实测覆盖 AO 合成这一个 pass。动态阴影尚待单独测量。与 2.31 的 BDA 合并写入叠加后的整帧结果见 2.33。
+
+### 2.33 LOR 实际场景复测 BDA 合并写入与 NIR 简化
+
+A 为 exp72，B 为包含 2.31、2.32 两项改动的 exp75（与 `f0caad2` 源码树一致）。两边使用同一存档 `u11_0_scrw`、相同画质、2.28 的五项开关及 `BDA_PUSH=5`。GPU 锁 979.2 MHz、DDR 锁 9600 MHz。B1 开始采样时仍有 346 个变体在编译，列为预热。以下四轮均为 `building=0`、`max skipped=0`。
+
+| 按采样顺序 | A1 | B2 | B3 | A2 |
+| --- | ---: | ---: | ---: | ---: |
+| 计数器窗口内实际显示帧数 | 213 | 209 | 246 | 243 |
+| GPU_ACTIVE，按实际显示帧数折算（M 周期/帧） | 17.1138 | 17.2336 | 16.9165 | 16.9104 |
+| GPU_ACTIVE，按历史三角形数折算（M 周期/帧） | 17.0176 | 17.1349 | 16.8183 | 16.8856 |
+| 游戏日志平均帧率（fps） | 35.23 | 41.02 | 40.51 | 39.71 |
+
+B 相对 A 的两轮均值，按实际显示帧折算的 GPU_ACTIVE 增加 0.37%，按历史三角形数折算增加 0.15%。`ITER_TILER_ACTIVE` 下降 3.19%，片元成本持平，四轮呈现间隔 P95 在 33.27–33.37 ms。两项改动叠加后，这个场景未显示出整帧提升，现有对照只覆盖组合效果。截图中的场景有动态内容，画质检查未做逐像素比对。测试结束后已恢复设置、驱动、频率和前台应用。
+
+### 2.34 O3 上 64 MiB 连续上传的分段计时
+
+在设备端运行 `./vulkan_submit DRIVER.so upload [source_memory_type]`。可选参数指定源缓冲区的 Vulkan 内存类型索引。原有提交测试仍用 `./vulkan_submit DRIVER.so COMMANDS FRAMES BYTES`。上传测试先用 CPU 写入映射缓冲区，再用 GPU 拷贝至读回缓冲区，等待 fence 后逐字节校验。
+
+在同一台 O3 上依次测原厂、exp72、原厂、exp72。绑 CPU 6（1.8048 GHz），GPU core/top 设为 979.2 MHz，DDR 为 9.6 GHz。原厂和 PanVK 的源内存类型分别为 8、1（flags 均为 `0x7`），读回类型为 12、2（均为 `0xb`）。每轮传输 64 MiB，预热 2 次，取随后 9 次的中位数。含预热在内，44 次读回全部正确。
+
+| 每次 64 MiB（ms） | 原厂 1 | exp72 1 | 原厂 2 | exp72 2 |
+| --- | ---: | ---: | ---: | ---: |
+| CPU memcpy 到映射内存 | 3.348 | 4.514 | 3.580 | 4.484 |
+| GPU copy 时间戳 | 2.300 | 2.203 | 2.301 | 2.209 |
+| CPU 开始写入至 fence 完成 | 8.316 | 8.457 | 8.792 | 8.912 |
+
+两次配对中，PanVK 的 CPU 写入各多用 1.17 和 0.90 ms，GPU copy 各少用约 0.10 ms，写入开始到 fence 完成的差距是 +0.14 和 +0.12 ms。各行独立取中位数。源内存为 host-coherent，显式 flush 未执行。两个读回类型均需在 fence 完成后 invalidate，其耗时在表外。两次 exp72 的 GPU 忙时统计各含一个 576 MHz 计数，其余记录在 979.2 MHz；四轮运行中的频率采样均见目标档位。这组结果适用于单次连续传输，TOTK 每帧实际拷贝的大小、次数和耗时仍需游戏采样。原始日志为本地 `tools/work/upload-bench/o3-ab.log`。
+
+### 2.35 LOR 动态阴影的整帧成本与绘制命令
+
+在 LOR 1.2.0 的同一存档 `u11_0_scrw`，内部设置 1080 档（主目标 1920×1280），交换链 3408×2272，AO 开启。PanVK 用 exp72（驱动 SHA-256 前缀 6d3c8d72ee）、2.28 的五项开关加 `BDA_PUSH=5`。各轮 GPU core 979.2 MHz、DDR 9600 MHz，未采 CPU 频率和温度。每轮以 6 秒计数器窗口内实际显示的帧数为分母，按 SurfaceFlinger 呈现时间去重。单位为百万 GPU_ACTIVE 周期/显示帧。
+
+| 动态阴影 | PanVK | 显示帧数 | 原厂 | 显示帧数 |
+| --- | ---: | ---: | ---: | ---: |
+| 2× 阴影图 | 17.0856 / 17.2044 | 259 / 211 | 14.2772 | 360 |
+| 1× 阴影图 | 16.7893 | 239 | 14.1927 | 360 |
+| 关闭 | 14.2957 | 291 | 12.4151 | 361 |
+
+从关到 2×，PanVK 整帧增加 2.79–2.91 M，原厂增加 1.86 M，差额约 **0.93–1.05 M**。这组比较采用六项开关和实际显示帧计数，与 2.29 的五项开关、三角形归一口径不同。2× 降到 1× 会同时改变 CPU 和 GPU 负载，整帧差值无法单独归给绘制投影物深度的 pass。PanVK 各轮已预热到 `building=0`。原厂达到 60 fps 上限，采样起点仍有纹理变体后台编译，其数据保留作带后台工作的对照。
+
+在 2×、1×、关闭、原厂 2× 四种运行中各用 F1 抓连续三帧，共 12 帧，抓取与硬件计数窗口分开。逐帧使用 `python tools/lor_shadow_draws.py CAPTURE_DIR`（`4b6f7c7`），将投影 draw 实际绑定的 t1 地址追到同帧最近一次深度 resolve。开阴影多出的 101 条 guest 命令中，52 个 draw 使用 resolve 对应的主阴影深度目标（候选写入者）、10 个 draw 进行投影、31 个 draw 使用主场景深度目标、7 个 draw 使用其他 pitch 的目标，另有 1 次 resolve。投影管线为 VS `99c2b4b0960a9ccd`、PS `d55a20d004031279`。这些计数确定了后续分别计时的目标，各类 draw 的 GPU 时间仍待测。
+
+原始计数、F1 捕获和七轮结束截图在本地 `tools/work/lor-shad76/`。截图核对为同一山谷镜头，动态特效相位有差异。应用内打包报告 ZIP 写入不受支持，12 份逐帧状态文件完整。七轮应用日志未见 device lost、page fault 或 GPU reset 字样。测后已恢复原设置、驱动选择、频率范围及前台应用。
+
+### 2.36 v15 片元 shader 复用纹理句柄的寄存器对
+
+`PAN_G2_REUSE_TEX_PAIR=1` 允许同一基本块的 `TEX_SINGLE` 复用已对齐的 64 位句柄寄存器对。低字必须为同一 SSA 值，高字必须为同一 SSA 值或同一 FAU uniform。编译器只在估算寄存器需求至少还有两个空位时启用复用。开关默认关闭，关闭时沿用原编译器缓存 key，开启时使用不同的 key。
+
+对 50 份历史 LOR 片元 NIR 回放，新增开关默认关闭时每份二进制的 SHA 与改动前相同。两边都开启 `GCM_VN=4`、`UNIFORM_IF=8`、`FUSE_CSEL=1`，仅切换寄存器对复用，有 13 份二进制改变，其中 12 份指令减少，指令总数从 86767 降到 86411。每份 shader 的 TLS、寄存器溢出与回填、寄存器档位均持平。三个 shader 在同一档内分别多用 2、4、2 个寄存器。
+
+取游戏 shader 包中的投影 VS `99c2b4b0960a9ccd`、PS `d55a20d004031279`，在 G2 上用五组游戏描述符布局、24 字节 push constant、RGBA16F 单采样目标创建管线。投影片元模块的特化值为 `SpecId 0=0x68800`、`SpecId 1=0xb6800`。实机编译结果如下。游戏内是否选中这个特化变体及其实际耗时，仍需运行时验证。
+
+| 投影片元编译配置 | 关闭 → 开启复用的指令数 | MOV | 代码大小（字节） |
+| --- | ---: | ---: | ---: |
+| `BDA_PUSH=5` | 368 → 339 | 85 → 56 | 3072 → 2816 |
+| `BDA_PUSH=0` | 425 → 405 | 93 → 73 | 3456 → 3328 |
+
+`BDA_PUSH=5` 两边均使用 34 个寄存器，含 17 条纹理指令，未发生溢出。另用 64×64 RGBA16F 双纹理测试验证输出。命中复用后，片元指令从 46 降到 44，两个结果逐字节比较，32 KiB 全部相同。单独替换任一纹理都会改变输出。日志与读回数据保存在本地 `tools/work/lor-shad76/offscreen/`。
+
+双纹理用例放大到 512×512 后，每帧连续执行 4 个 pass，以 G2 硬件时间戳计时。GPU core 锁 979.2 MHz、DDR 锁 9600 MHz。开关按 ABBA、BAAB 交替共八轮，每轮 80 帧。关闭时四轮的帧内中位 GPU 时间为 322.976、322.880、323.776、322.880 µs，开启时为 323.072、322.176、322.304、322.176 µs。两组中位数为 322.928 和 322.240 µs（−0.21%），分布有重叠，未测到清晰提速。八轮输出哈希均为 `99e3de28e4202885`。本地记录在 `tools/work/lor-shad76/timing-result.log`。
+
+### 2.37 `PAN_G2_BDA_PUSH` 的两个正确性问题已修，加了 GPU 写入用例
+
+2.19 记的三个问题里修了两个，开关仍默认关（exp77，源码在 `970c680` 之上）。
+
+- **片元常量读到旧值。** 提升到 FAU 的片元常量由命令流在顶点/tiler 子队列上拷。目标阶段只有片元的屏障原来不让这个子队列等，前面的 GPU 写入还没完成就拷了。现在 `add_cs_deps` 对 render pass 之外的内存屏障和缓冲屏障做一步加宽：目标含片元阶段、访问含 uniform / storage / shader 读，并且开了片元提升时，顶点子队列也一起等（`g2_bda_push_widen_dst`）。图像屏障不动。
+- **分支里的读取被提到分支外。** 位 2 原来把所有分支里的读取都提上去，应用的越界保护就没了。现在分支里的读取只有落在“同一个指针上无条件读取的首尾字节之间”才提升，这段字节肯定在同一个缓冲里。位 3（`=13`）保留原来不设限的行为，只用于测量。
+- **会写内存的 shader 不提升**（`store_global`、`store_ssbo`、atomic，或 `info.writes_memory`），它自己的读取可能要看到自己的写入。
+- 每个 draw 重新分配并拷贝这一条没动。
+
+验证（平板，`tools/vulkan_bdawrite.c`，64×64，每帧两次“GPU 写缓冲 → 只指定片元阶段的屏障 → draw”，写入分别走 `vkCmdCopyBuffer` 和 compute）：
+
+| 驱动 | `BDA_PUSH` | 拷贝写入 | compute 写入 |
+| --- | --- | --- | --- |
+| 原厂 | – | 200 帧全对 | – |
+| exp72（未修） | 5 | 每帧全错，读到上一次的值 | 每帧全错 |
+| exp77 | 0 | 全对 | – |
+| exp77 | 5 | 全对 | 全对 |
+| exp77 | 13 | 全对 | 全对 |
+
+trace 确认 exp77 上确实做了提升（`promoted=3 words=12`），不是空过。`BDAWRITE_OUTSIDE=1` 把分支里的读取挪到无条件读取范围之外（偏移 48）：`=5` 只提升 2 个（多出来的一个按范围规则丢掉），`=13` 提升 3 个，两边输出都对。
+
+回归（`work/chain-syn77.sh`）：exp77 默认设置 36/36；六个开关（`GCM_VN=4`、`UNIFORM_IF=8`、`ZS_PRELOAD=1`、`FUSE_CSEL=1`、`TIB_SIZE=65536`、`BDA_PUSH=5`）一起开也是 36/36。`vulkan_draw` 的 texture、vertex_store、fragcoord、drawid、instbase 两种设置都过。稀疏 BDA 用例（`tiles_bda_sparse`）在 `BDA_PUSH` 0、1、5、13 下都过。测后 dmesg 没有 page fault、device lost、GPU reset。`native`、`texture_native`、`texture_ahb` 和 logic op 这四项这次没有输出，exp72 上也一样（平板前台是别的应用，窗口模式起不来），所以六个开关下的 logic op 这次没有验证到。
+
+没覆盖的情况：render pass 的 subpass 依赖代替显式屏障的写法；屏障在 render pass 里面。
+
+### 2.38 LOR 片元 shader 的公共尾段：指令数差很多，计时持平
+
+LOR 每个翻译出来的片元 shader 结尾都是同一段：按 uniform 选比较函数的 alpha test、按 `xeFlags` 钳位颜色、两个按位判断。阴影图的片元 shader `1936817ead3b7b7d` 只有一行深度计算加这一段，并写 `SV_Depth`。`fixtures/tiles_xe_epilogue.frag` 照着这段写了一个用例（`-DXE_DEPTH` 写深度，`-DXE_PLAIN` 去掉尾段作对照），`tools/v15_disasm.py` 把原厂和我们编出来的 v15 二进制反汇编出来对照。
+
+- **静态对比**（flags 全清的路径）：我们默认 96 条；开关栈（`GCM_VN=4 UNIFORM_IF=8 FUSE_CSEL=1 BDA_PUSH=5`）95 条，实际执行约 48 条；原厂 61 字，实际执行约 18 条。原厂直接对 FAU 字做 `BRANCH`，钳位用 `FCLAMP`，`BLEND` 不用先搬到 r0–r3，没有开头的 MOV。
+- **计时**（`work/xe-epi-time.sh`，1920×1308、每帧 9 个 pass、41 帧取中位、GPU 979.2 MHz、DDR 锁最高档、两轮，单位 µs）：
+
+  | 用例 | 原厂 | exp77 默认 | exp77 开关栈 |
+  | --- | ---: | ---: | ---: |
+  | 彩色，带尾段 | 1419 / 1425 | 1610 / 1613 | 1422 / 1416 |
+  | 彩色，无尾段 | 1365 / 1365 | 1438 / 1427 | 1434 / 1429 |
+  | 写深度，带尾段 | 1458 / 1457 | 1698 / 1697 | 1335 / 1337 |
+  | 写深度，无尾段 | 1939 / 1941 | 1988 / 1989 | 1986 / 1982 |
+
+- **结论**：开关栈下带尾段的用例和原厂持平（彩色）或更快（写深度 −8%），执行指令数 48 对 18 没有变成时间。按尾段改指令选择（对 AND 结果直接分支、`AND_IMM`、`FCLAMP`、`BLEND` 的寄存器、开头的 MOV）这条路停掉，没有写代码。这是第三次“指令数差很多、时间不动”（静态 1.03 倍、2.36 的 −0.2%、这次），以后不拿指令数挑目标。
+- 默认设置比开关栈慢 13%（彩色）和 27%（写深度），是开关默认开的又一个依据。
+- “写深度，无尾段”三个配置都比带尾段慢 0.3–0.65 ms，这组对照不可用，只看绝对值。
+- 无尾段的彩色用例上开关栈比原厂稳定慢约 66 µs（4.8%），原因未查，是目前最便宜的复现。
+- 用例只走了 flags 全清的路径。
+- **2.39 更正**：上面“没有变成时间”只在这个轻用例里成立。前面垫上重的 shader 主体以后，同一段尾段我们比原厂多花 1.5–2.8 倍的时间，“这条路停掉”的结论作废。
+
+### 2.39 2026-12-10 尾段在核心忙的时候是要花时间的；`PAN_G2_ISEL`（默认 0）；`BDA_PUSH` 的屏障加宽收窄
+
+条件：GPU 979.2 MHz、DDR 锁最高档。LOR 的数是每帧（每 31.6 万三角形）的百万周期。
+
+- **exp77 的基线**（`work/chain-def77.sh`，预热到 `building=0`，dmesg 0）：全默认 22.93（d71）；六个开关（`GCM_VN=4 UNIFORM_IF=8 ZS_PRELOAD=1 FUSE_CSEL=1 TIB_SIZE=65536 BDA_PUSH=5`）17.33 / 17.40 / 17.31（s71 / s73 / s74）；原厂 14.33 / 14.40（qv1 / qv2）。`BDA_PUSH=13`（多一条范围规则）17.25 / 17.32，和 `=5` 没有差别。
+- **`BDA_PUSH` 的屏障加宽只对能写缓冲区的源生效**（`518202e`）。exp77 比 exp72 慢 1.2%（17.28 对 17.07）是 2.37 加的加宽造成的：游戏每个 pass 之间那条“附件写 → 片元读”的屏障也被加宽，tiler 要等上一个 pass 的片元作业。现在源访问里没有 `SHADER_WRITE`、`STORAGE_WRITE`、`TRANSFER_WRITE`、`MEMORY_WRITE`、变换反馈写入就不加宽。`vulkan_bdawrite` 各配置 200 帧全对（exp79）。
+- **轻用例的扫描**（`work/xe-sweep.sh`，无尾段的彩色用例，原厂 / 开关栈，µs，两轮）：1920×1308 时 1 个 pass 307 / 274（我们快），9 个 1364–1376 / 1410–1415，33 个 4373–4527 / 4642–4732；64×64 时 1 个 10 / 17，9 个 50.5 / 64.5，33 个 145 / 176。每个 pass 多出来的量随面积变（64×64 约 0.75 µs，全尺寸 10–14 µs），不是固定开销。`NO_BARRIER`、`REPEAT_LOAD` 没有影响。
+- **重用例**（`fixtures/tiles_xe_epilogue.frag -DXE_HEAVY=N`，尾段前面垫 N 轮纹理加算术；`work/xe-heavy.sh`）。尾段的成本 = 带尾段 − 不带尾段，µs，9 个 pass 1920×1308，两轮一致：
+
+  | 主体 | 原厂 | exp77 默认 | exp77 开关栈 |
+  | --- | ---: | ---: | ---: |
+  | N=2 | 193 | 821 | 547 |
+  | N=6 | 365 | 784 | 574 |
+  | N=16 | 375 | 782 | 569 |
+
+  核心被主体占住以后，尾段的指令数就变成时间。不带尾段的主体我们每轮慢约 4%（N=6：3241 对 3366）。这个用例是 FMA 为主（每 warp 23 条 FMA 对 2–4 条 CVT），LOR 是 CVT 为主，所以它只说明“会变成时间”，不能用来估 LOR 里的份额；两边的计数器采样长度差 15 倍，也不能用。
+- **指令发射换时间的斜率**（已有的锁频计数器）：只动编译器的开关是每少 1 次发射省 0.16–0.22 个 core 周期（`UNIFORM_IF` 684 → 605 M 次，`FRAG_ACTIVE` 277.7 → 264.2；`FUSE_CSEL` −12.6 M 次，GPU_ACTIVE −0.30）。`EXEC_ISSUE_SLOT_ANY + EXEC_STARVE_ARITH` 约等于 3.5 × `EXEC_CORE_ACTIVE`，像是每个 core 四条算术通道；通道利用率原厂 53%、我们 58%。发射差 136 M 次（515 对 379）全补上值 1.6–2.7 M 的 GPU_ACTIVE，不够到 14.2。
+- **AO 关掉以后差得更集中**（b01 / n01 对 b11 / n11，五个开关时）：AO 自己我们 145.7 M 次发射、40.6 M core 周期，原厂 133 M、36.1 M，只差 12%。不带 AO 的部分发射 423 对 246 M 次、CVT 112 对 46 M。`EXEC_CORE_OCCUPANCY_75` 我们 37.9 M、原厂 4.4 M，其中 28 M 属于 AO（AO 关时 9.8 对 4.2），但 AO 的时间差很小，所以这个计数器不是差距的指标。
+- **不在片元里的那部分**：`GPU_ACTIVE − GPU_ITER_ACTIVE`（没有迭代器在跑、GPU 还醒着）我们 1.5–1.67 M，原厂 0.77 M。`MCU_ACTIVE` 2.1–2.4 对 0.77 M。按片元作业数摊，LOR 里我们每个 19–21 千周期（每帧 112 个作业），原厂 4.3 千（179 个）；合成用例里两边一样，都是 6.3–7.2 千。也就是 LOR 的命令流里有合成用例没有的东西在占 MCU。探针 `work/mcu-probe.sh`（LOR 1.2 的屏障对、每个 pass 多个 draw、BDA）已排队。tiler 侧 `ITER_TILER_ACTIVE` 3.5 对 1.56，`PRIMASSY_POS_SHADER_WAIT` 2.7 对 0.9（tiler 在等位置着色）。
+- **我们后端的 FAU 规则比硬件严**。原厂二进制和上游参考编译器（`references/upstream-reference/mesa-26.2.5/src/panfrost/compiler/kraid/legalize.rs`）都表明：常量 0 不占那 64 位（原厂有 `AND r0 <- k, 0, u0`、`CSEL r7 <- u4, 0, k, r1`，24 处）；两个 uniform 字可以来自同一页的不同 64 位槽（`FCLAMP r1 <- r7, u0, u8`，8 处）。原厂没有一条指令带三个非零 FAU 字。
+- **`PAN_G2_ISEL`**（`debug.mesa.pan.g2.isel`，默认 0，位掩码，进编译器缓存 key，只对 v15）：
+
+  | 位 | 作用 | LOR 50 个片元 dump 的静态指令数（基线 84661） |
+  | --- | --- | ---: |
+  | 0（1） | `if (x != 0)` / `(x == 0)` 直接对 x 分支，不先比较 | 84544 |
+  | 1（2） | 多处使用的比较折进每个判零的 CSEL | 84525 |
+  | 2（4） | 在两条以上指令里和别的 FAU 冲突的 uniform 字只搬一次寄存器 | 84526 |
+  | 3（8） | `UNIFORM_IF` 把每个被选的值算两条指令 | 不变（这批 dump 里 if 已经拍平） |
+  | 4（16） | 常量 0 不占 FAU 的 64 位 | 84516 |
+  | 5（32） | 两个 uniform 字可以在同一页的不同槽 | 84659 |
+  | 6（64） | 寄存器分配：拷进对齐寄存器对的值落在对子能起头的位置 | 83340 |
+  | 7（128） | 指针低字加的常量变成 LOAD 的 `byte_offset` | 79937 |
+  | 8（256） | `FMIN(FMAX(x, lo), hi)` 合成一条 `FCLAMP` | 84206 |
+  | 9（512） | 寄存器分配：从 BLEND 的颜色寄存器往回，沿着产生它的指令链要同一个寄存器 | 84661（6 个 shader 变差） |
+  | 10（1024） | AND 的小常量掩码用常量表里的一个字节或半字，不先 MOV | 84517（要和位 4 一起用） |
+
+  位 0–7 一起 78572（−7.2%，CVT 46241 → 40237，4 个 shader 从 64 档降到 48 档）；位 0–8 加位 10 是 77987。每种组合 50 个 shader 都能编，`ISEL=0` 的二进制和不带这些改动的逐字节相同。这批 dump 是 `UNIFORM_IF`、`BDA_PUSH` 之前的 NIR，位 0、3 的效果只能看游戏里的对照。
+  - `FCLAMP` 在 IR 里借 `FCMP_OR.f32` 带一个 `fclamp` 标志（布局相同），打包时改两个操作码字段：位 30–32 写 0b010，位 51–52 写 0b11。NaN、`lo > hi` 的行为要靠 `fixtures/tiles_clamp.frag` 在实机上对（位 8 开和关的图必须一样）。
+  - 位 7 假设 32 位加法不回绕，和 `BDA_PUSH` 的假设一样。
+- **exp79 实机正确性**（位 0–7，`work/chain-syn79.sh`）：`fixtures/tiles_flagbits.frag`（对 uniform 字和逐像素字的单个位做分支和选择，结果按字节输出）在 64×64 和 320×200 下，原厂、默认、每一位单开、255、开关栈各组合共 18 种配置的图 md5 全部相同；尾段用例彩色和写深度各 9 种配置 PASS；`vulkan_bdawrite` 8 种配置全对；回归默认 36/36、开关栈加 `isel=255` 36/36，`vulkan_draw` 五项通过。位 8–10 在 exp80 里，还没上机。（2.42 A 更正：已在 exp80 上机，见那里。）
+- **exp79 计时**（N=6 的重用例，带尾段，µs，两轮）：原厂 3609 / 3608，开关栈 3940 / 3943，加 `ISEL=15` 3809 / 3820，加 `ISEL=255` 3825 / 3827；不带尾段的主体我们 3366。尾段成本从 574 降到 443–459，原厂 368。位 0–3 拿到了这部分，位 4–7 在这个用例里没有贡献。
+- 回放剩下的差别（开关栈加全部位，flags 全清的路径 23 条对原厂 18 条）：三处 `AND` 加 `BRANCHZ`（原厂直接对 pilot 预先算好的 FAU 字分支）、一处给 CSEL 用的 `AND`、钳位下界的四个常量 0、两条只带流控的 NOP。再往下要像原厂那样把只依赖 uniform 的值在 draw 之前算好。
+- `tiles_xe_h6` 在 `vulkan_tiles` 里对任何驱动（含默认配置）都是 `TILES_FAIL`：重主体改了颜色，和内置的期望值对不上。它只用来计时，exp80 的链改为比各配置的图 md5。
+- **LOR 里的对照**（exp79，`work/chain-isel79.sh`，预热到 `building=0`，交替两轮）：
+
+  | 每帧 M | 六个开关（s81 / s82） | 加 `ISEL=255`（a81 / a82） | 原厂（qv1） |
+  | --- | ---: | ---: | ---: |
+  | GPU_ACTIVE | 16.86 / 16.91 | 16.56 / 16.75 | 14.33 |
+  | ITER_FRAG_ACTIVE | 14.87 / 14.93 | 14.59 / 14.63 | 12.93 |
+  | EXEC_ISSUE_SLOT_ANY | 513 / 515 | 477 / 479 | 379 |
+  | EXEC_INSTR_CVT | 126.6 / 127.0 | 109.0 / 109.4 | 77.2 |
+  | EXEC_CORE_ACTIVE | 215.0 / 215.9 | 211.1 / 211.0 | 178.2 |
+  | EXEC_WARP_REG_BLOCKS_3_5 | 1.46 / 1.47 | 1.10 / 1.10 | 1.01 |
+  | COMPUTE_ACTIVE | 29.4 / 29.5 | 28.2 / 27.9 | 11.7 |
+
+  `ISEL=255` 是 GPU_ACTIVE −1.4%（−0.23 M），发射 −36 M 次。同样六个开关，exp79 比 exp77（17.31–17.40）低约 0.47 M，就是上面屏障加宽收窄拿回来的。按这个斜率，剩下的 100 M 次发射差最多值 0.8 M，而差距还有 2.3 M，所以后面不再单独追片元尾段。
+- 链脚本里又写了一次 `grep "a\|b"`（toybox 不认，见 2.29），`chain-isel79.sh` 第 17 行那道检查无效，这次靠人工看日志补上。以后一律 `grep -E`。
+
+### 2.40 2026-12-10 顶点 shader 的三份 IDVS 拷贝没有被专门化；`PAN_G2_IDVS_SPEC`（默认 0）
+
+- **现象**：DDR 锁频下顶点侧 `COMPUTE_ACTIVE` 我们 28–31 M、原厂 11.7 M（2.4–2.7 倍），`LS_MEM_WRITE_SHORT` 1.92 对 0.54 M，`LSU_ACTIVE` 1.5 对 0.43 M，`PRIMASSY_POS_SHADER_WAIT` 2.7 对 0.9 M。`EXEC_CORE_ACTIVE` 的差（211 对 178 M）里有一半量级是它。顶点 warp 只有片元的 0.3%，但 `work/lorbin25u` 里 376 个顶点二进制平均 3400 条指令。
+- **原因**（`bifrost_nir.c` 的 `bifrost_make_unified_idvs_shader`）：v12 以上把顶点 shader 做成一份“统一 IDVS”程序，整个 shader 克隆三份，分别套在 `shader_output & POSITION / ATTRIB / VARY` 的 if 里，再把每份里的 `load_shader_output_pan` 换成对应的常量，让常量折叠删掉别的输出。换常量的循环写的是 `nir_foreach_block_in_cf_node_safe(block, &out_block->cf_node)`，`out_block` 是 then 分支的第一个基本块，块节点只包含它自己，所以**只有第一个块里的读取被替换**。`pan_nir_lower_vs_outputs` 把这次读取和输出的 store 放在函数末尾；shader 只要有控制流（LOR 的顶点 shader 都有，`UNIFORM_IF` 留下的分支、循环），末尾就不在第一个块里，三份拷贝全都保留整个 shader，输出的 store 变成运行时判断。结果是位置那一遍把所有 varying 也算一遍，点大小那份再算一遍，varying 那一遍把位置也算一遍。单块的顶点 shader（`vulkan_tiles`、回归用例）不受影响，所以合成用例一直看不出来。
+  - 证据：`lorbin25u/0-9ed77ae3.bin` 里三份拷贝各 451–475 条，每份都有全部 `LOAD` 和全部 17 个 `STORE`，位置拷贝里还留着 `AND u232`（shader output 字）加 `BRANCH`。
+- **`PAN_G2_IDVS_SPEC=1`**（`debug.mesa.pan.g2.idvs.spec`，默认 0，进编译器缓存 key 的 flags 位 16）：替换改成遍历整个 if。关着时二进制逐字节不变。
+- **主机回放**（`work/isel/vs.sh`，`work/vsdump` 的 64 个 LOR 顶点 NIR dump，都是原来会溢出到栈的，开关栈加 `ISEL=255`）：
+
+  | | 关 | 开 |
+  | --- | ---: | ---: |
+  | 指令数 | 152654 | 66242（−57%） |
+  | CVT | 76851 | 31048 |
+  | LOAD / STORE 消息 | 23476 | 8120 |
+  | 代码字节 | 2455296 | 1071872 |
+  | 有栈溢出的 shader | 28 | 5 |
+
+  `vs-1` 开了以后：位置拷贝 400 条，点大小拷贝 24 条，varying 拷贝 922 条（原来三份各约 1000 条）。
+- **实机正确性**（exp82，`work/chain-idvs82.sh`）：`fixtures/fsrun_vsflow.vert/.frag`（位置、点大小、16 个 varying 都出自次数随顶点变的循环；片元给每个 varying 不同的权重，alpha 写深度）在 64×64 和 320×200、RGBA16F 和 RGBA8 下，默认、`IDVS_SPEC=1`、开关栈、开关栈加 `IDVS_SPEC`、再加 `ISEL=255`、`GCM_VN=6 UNIFORM_IF=2` 六种配置的 hash 相同；RGBA8 下和原厂相同（RGBA16F 下我们和原厂本来就差末位，和这个开关无关）。这个顶点 shader 的代码从 17936 字节降到 4880。单块的 `fsrun_vary16.vert` 不变。回归单开 `IDVS_SPEC=1` 36/36，开关栈加 `ISEL=255` 加 `IDVS_SPEC=1` 36/36，`vulkan_draw` 五项两种配置都通过，dmesg 0。回归和 `vulkan_draw` 的顶点 shader 都是单块的，只说明开关没有碰坏别的；真正走到改动的是 `fsrun_vsflow` 和 LOR。
+- **LOR 里的对照**（exp82，交替两轮，预热到 `building=0`；a = 开关栈加 `ISEL=255`，i = a 加 `IDVS_SPEC=1`）：
+
+  | 每帧 M | a91 / a92 | i91 / i92 | 原厂 |
+  | --- | ---: | ---: | ---: |
+  | GPU_ACTIVE | 16.59 / 16.55 | 16.81 / 16.52 | 14.33 |
+  | ITER_FRAG_ACTIVE | 14.48 / 14.61 | 14.51 / 14.53 | 12.93 |
+  | ITER_TILER_ACTIVE | 3.20 / 3.21 | 2.84 / 2.84 | 1.59 |
+  | COMPUTE_ACTIVE | 27.8 / 27.9 | 23.9 / 23.9 | 11.7 |
+  | PRIMASSY_POS_SHADER_WAIT | 2.44 / 2.45 | 2.07 / 2.07 | 0.92 |
+  | EXEC_STARVE_ICACHE | 29.6 / 30.2 | 25.0 / 24.6 | 13.3 |
+  | MCU_ACTIVE | 2.15 / 1.99 | 2.35 / 2.03 | 0.74 |
+
+  **顶点侧变轻了（tiler −11%，顶点核心时间 −14%），整帧没有变。** 指令少了一半多而顶点时间只少 14%，说明顶点着色的时间主要不在指令数上；`LS_MEM_WRITE_SHORT` 没变（1.92 对原厂 0.54），那是 17 个输出的 store。原厂 84% 的可见图元走 DVS，被剔除的图元不算 varying 也不写，我们是每个顶点都写。下一步看 `LINK_VARY=1` 加 `VARY_NOFS=1`（2.22 测的时候 varying 那一遍还是整个 shader，现在不是了）：`work/chain-lv82.sh`。
+- **管线统计里顶点 shader 的静态数**（`work/pstats/pipeline-stats.txt`，LOR 的 `diag/pipeline-stats` 分支打出来的，默认开关时抓的；788 对顶点变体）：原厂 23.5 万条算术指令（平均 298），我们 129.6 万（平均 1644），5.5 倍。单块的小 shader 两边一样（20 对 22），所以单位可比。三份拷贝占了 3 倍，剩下约 1.8 倍。原厂另有 `Vertex pilot shader`。
+- **延迟 varying 着色重测：顶点侧降到接近原厂，整帧还是不变**（`work/chain-lv82.sh`，exp82，交替两轮，`building=0`；i = 开关栈加 `ISEL=255` 加 `IDVS_SPEC=1`，l = i 加 `LINK_VARY=1`、`VARY_NOFS=1`）。合成闸门：`fsrun_vsflow` 五种配置哈希一致，回归 36/36，`vulkan_draw` 五项通过，dmesg 0。
+
+  | 每帧 M | i93 / i94 | l93 / l94 | 原厂 |
+  | --- | ---: | ---: | ---: |
+  | GPU_ACTIVE | 16.56 / 16.48 | 16.69 / 16.48 | 14.33 |
+  | ITER_FRAG_ACTIVE | 14.59 / 14.53 | 14.67 / 14.61 | 12.93 |
+  | ITER_TILER_ACTIVE | 2.83 / 2.83 | 2.24 / 2.21 | 1.59 |
+  | COMPUTE_ACTIVE | 23.96 / 23.94 | 15.34 / 15.43 | 11.7 |
+  | FRAG_ACTIVE | 215.9 / 215.0 | 213.3 / 212.6 | 185.2 |
+  | LS_MEM_WRITE_SHORT | 1.92 | 0.83 | 0.54 |
+  | EXEC_MSG_STALLED_LSC | 3.46 / 3.43 | 1.12 / 1.14 | 0.67 |
+  | L2_EXT_W_STALL | 7.26 / 7.24 | 4.10 / 4.13 | 2.64 |
+  | EXEC_STARVE_ICACHE | 25.2 / 25.1 | 20.8 / 20.7 | 13.3 |
+  | PRIM_VISIBLE_DVS | 0 | 6.9 万 | 9.9 万 |
+
+  顶点核心时间 −36%，varying 写入、LS 停顿、外部写停顿都大幅下降，tiler −0.6 M。片元 +0.07 M（两轮一样），GPU_ACTIVE 持平或略高。**2.22 的结论成立：顶点侧现在不在整帧的关键路径上。** tiler 和片元是并行的，`GPU_ITER_ACTIVE − ITER_FRAG_ACTIVE` 两边都只有 0.44–0.64 M。要降 GPU_ACTIVE 只有两处：片元迭代器的时间（14.6 对 12.9 M）和没有迭代器在跑的时间（`GPU_ACTIVE − GPU_ITER_ACTIVE`，1.5 对 0.76 M）。`LINK_VARY`、`VARY_NOFS` 维持默认关（没有收益；省下的外部写对整机带宽有没有好处没测）。
+- **exp82 两条链结束时 `am force-stop` 都卡住了**（`cmd activity force-stop` 不返回，游戏进程已经不在）。手工杀掉这条命令后链继续。之后的链脚本用 `timeout 30 am force-stop`。
+
+### 2.41 2026-12-10 CRC 目标把预载改成了每个 tile 都跑；`PANVK_G2_CRC_INTERSECT`（默认 0）；帧时间的三块
+
+- **GPU_ACTIVE 拆成三块**（exp82，开关栈加 `ISEL=255`，每帧 M，a92 / i92 对原厂 qv1）：
+
+  | 部分 | 算法 | 我们 | 原厂 | 差 |
+  | --- | --- | ---: | ---: | ---: |
+  | 片元迭代器在跑 | `ITER_FRAG_ACTIVE` | 14.5–14.6 | 12.93 | 1.6 |
+  | 只有 tiler 在跑 | `GPU_ITER_ACTIVE − ITER_FRAG_ACTIVE` | 0.44 | 0.64 | −0.2 |
+  | 没有迭代器在跑 | `GPU_ACTIVE − GPU_ITER_ACTIVE` | 1.5 | 0.76 | 0.75 |
+
+  以后判断一个改动看 `ITER_FRAG_ACTIVE` 和 `GPU_ITER_ACTIVE`，`MCU_ACTIVE` 每轮自己会摆 ±0.2 M。tiler 侧的改动（`IDVS_SPEC`、延迟 varying）进不了 GPU_ACTIVE，见 2.40。
+- **2.29 里“CRC 打开后读变多”的原因找到了**。`panvk_vX_cmd_draw.c` 的 `init_layer_fragment_state` 里 `force_clean_tile = ct.rts || ct.zs || ct.s || has_crc`，传给 `pan_fix_frame_shader_mode` 以后 INTERSECT 变成 ALWAYS、PREPASS_INTERSECT 变成 PREPASS_ALWAYS（TSIX-2033 的规避，针对的是 clean tile write）。也就是说只要目标带 CRC，`ZS_PRELOAD=1` 换来的 INTERSECT 就被改回去，颜色预载也在每个 tile 上跑。exp72 的计数器对得上（x01/x02 关 CRC，x11/x12 开，每帧 M）：`FRAG_QUADS_RAST` 54.7 → 63.7，`FRAG_LZS_TEST` 12.76 → 16.16，纹理过滤 60.9 → 67.0，`BEATS_RD_TEX` 45.4 → 49.3，L2 外部读 7.21 → 8.2；同时 L2 外部写 4.33 → 3.48、`BEATS_WR_TIB` 14.67 → 11.44（原厂 12.1）、`FRAG_TRANS_ELIM` 2.1 万 → 8.4 万（原厂 7.4 万）。写省下来了，读回去多花的更多。
+- **原厂的做法**（`work/vendor-snap/totkb-vendor-decoded.txt`，64×64 RGBA8 合成用例）：LOAD 的 FBD 是 `CRC Read/Write Enable: true`、`Empty Tile Read/Write: true`、`Pre Frame 1: Intersect`、`Color clean tile write enable: 0x0`；清屏的 FBD 是 CRC 加 clean tile write 0x1、pre-frame Never；不带 CRC 的 FBD 才用 `Pre Frame 1: Always`。规则是“没有任何缓冲要 clean tile write 时用 INTERSECT”。v11 以上 CRC 无效时靠 `crc_init` 种子（`patch_crc_init`，`cmd_invalidate_crc` 会换种子），不需要为 CRC 强制写干净 tile（`patch_crc_valid` 只在 v10）。
+- **`PANVK_G2_CRC_INTERSECT=1`**（`debug.mesa.panvk.g2.crc.intersect`，默认 0，`0ae2571`，exp83）：`force_clean_tile` 里去掉 `has_crc` 这一项，`ct.rts`、`ct.zs`、`ct.s` 照旧强制 ALWAYS。只有和 `PANVK_G2_AFBC_CRC=1`、`PANVK_G2_CRC_BPP=8` 一起开才有意义。预期上限约 0.45 M（写回省的那部分）。
+- **`tools/vulkan_teseq.c`**（`fixtures/teseq.frag`、`teseq_spv.h`，`fsrun-build.sh` 一起编）：同一个目标上连续 18 步，覆盖清屏后整屏画、LOAD 局部画、同内容重画、A→B→A、不画只 LOAD、`vkCmdClearColorImage` 后 LOAD、renderArea 小于目标、一个 command buffer 三个 pass。每步读回算哈希，自检（应相等的步相等、每轮和第 0 轮一致），格式 37 有 CPU 参考。`TESEQ_ROUNDS` 轮数，`TESEQ_DEPTH=1` 带 D32。用法 `vulkan_teseq <driver.so> <w> <h> [97|37]`。
+
+### 2.42 2026-12-10 `PAN_G2_ISEL` 位 8–10 上机；片元标志位测试移到命令流（`PAN_G2_PILOT`，默认 0）
+
+#### A. exp80：`PAN_G2_ISEL` 位 8–10 的合成回归和计时
+
+- 位 8 = FCLAMP，位 9 = 寄存器偏好，位 10 = AND 掩码取自常量表。
+- 合成回归（`work/chain-syn80.sh`）：
+  - `tiles_xe_epilogue` 在 64×64 和 320×200 下，所有配置的图像 md5 一致（`919c7b719c7a`、`12ea3a578ea3`）。
+  - `TILES_PASS`（颜色和深度）：`ISEL=256`、`ISEL=2047`、开关栈加 `ISEL=2047`。
+  - `vulkan_bdawrite` 三种模式 200 帧 bad=0。
+  - `regress` 默认 36/36，开关栈 36/36。`vulkan_draw` 两种配置各 5/5。`dmesg` 0。
+- 计时（µs，`render_median_us`，1920×1308，979.2 MHz，两轮）。v = 原厂，s = 开关栈，a = 开关栈加 `ISEL=255`，b = 开关栈加 `ISEL=1535`。`1535` 是位 0–8 和位 10，比 a 多位 8 和位 10，不含位 9。
+
+  | 夹具 | 轮 | v | s | a | b |
+  | --- | --- | ---: | ---: | ---: | ---: |
+  | tiles_xe_epilogue | 1 | 1420 | 1424 | 1418 | 1420 |
+  | tiles_xe_epilogue | 2 | 1422 | 1429 | 1427 | 1429 |
+  | tiles_xe_h6 | 1 | 3608 | 3941 | 3828 | 3717 |
+  | tiles_xe_h6 | 2 | 3607 | 3946 | 3826 | 3715 |
+  | tiles_xe_h6p | 1 | 3245 | 3371 | 3335 | 3350 |
+  | tiles_xe_h6p | 2 | 3249 | 3373 | 3340 | 3342 |
+
+- 结论：h6 上比 a 再降 2.9%（3828 → 3717）。h6 上 b 和 v 的差是 109 / 108 µs（两轮），s 和 v 的差是 333 / 339 µs。
+- LOR 里 `ISEL=2047`（或 1535）对 `ISEL=255` 的对照未测。
+
+#### B. 片元核心周期的账
+
+- LOR 同一场景，六个开关加 `ISEL=255` 对原厂：`EXEC_CORE_ACTIVE` 209.5 M 对 178 M（+31.5 M）。
+- 两边（issue 数 + `EXEC_STARVE_ARITH` + `EXEC_STARVE_ICACHE`）/ `EXEC_CORE_ACTIVE` 分别约 3.6 和 3.5。这里不含消息等待，它的计数未列。
+- 三项的增量合计里：`EXEC_ISSUE_SLOT_ANY` 473 M 对 379 M（+94 M，约 75%），`EXEC_STARVE_ARITH` 251 M 对 231 M（+20 M，约 16%），`EXEC_STARVE_ICACHE` 25 M 对 13.3 M（+11.7 M，约 9%）。
+- 分单元：`EXEC_INSTR_CVT` 108.8 M 对 77.2 M（+41%），`EXEC_INSTR_FMA` 72.1 M 对 61.3 M（+18%），`EXEC_INSTR_SFU` 5.8 M 对 5.2 M。`FRAG_SHADER_THREADS`（40.4 M）和 `FRAG_WARPS`（10.1 M）两边相等。每个 quad 约 75 条执行指令对 58 条。
+- 16 个核心里约 14.4 个在忙，所以片元墙钟时间和核心工作量成正比。
+- 原厂有 `ITER_COMP_ACTIVE` 0.364 M（pilot 计算作业），我们是 0。
+
+#### C. CVT 多出来的来源：标志位测试
+
+- LOR 翻译出来的 shader 对每个纹理分量测打包的标志字。NIR 里是 `ieq(iand(ushr(flags,k),3),3)`、`== 2`、`(flags>>8)&7 == 5`、`ult/ilt(x, c)`。中等大小的变体 `fs-122`（4.7 KB，620 字）有 44 个 if。
+- 我们每个测试花 RSHIFT + AND + ICMP + BRANCH（+NOP）。原厂主 shader 直接 `BRANCH u11`，测的是 pilot shader 预先算好的 FAU 字（还有 `CSEL u4,...`、`FCLAMP r, u0, u8`）。
+- 4579 个 LOR 片元变体的静态 CVT 构成（`PANVK_G2_DUMP_FS_MIN` 抓的 NIR，主机回放，4194 个不同的二进制，2.65 M 条指令）：CSEL 32%、BRANCH 20%、MOV_IMM 14%、ICMP 10%、AND 7%、RSHIFT 4%（AND + RSHIFT + ICMP 合计 21%）。只依赖 uniform 的指令占 18.0%。uniform 分支 263769 个，对 uniform 的 select 占 4.8%。
+
+#### D. `PAN_G2_PILOT`（提交 `84d3a5e`，构建 exp84）
+
+- 做法：只依赖 FAU 字的整数/布尔表达式从片元 shader 里摘出来，编成一段直线程序（`struct pan_g2_pilot`，最多 16 个叶子、256 条运算、44 个寄存器）。支持的运算：iand、ior、ixor、iadd、isub、umin、inot、常数移位、ieq/ine、ult/uge、两边上界都不超过 INT32_MAX 时的 ilt/ige、b2i32、bcsel。
+- `prepare_push_uniforms()` 里的 `g2_emit_pilot()` 在每个 draw 把这段程序发成顶点/tiler 命令流指令（`cs_and32/or32/xor32/add32/sub32/umin32/not32`、立即数移位）。结果用 `cs_store32` 写进 FAU 末尾的新字。shader 里原来的表达式换成 `load_push_constant`，布尔值是“字 != 0”或“字 == 0”。求值发生在 GPU 执行到这个 draw 的时候，和 BDA_PUSH 的拷贝一样，不会读到旧值。
+- 叶子是 FAU 字。BDA_PUSH 提升上来的常量经同一个指针用 `cs_load32_to` 读；其余 FAU 字在 CPU 侧已知，直接用立即数。所以标志字要成为叶子，需要同时开 `PAN_G2_BDA_PUSH`。
+- 代码位置：编译器侧 `driver/src/panfrost/compiler/pan_nir_g2_pilot.c`（`pan_nir_g2_pilot()`）；panvk 侧 `panvk_vX_shader.c` 的 `g2_pilot_hoist()`（排在 `g2_promote_bda_consts()` 之后）；命令流侧 `csf/panvk_vX_cmd_draw.c` 的 `g2_emit_pilot()`。开关进编译器缓存 key，位 0 = 片元 shader，默认 0，只对 v15。属性名 `debug.mesa.pan.g2.pilot`。
+- 自检：`PAN_G2_PILOT_CHECK=N`（默认 0）在改写 shader 之前，用 N 组随机 FAU 字在 CPU 上跑一遍 pilot 程序，逐个根对比 NIR 表达式的值（`nir_eval_const_opcode`）。不一致就不改这个 shader，并打 `PILOT_CHECK_FAIL`。
+- 条件根优先。新字从 `fau.total_count*2` 开始，预算是 `(FAU_WORD_COUNT − 8)*2 − 基址` 个 32 位字（`FAU_WORD_COUNT` = 64 个 64 位槽）。
+- 离线结果（`tools/work/isel/pilall.sh`，4579 个变体，开关栈加 `ISEL=255` 加 `BDA_PUSH=5`，`PAN_G2_PILOT_CHECK=32`）：
+  - 回放失败 0，自检失败 0。
+  - 静态指令 2751128 → 2486971（−9.6%）；CVT 1725567 → 1461695（−15.3%）；FMA 993377 和 SFU 33880 不变。
+  - 4566 个变体有候选。候选根 401489 个，放进去 230399 个（223743 个字，716250 条运算，平均每个 shader 约 157 条）。2810 个变体被 FAU 字预算截断，丢掉 171090 个候选（43%）。单个 shader 最多 247 条运算、80 个字。
+- 样本 `fs-122`：616 → 537 条指令，CVT 402 → 323；68 个根、6 个叶子、222 条运算。
+- 真机：`vulkan_bdawrite` 新增 `BDAWRITE_PILOT=1`（片元 shader 对 X 缓冲区最后 4 个字和一个 push constant 字做 13 种整数测试，z/w 通道输出，逐像素对照 CPU 算出的值）。exp84 加 `PAN_G2_BDA_PUSH=5 PAN_G2_PILOT=1` 跑 20 帧 bad=0，trace 行 `pilot stage=4 nodes=80 cand=15 roots=15 words=14 leaves=5 ops=85 base=26`，`dmesg` 0。
+- 未测：完整合成回归和 LOR 对照（chain-pil84）未跑完，结果待补。（2026-12-10 更正：exp84 的合成闸门已通过，见 2.43 F；LOR 对照和计时仍未测。）
+- 已知限制：
+  - v15 上 FAU 字 128 以上能不能用未验证。原厂抓到的 shader 最高到 u65；上游参考编译器 kraid 不支持 v15；我们的编译器按 `PAN_MAX_PUSH=128` 写的。
+  - 每个 draw 的命令流指令数对 `ITER_TILER_ACTIVE` 的影响未测。
+
+#### E. 工具
+
+- `tools/replay_nir.c`：`PAN_G2_PILOT=1` 时对片元 dump 跑同一趟 pilot，打印 `PILOT nodes= cand= roots= check= words= leaves= ops= base=` 和 `PILOT_OPS`（各运算的条数）。
+- `tools/vulkan_bdawrite.c`：`BDAWRITE_PILOT=1`（和 `BDAWRITE_OUTSIDE` 互斥），着色器 `tools/fixtures/bdawrite.frag` 的 `-DPILOT` 变体。
+- `am force-stop` 在链脚本末尾会挂住（`cmd activity force-stop` 不返回）。新脚本用 `timeout 30 am force-stop`。
+- `vulkan_tiles` 拒绝大于 1000 的帧数。mcu-probe 第一版因此全空，mcu-probe2 改成 1000 帧 × 400 passes。
+
+### 2.43 2026-12-10 `PANVK_G2_CRC_INTERSECT` 上机；`PAN_G2_ISEL` 位 11–13；`PAN_G2_PILOT` 按删除指令数排名；exp84 合成闸门通过
+
+#### A. exp83：`PANVK_G2_CRC_INTERSECT` 上机
+
+- 机制见 2.41。
+- 合成闸门（`work/chain-te83.sh`）：
+  - `vulkan_teseq` 96 行全部 `rc=0 steps=54`。12 组（格式 37 / 97 × 尺寸 64×64 / 320×200 / 1920×1308 × 深度 0 / 1）里，8 种配置（原厂、默认、`ZS_PRELOAD=1`、CRC、CRC+`ZS_PRELOAD`、CRC+INTERSECT、CRC+INTERSECT+`ZS_PRELOAD`、再加 `TIB_SIZE=65536`）每组的 md5 都相同。
+  - `regress` 带 CRC+INTERSECT 属性 36/36，默认 36/36；`vulkan_draw` 5/5 `VULKAN_DRAW_PASS`；`dmesg` 0；`GATE_PASS`。
+- LOR 对照：979.2 MHz，DDR 锁定，每次运行 `building=0`。i = 六个开关（2.39）+ `ISEL=255` + `IDVS_SPEC=1`；c = i + `debug.mesa.panvk.g2.afbc.crc=1`、`debug.mesa.panvk.g2.crc.bpp=8`、`debug.mesa.panvk.g2.crc.intersect=1`。每帧 M，顺序 i95、c95、i96、c96：
+
+  | 每帧 M | i95 | c95 | i96 | c96 |
+  | --- | ---: | ---: | ---: | ---: |
+  | GPU_ACTIVE | 16.483 | 16.302 | 16.628 | 16.303 |
+  | GPU_ITER_ACTIVE | 14.983 | 14.761 | 14.974 | 14.813 |
+  | ITER_FRAG_ACTIVE | 14.540 | 14.306 | 14.533 | 14.366 |
+  | ITER_TILER_ACTIVE | 2.835 | 2.792 | 2.791 | 2.784 |
+  | MCU_ACTIVE | 1.990 | 2.009 | 2.161 | 1.951 |
+  | FRAG_TRANS_ELIM | 0.021 | 0.083 | 0.021 | 0.083 |
+  | L2_EXT_WRITE_BEATS | 8.502 | 6.829 | 8.489 | 6.810 |
+  | BEATS_WR_TIB | 14.694 | 11.464 | 14.675 | 11.426 |
+  | FRAG_QUADS_RAST | 54.722 | 54.556 | 54.715 | 54.553 |
+  | BEATS_RD_TEX | 45.964 | 45.870 | 45.931 | 45.752 |
+
+- c 比 i 低：`ITER_FRAG_ACTIVE` 0.17–0.23 M，`GPU_ACTIVE` 0.18–0.33 M（两对都是）；外部写 beats 约 −20%。
+- c95 运行结束时的截图（裁剪）看过，没有陈旧的 tile。
+- 三个属性仍默认关，默认开由用户决定。之后的开关栈应包含它们。
+
+#### B. 图像 modifier（`PANVK_G2_LOG_MODS=1`，`mods83.txt` 在平板上，57 个不同的行）
+
+- BC 纹理（VkFormat 133、137）和格式 103：`0x0810000000000001`（16×16 块，u 向交错）。
+- 渲染目标：格式 37 / 97 为 AFBC `0x0800000000000351`；格式 130、16 为 `0x0800000000000341`；格式 9 为 `0x0800000000000041`。
+- 唯一线性（`mod 0x0`）的图像是 4 个 1×1 格式 37。
+- 因此没有任何尺寸的采样图像仍是线性的。
+- 这些 modifier 解释不了 direct path 纹理操作（2.29：`TEX_CFCH_NUM_DIRECT_PATH_OPERATIONS` 我们每帧 3.5 M，原厂 0）。未解决。
+
+#### C. 常量阈值排序（`PAN_G2_ISEL` 位 11，值 2048；`814f498`）
+
+- 原因：`bifrost_compile.c` 的 `compare_u32()` 把元素指针强转成整数比较，`util_qsort_r` 因此不排序，使用次数列表保持哈希表顺序。`min_count_for_fau = sorted[max_amount-1]` 取的是该下标处那个常量的次数。例：`fs-193` 有 24 个常量、34 个空闲 FAU 字，阈值算成 52，产生 100 条 `MOV_IMM`。
+- 位 11 按解引用后的值降序排序。
+- 离线（4579 个 LOR 片元变体，主机回放，开关栈加 `BDA_PUSH=5`）：
+
+  | 配置 | 指令 | CVT |
+  | --- | ---: | ---: |
+  | `ISEL=255` | 2751128 | 1725567 |
+  | `ISEL=2303` | 2607266（−5.2%） | 1581661（−8.3%） |
+
+- `MOV_IMM` 233323 → 46345；`fs-193` 1659 → 1592，`fs-122` 616 → 574。
+- 副作用：静态 NOP 117888 → 149925。block 开头的 `MOV_IMM` 原来是等待可以附着的指令（见 E）。
+
+#### D. `PAN_G2_PILOT`：字按能删掉的指令数排名（`814f498`）
+
+- 每个候选根的分数是删掉它时一起消失的 shader 指令数（它独占的 cone；共享的表达式平分给能到达它的根）。非条件根要付一条读取的指令。
+- 共享同一个值的根共用一个字，字的分数是各根分数之和。分数小于 1 的根，以及单纯的 `ieq/ine(FAU 字, 0)` 测试，被丢掉（不省指令）。
+- 只选了部分根时，表达式只有在所有使用者都被改写后才消失；被选根的其余使用者改读新字。
+- `tools/replay_nir.c` 打印 `condcand= condkept= ranked= gone=`，以及 `PILOT_OPS` 直方图。
+- 离线（同一语料，`PAN_G2_PILOT_CHECK=32`，回放失败 0，自检失败 0）：
+
+  | 配置 | 指令 | CVT | 说明 |
+  | --- | ---: | ---: | --- |
+  | `ISEL=255` + PILOT | 2523295 | 1497999 | ranked 267118，roots 191420，words 184482，command-stream ops 593775（每 shader 129.7，最多 242），1939 个 shader 因 FAU 字预算截断 |
+  | `ISEL=2303` + PILOT | 2410421 | 1385125 | 相对 `ISEL=255`（无 PILOT，2751128 / 1725567）：−12.4% / −19.7%。`fs-122` 517（CVT 303），`fs-193` 1532 |
+  | 2.42 D 的未排名结果（对照） | 2486971 | 1461695 | 716250 条运算 |
+
+  排名版的 `ISEL=255` + PILOT（2523295）比未排名的（2486971）多 1.5%，命令流运算少 17%（593775 对 716250）。两行开关相同（开关栈 + `ISEL=255` + `BDA_PUSH=5`），但 `ISEL=255` 下常量阈值是乱的（C），pilot 占掉的字数一变，被 `MOV_IMM` 物化的常量就跟着变，这个差不能当成排名的效果。未排名的版本没有在位 11 下重跑。
+
+- 运算种类：LOR 语料只用 shr / xor / and / umin / movi / store / flush。`vulkan_bdawrite` 的 `BDAWRITE_PILOT=1` 覆盖所有运算类型（主机回放其 dump：`movi=13 and=13 or=2 xor=11 add=1 sub=3 umin=4 not=1 shl=1 shr=3 store=9`）。
+
+#### E. 分支前的等待：`PAN_G2_ISEL` 位 12、13（值 4096、8192；`8698223`）与 `PAN_G2_FLOW_CHECK`
+
+- 发现：block 开头的等待没有可以附着的指令，要单独一条 NOP。LOR 的 shader 取一次纹理，然后对 uniform 字做一串 if；每个碰到纹理结果的分支臂都以 `NOP.wait` 开头，因为跳过前一个分支臂的那条路径上，结果还没写完。
+- 位 12：条件分支的两个后继都以同一个 slot 的等待开头（第一条指令；只有分支的 block 会穿过去看它的后继）时，等待提到分支前做一次，然后重新跑 scoreboard 分析，让它留下的多余等待消失。
+- 位 13（需要位 12）：等待只要在后继的前四条指令之内、且在任何消息指令之前，就算数。
+- 代码：`va_insert_flow.c`（`va_assign_scoreboard()`、`g2_entry_waits()`）；block 字段 `g2_ant` / `g2_hoist` / `g2_hoist_flow`。
+- `PAN_G2_FLOW_CHECK=1`（调试，默认 0）：`va_g2_validate_flow()` 在 `va_merge_flow()` 之后检查最终指令流，统计读或写某个消息可能仍在写入的寄存器（或内存、varying 隐藏寄存器）的指令，打印 `FLOW_CHECK_FAIL n`；同时打印 `G2_HOIST blocks=n`。
+- 离线（同一语料，`ISEL` 如下 + PILOT，validator 开；validator 失败在所有行都是 0，包括位关着的行）：
+
+  | ISEL | 指令 | CVT | NOP | 有提前等待的 block |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 2303 | 2410421 | 1385125 | 149172 | 0 |
+  | 6399（位 12） | 2395490 | 1370194 | 134217 | 16129 |
+  | 14591（位 12+13） | 2281189 | 1255893 | 19934 | 24391 |
+
+- 不带 PILOT 的 `ISEL=14591`：2482106 / CVT 1456501，NOP 24759。
+- `fs-122`（`ISEL=2303` + PILOT 对 `ISEL=14591` + PILOT）：517 → 482 条指令，NOP 37 → 2；它的纹理取指现在自己带等待。
+- 静态 NOP 149172 个中，140324 个直接跟在 `BRANCH` 后面（`ISEL=2303` + PILOT）。
+- 位 12+13 之后剩下的：4565 个 `NOP.wait0126` 在 `ATEST` 前（每个 shader 一个，前面的 block 以 reconverge 结束）；2593 个 `NOP.discard` 在一条现在带等待的 `TEX_SINGLE` 之后；约 12000 个在分支之后。
+- 相对 `ISEL=255`（无 PILOT，2751128 / 1725567）：指令 −17.1%，CVT −27.2%，都是离线数。平板上还没跑。
+
+#### F. exp84 合成闸门（`work/chain-pil84.sh`）：`GATE_PASS`
+
+- `vulkan_bdawrite` `BDAWRITE_PILOT=1`，每个配置 200 帧，`bad_rt1=0 bad_rt2=0`：原厂（两次：片元写和计算写）、exp84 默认、`PILOT=1`、`BDA_PUSH=5`、`BDA_PUSH=5` + `PILOT=1`（两种写入；trace `roots=15 words=14 leaves=5 ops=85`）、开关栈 + `PILOT=1`（两种写入）。
+- 三个较早的 `vulkan_bdawrite` 模式加 PILOT：bad 0。
+- tile 夹具：我们各配置之间没有 md5 不一致；`tiles_xe_epilogue` 颜色和深度 `TILES_PASS`。
+- `regress` 开关栈 + PILOT 36/36，默认 36/36；`vulkan_draw` 10/10；`dmesg` 0。
+- **计时**（979.2 MHz、DDR 锁最高档、9 个 pass 1920×1308、41 帧中位，µs，两轮；v 原厂，a 开关栈加 `ISEL=255`，p = a 加 `PILOT=1`，q = p 换成 `ISEL=1535`）：
+
+  | 用例 | v | a | p | q |
+  | --- | ---: | ---: | ---: | ---: |
+  | tiles_xe_epilogue | 1418 / 1414 | 1460 / 1479 | 1455 / 1487 | 1475 / 1533 |
+  | tiles_xe_h6 | 3609 / 3619 | 3826 / 3832 | 3761 / 3768 | 3656 / 3652 |
+  | tiles_xe_h6p | 3243 / 3242 | 3342 / 3339 | 3330 / 3355 | 3329 / 3332 |
+
+  `PILOT` 只在 h6 上快 1.7%。`tiles_xe_epilogue` 的 a 比 exp80 同配置（1418–1427）慢约 3%，原厂没变；`work/chain-bis86.sh` 排在队尾按构建二分。LOR 里 exp83 和 exp84 的 i 行 `ITER_FRAG_ACTIVE` 相同，这 3% 没有出现在游戏里。
+
+#### G. `PAN_G2_PILOT` 在 LOR 里：净亏，保持默认 0；这一类（uniform 测试）到此为止
+
+exp84，交替两轮，预热到 `building=0`；i = 开关栈加 `ISEL=255` 加 `IDVS_SPEC=1`，p = i 加 `PILOT=1`。每帧 M：
+
+| | i97 | p97 | i98 | p98 |
+| --- | ---: | ---: | ---: | ---: |
+| GPU_ACTIVE | 16.69 | 17.23 | 16.52 | 16.71 |
+| GPU_ITER_ACTIVE | 14.97 | 15.20 | 15.01 | 15.19 |
+| ITER_FRAG_ACTIVE | 14.54 | 14.44 | 14.56 | 14.43 |
+| ITER_TILER_ACTIVE | 2.83 | 3.33 | 2.85 | 3.34 |
+| LSU_ACTIVE | 1.63 | 2.63 | 1.64 | 2.65 |
+| MCU_ACTIVE | 2.22 | 2.55 | 2.01 | 2.03 |
+| EXEC_INSTR_CVT | 108.50 | 104.70 | 108.34 | 104.71 |
+| EXEC_ISSUE_SLOT_ANY | 474.2 | 466.6 | 473.5 | 466.6 |
+| EXEC_CORE_ACTIVE | 209.5 | 209.3 | 209.8 | 209.3 |
+
+- 开关进了游戏：`EXEC_INSTR_CVT` 两轮都是 −3.5%。
+- 片元只省 0.10 / 0.13 M；命令流里按 draw 算字的代价是 tiler 侧 +0.5 M、`LSU_ACTIVE` +1.0 M，`GPU_ITER_ACTIVE` +0.2 M。代价约是收益的三倍。
+- 即使命令流代价为零，上限也只有片元那 0.1 M。所以 STORE 合批、FAU 字数放宽、pilot 支持 phi / `fneg` / `b2f32` 都不再做。
+- **静态语料总数不能再当目标。** 离线静态 CVT −20%，游戏里动态 CVT −3.5%，`EXEC_CORE_ACTIVE` 没动：热的片元变体不是语料里按数量占多的那些。下一个编译器改动之前先要知道采样窗口里实际画的是哪些变体。
+- 位 12/13（分支前等待）没有上机：比 pilot 更小的静态改动，不单独为它出构建；有别的构建时顺带测一对。
+
+#### H. 离线试过、没有提交的两项（补丁在 `work/isel/pilot-fau-ext.patch`）
+
+- **FAU 字数上限**。v15 的源操作数是 9 位：`256 | page<<6 | idx`，448 以上是特殊常量，所以字 128–191 在编码上放得下（`fau_page_index` = 1）；上游注释说已知硬件都只有 64 个 FAU 槽，没有实机验证。把上限放到 192 字回放语料（`ISEL=14591` 加 `PILOT=1`）：2281189 → 2247688 条（−1.5%），被字数截断的 shader 1939 → 1274（剩下的卡在 256 条 pilot 指令上）。160 字是 2254648。收益太小，没有做实机探针。
+- **pilot 认 uniform 的 phi、`fneg`、`b2f32`**。LOR 每个片元 shader 尾段的颜色钳位下界是 `flag ? -max : 0`（一个 if 包四条取负）；swizzle 的常量分支是 `b2f32(sel == 5)`。把这些也算进字里，`fs-122` 482 → 472 条，但 44 个基础字加 68 个 pilot 字已经到 128 上限，要和条件抢字。原厂在同一处用 `FCLAMP r, u0, u8`，上下界都是 pilot 字。
+
+#### I. 和原厂的计数器再对一遍（i97 / i98 对 qv1 / qv2，每帧 M）
+
+- 纹理操作数相同（`TEX_FILT_NUM_OPERATIONS` 61.0 对 60.2），读得多：`BEATS_RD_TEX` 46.0 对 38.8（+7.2），`L2_READ_LOOKUP` 22.6 对 17.2，`TEX_TFCH_STARVED_PENDING_DATA_FETCH` 107.6 对 86.0。
+- `TEX_CFCH_NUM_DIRECT_PATH_OPERATIONS` 3.65 对 0；我们的 L1 CT / CL 操作各少约 4 M，`RP` 16.3 对 19.2。多读的 7.2 M 拍约等于每个 direct path 操作 2 拍。
+- LOR 里我们不是 AFBC 的采样图像（`mods83.txt`）：BC 纹理、R32G32F 960×640 两张（AO）、R32F 1920×1280（AO 的线性深度）、R32F 1728×1728（阴影图）。AO 关掉后 direct path 是 1.49 M（2.29）。
+- 已有的描述符快照里，原厂的 AFBC 纹理 `Texel interleave: false`、非 AFBC 的 RGBA8 是 `Clump ordering: Linear`；我们的 AFBC 纹理 `Texel interleave: true`，非 AFBC 用 `Tiled U-Interleaved`。v15 的 `Clump Ordering` 还多出 `Block-linear interleaved 16x16 / 8x16 / 8x8` 和 `Interleaved 64k`，我们没有用。
+- 原厂对 R32F / R32G32F 采样纹理写的 plane 还没看到：`work/chain-vcap87.sh` 抓 `vulkan_fsrun visibility`（2.29 里我们全走 direct path、原厂走缓存的那个用例）两边的 kick 快照。
+- 另外两处差距没变：`GPU_ACTIVE − GPU_ITER_ACTIVE` 1.5–1.7 对 0.76–0.96（`MCU_ACTIVE` 2.0–2.2 对 0.74–0.91），`EXEC_CORE_OCCUPANCY_75` 35.5 对 4.4（其中约 28 M 属于 AO，2.25）。
+
+### 2.44 2026-12-10 片元回放、exp85 游戏对照、片元样本采集与 AFBC
+
+- **片元回放工具 `0719c1f`**：`vulkan_fsrun` 支持跨描述符集、BDA 和仅编译模式。llvmpipe 上旧版单集 set 2 用例的读回逐字节一致。新用例覆盖 set 0/2 同号 binding、20 元素纹理数组和 push constant 中的 BDA 指针，8×8 读回 64/64 像素符合 CPU 期望值 `[64,128,191,255]`。仅编译路径调用了快照 hook，且未生成像素转储；五种非法 BDA 偏移均被拒绝。Android NDK 构建已通过，像素 oracle 跑在 llvmpipe。证据见本机 `tools/work/sol-fsrun/{compat,check}.log`。
+- **exp85，LOR 同场景六次运行**：i 为开关栈加 `ISEL=255`、`IDVS_SPEC=1`，k 仅把 `ISEL` 改为 2303，q 在 k 上加 `PILOT=1`。同一地图 `u11_0_scrw`（id=2）、`building=0`，GPU 约 979 MHz、DDR 9600 MHz。每次合计三个窗口（约 6.01 s），按 `TRIANGLES / 316000` 估算帧数，计数器总数除以估计帧数，单位为百万。两轮 i/k/q 的 `GPU_ACTIVE` 分别为 16.660 / 16.629 / 16.835 和 16.530 / 16.676 / 16.524。k 对 i 无一致整帧收益；q 对 k 的 `ITER_TILER_ACTIVE` 增加 9.17% / 9.44%，`LSU_ACTIVE` 增加 27.26% / 28.07%，`GPU_ACTIVE` 一升一降。原始日志和计算脚本在本机 `tools/work/sol-fsrun/lor-exp85/`，见 `comparison.log` 和 `compare.py`。
+- **片元样本采集 `2bdd386`**：`PANVK_G2_FS_PROFILE` 默认 0，正值每录制 1024 个可采集 draw 检查秒数阈值，负值按录制 draw 数触发 `partial`。已有应用遮挡查询的 draw 跳过采集，继续写应用自己的查询。正常销毁时追加 `final`，输出到 `Download/panvk-fsprof/<pid>-<device_id>.txt`。Mali-G2 用 0 和 −1 各跑一次 [合成探针](../fixtures/vulkan_draw_fsprof_probe.patch)（`8009abd`）。每次同进程建立两个逻辑 `VkDevice`，每设备 3/3 帧、256/256 像素正确，应用自己的两次查询均为 256。关闭时无采集日志；开启后两个设备各有独立 `final`，均为 1536 个通过样本、2 个录制 draw、6 个顶点，`overflow=0`，未见新增 GPU fault、reset 或 device lost。部分记录可能早于 GPU 完成，通过样本数只反映覆盖量，不能当作 GPU 时间。覆盖限于合成探针，尚无游戏内的变体排名。见本机 `tools/work/sol-fsrun/sol-prof-probe.log`。
+- **AFBC texel interleave `a474652`**：Mali-G2 上 `PAN_G2_TEX_INTERLEAVE=1` 只关闭 AFBC 采样描述符的该位，默认 0。exp86 在 320×200、每例 5 帧、partial LOAD / scissor 下用 RGBA8（`VK_FORMAT_R8G8B8A8_UNORM`，37）和 RGBA16F（`VK_FORMAT_R16G16B16A16_SFLOAT`，97）各跑 AFBC 和非 AFBC 对照。开关共八例均通过 CPU 像素检查，同格式的读回逐字节一致。夹具通过 `vkGetImageSubresourceLayout2EXT` 查询实际压缩属性，PanVK 按图像的 DRM modifier 返回 AFBC 为 0，非 AFBC 为 0x4。1920×1308、61 帧 × 16 pass 的首个计时基线在 14 s 超时。缩小到 960×640 RGBA8 AFBC、17 帧 × 9 pass，锁 GPU 979.2 MHz / DDR 9600 MHz，关闭三次渲染中位数为 297.760 / 298.240 / 298.912 µs，开启为 299.328 / 199.872 / 299.008 µs。开关各三次的中位数为 299.008 / 298.240 µs（+0.26%）。开启第二次渲染快约三分之一，计算也同时变快，其余两次未复现。合成用例无可复现收益，游戏内性能仍未测。证据见本机 `tools/work/sol-fsrun/sol-afbc-exp86.log` 和 `tools/work/sol-fsrun/afbc-perf86-slot/run.log`。
+- **设备恢复**：已核对 LOR 原驱动库、设置和存档的 SHA-256，UU 远程控制已回前台。见本机 `tools/work/sol-fsrun/sol-restore-after-spv-verified.log`。
+
+### 2.45 2026-12-10 阴影两组 draw 分别计时：投影那 10 个 draw 每帧 2.1 M，深度图那组 0.1 M
+
+**结论：先优化投影（B 组）。** 同一存档 `u11_0_scrw`，开关栈 i（六项加 `ISEL=255`、`IDVS_SPEC=1`），exp88（`79272d4` 加下面的测量开关），GPU 979.2 MHz、DDR 9600 MHz，每轮 `building=0`，两轮交替。做法是把一组 draw 丢掉看整帧少多少。
+
+- **新测量开关** `PANVK_G2_SKIP_FS_HASH` / `_HASH2`（默认 0，画面会错）：按片元二进制的哈希丢 draw，哈希就是 `PANVK_G2_FS_PROFILE` 和 `PANVK_G2_DUMP_BIN` 打出来的那个。按字节数的 `SKIP_FS` 这次不能用：896 字节在场景里有 4 个二进制，2688 字节有 2 个。
+- **前提更正**：阴影深度目标上的 52 个 draw 是 34 个 PS `1936817e`（我们的二进制 `d0e6c756`，896 字节，96 条）、8 个 PS `eb679494`（`d50d6128`，采一张纹理的 alpha 变体）、10 个没有 PS 的深度清屏矩形。“丢 A”只丢了那 34 个。投影 10 个 draw 是 `f6a2f615`（2688 字节，327 条，17 条 `TEX_SINGLE`），中间夹 4 个只写模板的 draw。
+- **每帧的量**（剖析，40 s 窗口）：A 34 个 draw、10.5 万顶点、通过深度的样本 19.9 万；B 10 个 draw、360 顶点、样本 196.7 万。
+
+| 每帧 M，相对基线，第 1 / 2 轮 | 丢 A | 丢 B | `FRAG_SKIP` 1760×1792 |
+| --- | ---: | ---: | ---: |
+| `GPU_ACTIVE` | −0.087 / −0.122 | −2.060 / −2.178 | −0.514 / −0.436 |
+| `ITER_FRAG_ACTIVE` | −0.087 / −0.093 | −2.094 / −2.111 | −0.509 / −0.406 |
+| `ITER_TILER_ACTIVE` | −0.192 / −0.160 | −0.090 / −0.080 | −0.023 / +0.014 |
+| `MCU_ACTIVE` | −0.000 / −0.028 | +0.008 / −0.096 | −0.010 / −0.035 |
+| `EXEC_ISSUE_SLOT_ANY` | −2.90 / −1.61 | −72.44 / −74.06 | −5.71 / −3.48 |
+| `EXEC_INSTR_CVT` | −0.66 / −0.39 | −17.02 / −17.35 | −1.42 / −0.94 |
+| `BEATS_RD_TEX` | −0.21 / −0.11 | −7.91 / −7.99 | −0.86 / −0.74 |
+| `FRAG_SHADER_THREADS` | −0.15 / −0.09 | −7.32 / −7.38 | −1.02 / −0.90 |
+
+基线 `GPU_ACTIVE` 16.633 / 16.579。两次基线之间差 0.05，A 的数接近噪声。
+
+- **B 全是片元时间**：每帧 730 万线程、7400 万指令发射、1700 万 CVT、800 万拍纹理读；tiler 和 MCU 可以忽略。B 是在 A 没丢的情况下测的。
+- **和原厂的对照**（2.35 的逐帧文件，开阴影的增量；是整块阴影的差，不是这一组单独的原厂数）：片元线程、quad、纹理过滤次数两边一样；指令发射我们 +72.7 M、原厂 +35.7 M；CVT +21.8 对 +6.3；`BEATS_RD_TEX` +8.3 对 +5.8；direct path 纹理操作 +1.02 M 对 0。我们多出来的指令发射和丢 B 少掉的量对得上，所以差距在投影 shader 每个线程执行的指令数上（下面的单独复现量到了：105 条对 164 条）。
+- **整块阴影的成本**：原厂 `wfu` − `wsh` 约 1.77 M（`chain-feat83` 的文件，原厂锁 60 fps）。我们 2.6–2.9 M，其中 B 2.1 M，深度图整个 pass 的片元部分约 0.47 M（`FRAG_SKIP` 那一列，含另外 18 个 draw 和预载）。
+- **每帧归一**：这次按计数窗口里 SurfaceFlinger 实际呈现的 LOR 帧数。丢 draw 会改三角形数，不能再用 `TRIANGLES / 316000`。LOR 日志的 `frame=` 速率最多偏 20%（`sgf2`：日志 272 帧，实际呈现 328 帧），`lorbench.sh` 报的 fps 只能当参考。
+- **离线看两组 shader**（`work/lor-shadgrp87/offline/`）：
+  - A：`fs-17` 静态 96 条、执行 38 条，其中约 27 条只给颜色输出和 `BLEND` 用，而这些 draw 没有颜色附件。编译时拿得到管线状态（`vk_graphics_pipeline_state`，`panvk_hash_state` 进 key），可以在没有颜色附件时删掉颜色输出。A 太小，排在 B 后面。
+  - B：`fs-2301`，不在半影里的像素执行 165 条（cvt 96、fma 53、sfu 7、msg 9；采样 5 次），半影里 262 条、采样 17 次，每次采样前有一条 `MOV r9<-u88` 重新取句柄。`ISEL=1535` 静态 313 条并留在 32 寄存器档；`REUSE_TEX_PAIR` 省指令但掉进 48 档。
+  - 两个 shader 都没有原厂编出来的二进制。投影的 SPIR-V 在平板 `/data/local/tmp/lor-recv.ULSdbU/`（特化值 `SpecId 0=0x68800`、`1=0xb6800`，RGBA16F 目标）。
+- **游戏内片元热度表**（同一次剖析，`work/lor-shadgrp87/prof-table.txt`）：场景里画了 80 个片元二进制，每帧通过深度的样本 85.9 M、580 个 draw。样本最多的是 `b9732f51`（128 字节，7 个 draw，17.7 M）、没有片元 shader 的 draw（114 个，11.3 M）、`b55dfd12`（17280 字节，2 个 draw，10.2 M）、`324346d2`（1664 字节，4 个 draw，10.0 M）。样本数只是覆盖量，不是时间。
+- 证据：`work/lor-shadgrp87/`（`sg87-p1.sh`、`sg87-p2.sh`、`analyze.py`、`analysis.txt`、`bin/`），计数器在 `mali-g2-sync/lorcnt/`。测后属性清空，频率、LOR 驱动库已恢复，dmesg 0。
+
+**投影 PS 单独复现，原厂对我们**（`work/lor-proj88/`：`fsrun88.c`、`tim88.sh`、`paths.py`、`causes.py`；exp88，开关栈 i）
+
+- 复现：游戏的 SPIR-V（特化值同上），1920×1280 RGBA16F 目标，场景深度 1920×1280，阴影图 R32F 1728²（非 AFBC），每个 pass 一个全屏 draw，`xeFlags = 0`，BDA 缓冲两套值分别走“半影外”和“半影内”。两个驱动的输出和 lavapipe 的一致率 98–99%。GPU 979.2 MHz、DDR 9600 MHz，交替 3 轮，轮内差 < 0.5%。
+- 原厂的二进制已拿到（215 字，`vendor-fs-main.txt`）：没有内存 load，常量全在 FAU（PS 常量、句柄、纹理尺寸、标志位布尔值）。它怎么填这些 FAU 没查清，没有看到按 draw 的 pilot job。
+
+| 路径 | 原厂 µs / pass | 我们 µs / pass | 执行指令 原厂 / 我们 | cvt 原厂 / 我们 |
+| --- | ---: | ---: | ---: | ---: |
+| 半影外（5 次采样） | 174.4 | 248.9（+43%） | 105 / 164 | 46 / 95 |
+| 半影内（17 次采样） | 360.1 | 413.7（+15%） | 175 / 261 | – |
+
+- **shader 里没有早退。** 唯一的 `DISCARD` 是 `xeFlags` 位 0 的 alpha test，在全部采样之后。每个执行的线程至少跑 164 条、5 次采样。
+- **计数器单位**（复现里校准，4 次采集都对得上静态路径）：`FRAG_SHADER_THREADS` = quad 数；`EXEC_INSTR_x` = 每线程条数 × 线程数 / 16；`TEX_MSGO_NUM_MSG` = 采样次数 × 线程数 / 2。
+- 用这个单位回看游戏里丢 B 的差：每线程 cvt 37、fma 23、sfu 2.2、采样 2.7 次，是最短路径的 40–54%。所以 730 万个线程里约一半没有执行 shader 主体（`FRAG_LZS_TEST` 438 万、`FRAG_LZS_KILL` 389 万；存活 49 万个 quad）。这批 draw 在游戏里的 `Pixel Kill` / `ZS Update` 还没抓。丢 B 的差也可能含别的 draw 受到的连带影响（`QUAD_FPK_KILLER` −2.5 M）。
+- **半影外路径差的 59 条，按原因**（每线程）：
+  1. 尾段 −16 cvt：输出钳位 `MOV_IMM + FMAX + FMIN + CSEL` 16 条，原厂 `FCLAMP + CSEL` 8 条；`xeFlags` 位测试 4 组 `MOV_IMM + AND`，原厂直接 `BRANCH` FAU 里的布尔值。
+  2. 寄存器搬运 −12 cvt：入口 r0–r2、汇合处、`ATEST` / `BLEND` 前的 `MOV`。
+  3. 纹理尺寸查询 −11（9 cvt、2 sfu）：原厂把尺寸放 FAU；我们 `LD_PKA` 读描述符再转换。uv 块里对 uniform 的 `FRCP` 再 −2 sfu。
+  4. 采样句柄 −4 cvt：每次 `TEX_SINGLE` 前一条 `MOV r9<-u88`（半影内再多约 19 条）。
+  5. `FRCP` 后的 `FMAX + FMIN` 改 `FCLAMP` −3。
+  6. 动态 sampler 下标的 `LD_PKA` 和 `MOV u83` −3。
+  7. 位置重建的 FMA 折叠 −5。
+  8. 阴影比较 `FCMP + FCMP_AND + CSEL` 改 `FCMP + CSEL.f32` −2（半影内约 −15）。
+
+**投影 draw 提前做模板更新的测量**（exp89，`PANVK_G2_ZS_NODISCARD_HASH=0xf6a2f615`；开关栈 i，同一存档，`building=0`，979 MHz，DDR 9600，按 SurfaceFlinger 帧数归一，M / 帧，第 1 轮 / 第 2 轮）
+
+- 原因：这个 PS 静态含一个 `DISCARD`（`xeFlags` 位 0 的 alpha test，`(u10 & 1) != 0` 才会走到），所以 `can_discard` 让这批写模板的 draw 用 `ZS Update = FORCE_LATE`。10 层几乎全屏的 draw 靠模板 NOTEQUAL / REPLACE 互斥，后面的层要等前面的层在 late 阶段写回模板，先把整条 shader 跑完再被杀。
+- 开关把匹配的 draw 当作不会 discard 来算状态。logcat 每轮确认：`kill=0->0 upd=3->0 smc=1->0 pipezs=1 oq=0 a2c=0 zsread=0`。
+
+| 计数器 | 差（开 − 关） | 基线 |
+| --- | ---: | ---: |
+| `GPU_ACTIVE` | −0.573 / −0.983 | 16.57 / 17.00 |
+| `ITER_FRAG_ACTIVE` | −0.727 / −0.880 | |
+| `FRAG_SHADER_THREADS` | −1.427 / −1.628 | 40.64 / 40.86 |
+| `FRAG_LZS_TEST` | −1.897 / −1.932 | 12.82 |
+| `FRAG_LZS_KILL` | −1.400 / −1.433 | 11.53 |
+| `FRAG_QUADS_EZS_KILL` | +1.405 / +1.337 | 14.09 |
+| `EXEC_INSTR_CVT` | −8.16 / −8.93 | 108.8 |
+| `EXEC_ISSUE_SLOT_ANY` | −33.7 / −37.2 | 475 |
+| `BEATS_RD_TEX` | −3.43 / −3.56 | 46.2 |
+
+- 第 2 轮基线的 `GPU_ACTIVE` 偏高约 0.4 M，以 `ITER_FRAG_ACTIVE` 和杀掉的 quad 数为准。少跑的线程每个约 91 条 cvt，和完整路径的 95 条吻合。
+- 画面核对：`f6a2f615` 通过的采样数 1.966 M 对 1.961 M / 帧，其余二进制在轮间噪声内。
+- 只有约 140 万个 late kill 变成 early kill；B 相关的 late test 还剩约 250 万个，原因没查。
+- 这个开关是测量用的：`xeFlags` 位 0 为 1 的 draw 上画面会错。正式做法是编译器报告“discard 只在某个 FAU 字的某一位为 1 时执行”，按 draw 在命令流里选状态。按之前的整块阴影对照，原厂这里线程数和我们一样，这是原厂没有的收益。
+
+**缩短投影 PS 的执行路径**（单独复现 `work/lor-proj88/`，每 pass µs，半影外 / 半影内；各配置输出图像同一哈希，都在 32 寄存器档）
+
+| 配置 | 半影外 | 半影内 | 执行指令 |
+| --- | ---: | ---: | ---: |
+| 原厂 | 175.1 | 360.5 | 105 / 175 |
+| 开关栈 i | 248.9 | 414.1 | 164 / 261 |
+| 加 `ISEL=1535 RA_TIGHT=2 REUSE_TEX_PAIR=1 PRELOAD_DIRECT=1` | 225.1 | 370.0 | 145 / 221 |
+| 再加 `ISEL` 位 14 | 222.0 | 361.2 | 140 / 200 |
+| 再加 `PAN_G2_TEX_SIZE_FAU=1` | 210.6 | 357.4 | 129 / 189 |
+
+- 全库回放（4579 个）全开：0 失败，寄存器档不变，指令总数下降；全关时二进制和 `binmap.txt` 相同。
+- 回归（exp91 / exp96）：tile 夹具各配置同图，`regress` 36/36（开关栈加新开关、默认），`vulkan_draw` 10/10，dmesg 0。
+- 没做的几类：尾段位测试改成直接 `BRANCH` FAU 布尔值、汇合处的 `MOV`、动态 sampler 下标、位置重建的 FMA 折叠。游戏里还没测。
+
+**`PANVK_G2_ZS_GUARD`：按 draw 选早 / 晚模板更新**（exp96）
+
+- 语料库 4579 个片元 shader 里 3108 个有守卫（3104 个是字 10、掩码 1，即 `xeFlags` 位 0）；1459 个没有，基本是开头另有一个不受标志位控制的 discard。热度表里对得上的有守卫二进制每帧 292 个 draw、2585 万个通过采样。
+- 合成测试（`work/lor-zsg92/`）：模板 NOTEQUAL / REPLACE、每 pass 多层全屏，标志为 0、标志为 1 且真的 discard、同一 pass 内标志翻转，开关 0 / 1 / 2 图像相同；把所有 draw 强制成不 discard 的反向对照会让后两种出错。CPU 字的路径用一个 push constant 守卫的 shader 测过，和 lavapipe 逐字节相同。
+- 第一版每个有守卫的 draw 都在命令流里选一次（每帧约 290 次），`ITER_TILER_ACTIVE` +0.63 M；测量开关那两轮是 −0.06 M，所以这是命令流选择的代价。1 档只在 kill / update 不同的 draw 上选。
+
+**`PANVK_G2_ZS_GUARD` 游戏内对照**（exp96，开关栈 i，同一存档，基线 / 1 档 / 2 档交替两轮，6 份计数器都有效，`building=0`，979 MHz，DDR 9600；按 SurfaceFlinger 帧数归一，M / 帧，第 1 轮 / 第 2 轮；原始文件 `work/lor-zsg92/r96/`）
+
+| 计数器 | 1 档 − 基线 | 2 档 − 基线 |
+| --- | ---: | ---: |
+| `GPU_ACTIVE` | −0.792 / −0.797 | −0.566 / −0.938 |
+| `ITER_FRAG_ACTIVE` | −0.809 / −0.813 | −0.821 / −0.813 |
+| `ITER_TILER_ACTIVE` | +0.539 / +0.512 | +0.674 / +0.682 |
+| `MCU_ACTIVE` | +0.010 / +0.005 | +0.218 / −0.165 |
+| `CSHWIF0_WAIT_BLOCKED` | −2.004 / −1.057 | −0.827 / −0.866 |
+| `FRAG_SHADER_THREADS` | −1.366 / −1.401 | −1.323 / −1.474 |
+
+- 2 档的两对帧率档位不同（35.8 对 41.0、42.3 对 35.6 fps），它的 `GPU_ACTIVE` 和 MCU 两行不可靠；1 档两对帧率一致。
+- 每帧命令流选择次数（logcat 直方图）：1 档约 76 次（有守卫 draw 的 19%），其余约 316 个只有覆盖率标志不同、不发指令；2 档约 413 次。CPU 判定的那条路径在 LOR 里从不出现，守卫字都是 BDA 提升的字。
+- 1 档比 2 档少 5–6 倍选择，tiler 的增量却还剩约 75%，所以它不随选择次数走；测量开关（只动 10 个投影 draw）是 −0.06 M。原因没定，待测的猜想：不 discard 的那套状态同时把 `DCD2` 的 `hsr_update_operation` 从 LATE 变成 EARLY，1 档下每帧另有约 66 个写深度的 draw 走了这套状态。这约 66 个 draw 是哪些 shader 还没查。
+- profile（每个配置一对）：各二进制每 draw 的通过采样数相对基线在 ±3.4% 内、1 档和 2 档符号相反，`f6a2f615` +0.15% / +0.18%，每帧总数 86.00 / 86.00 / 85.95 M。前一轮看到的 −2% 到 −3.6% 没有重现。
+- 逐 draw 日志：10 个投影 draw 在标志为 0 时是 kill 0 / update 0（否则 0 / 3），ztest 关，模板 NOT_EQUAL / REPLACE、ref 0；夹在中间的是没有 FS 的模板 draw（ALWAYS，zfail INCR_WRAP 的 4 个，ALWAYS / REPLACE ref 1 的 18 个）。
+- exp92 那轮 LOR 在 74 秒退出不是驱动问题：当时有一次上滑手势把桌面切到前台，游戏正常收到退出请求，没有 tombstone。
+
+**tiler 增量的来源和指令缩短开关的游戏内结果**（exp97，`work/lor-zsg92/r97/`；1 档 / 加 `TEX_SIZE_FAU=1` 和 `ISEL=16639`（tb）/ 完整复现那组（fu）/ 3 档交替两轮，8 份计数器都有效；第 1 轮全在约 36 fps，第 2 轮 tb 和 3 档换了帧率档，那两格不可靠）
+
+- 1 档相对基线多出来的 tiler 时间全是等位置着色：`TILER_ACTIVE` +0.52 / +0.52，`PRIMASSY_POS_SHADER_WAIT` +0.51 / +0.52，同时 `COMPUTE_ACTIVE`（16 核合计）+6.67、`L2_EXT_W_STALL` +2.0、`L2_WR_MSG_IN_STALL` +1.2、`FRAG_FPK_ACTIVE` +3.7 / +3.3；三角形、图元、IDVS 任务、warp 数不变。测量开关（只动投影 draw）下这些都不动。
+- **不是 HSR / 覆盖率标志**：3 档（只改 `DCD0` 的 kill / update，`Shader Modifies Coverage` 和 `DCD2` 保持保守）相对 1 档 `ITER_TILER_ACTIVE` +0.005 / +0.012，`GPU_ACTIVE` −0.04 / −0.09，片元收益相同。增量跟着“深度更新从 late 变 early”走。
+- 每帧约 77 次命令流选择是谁（`panvk-zscs`）：投影 `f6a2f615` 10 次（写模板）；其余全是写深度的 alpha test draw，更新 late → early：`b0f33cc2` 约 20、`399c21d9` 约 16、`92197845` 约 7、`83b2cb6d` 约 6、`0c951481` 约 5、`0928c414` 约 4……前 10 个占 97%。这约 66 个 draw 没带来片元收益（1 档和只动投影的测量开关片元差相同），却带来 tiler 的 +0.5 M。
+- 这几个开关只让整帧的发射量变了不到 1%，所以这一轮没有检验“缩短执行路径”本身（相对 1 档，M / 帧，第 1 轮 / 第 2 轮）：
+
+| 计数器 | tb | fu |
+| --- | ---: | ---: |
+| `GPU_ACTIVE` | −0.05 / −0.20 | +0.23 / +0.10 |
+| `ITER_FRAG_ACTIVE` | −0.11 / +0.00 | +0.03 / +0.09 |
+| `EXEC_INSTR_CVT` | −0.29 / +0.05 | −8.62 / −7.79 |
+| `EXEC_INSTR_FMA` | −0.03 / +0.21 | +3.73 / +4.40 |
+| `EXEC_INSTR_SFU` | +0.00 / +0.02 | +1.67 / +1.71 |
+| `LS_MEM_READ_SHORT` | −0.68 / −0.71 | +0.66 / +0.77 |
+
+  `TEX_SIZE_FAU` 只让 4601 个片元 shader 里的 17 个拿到尺寸字。fu 的 CVT −8.6、FMA +4、SFU +1.7 合计约 −3 M（整帧约 186 M），`EXEC_ISSUE_SLOT_ANY` −2.9 / +0.8（整帧 474），`GPU_ACTIVE` 两轮都略差；是哪个开关加了 FMA / SFU 没查。tb 对 1 档的 profile 一对：每帧总采样 86.11 对 86.00 M，各行在 ±9% 的轮间波动内。
+- 整帧对照原厂（qv1 / qv2 对 i97 / i98，2.35 的文件）：`FRAG_SHADER_THREADS` 40.5 对 40.5、`FRAG_LZS_TEST` 12.8 对 12.8、`FRAG_LZS_KILL` 11.6 对 11.5，原厂同样 late kill；`PANVK_G2_ZS_GUARD` 少跑的 140 万线程是原厂没有的。剩下的差在每线程的发射量（`EXEC_ISSUE_SLOT_ANY` 379 对 474）、纹理读拍数（`BEATS_RD_TEX` 38.8 对 46.0，`TEX_FILT` 次数相同）和片元迭代器之外的时间（`ITER_TILER_ACTIVE` 1.57 对 2.84）。
+
+**片元时间跟什么走**（已有的整帧计数器成对相减，同场景、979 MHz、DDR 9600，按 31.6 万三角形折算，M / 帧）
+
+| 对照 | `ITER_FRAG_ACTIVE` | `EXEC_ISSUE_SLOT_ANY` | `EXEC_INSTR_CVT` | `LS_MEM_READ_SHORT` | `BEATS_RD_TEX` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 五开关（b11/b12）→ 加 `ISEL` 等、无 `BDA_PUSH`（n83/n84） | −0.65 | −68 | −31 | 0 | 0 |
+| 加 `BDA_PUSH=5`（p11/p12）→ 开关栈 i（i91–i98） | −0.37 | −40.5 | −18.5 | −1.1 | 0 |
+| n83/n84 → 开关栈 i（只差 `BDA_PUSH`） | −1.15 | −25 | −1 | −36.6 | 0 |
+| 开关栈 i → 丢投影 draw | −2.10 | −73 | −17 | −3.7 | −7.95 |
+| 开关栈 i → `ZS_NODISCARD_HASH` | −0.80 | −35.5 | −8.5 | – | −3.5 |
+| 开关栈 i → 原厂（qv1/qv2） | −1.70 | −95 | −31 | −1.4 | −7.2 |
+
+- 只减 CVT 发射的两行都是每 M 个发射槽约 0.0095 M 片元时间。只差 `BDA_PUSH` 的那行扣掉发射槽后，每 M 次 LS 读约 0.025 M。
+- 按这两个价格，丢投影 draw 和测量开关两行还各剩 1.3 M 和 0.46 M 解释不了，除以纹理读拍数是每 M 拍 0.13–0.165 M。
+- 套到“开关栈 i → 原厂”：发射槽 95 M 约值 0.9 M，剩下约 0.8 M 和多读的 7.2 M 拍纹理（`TEX_FILT` 次数相同）量级相当。所以纹理读拍数和发射量是并列的两块，前者一直没查到原因；阴影一项里原厂 +5.8 对我们 +8.3 M 拍。
+- 这是用现成数据反推的价格，不是受控实验：各行里发射、LS 读、纹理拍数一起变，价格之间有相关。
+
+**MCU 探针（`work/mcu-probe2.sh`，exp80，64×64、每帧 400 个 pass）**：每个 pass 的周期按 `ITER_TILER_JOB_COMPLETED` 归一（`ITER_FRAG_JOB_COMPLETED` 在我们这边是它的一半，不能用）。
+
+| 每个 pass | 原厂 | 我们 | 我们加 `BDA_PUSH=5` |
+| --- | ---: | ---: | ---: |
+| 普通：`GPU_ACTIVE` / `MCU_ACTIVE` | 3229 / 2942 | 3514 / 2964 | 3541 / 3049 |
+| LOR 1.2 屏障对：`GPU_ACTIVE` / `MCU_ACTIVE` | 5308 / 3064 | 7576 / 4981 | 7389 / 4973 |
+| 屏障对：`CSHWIF0_WAIT_BLOCKED` | 605 | 3195 | 2976 |
+
+屏障对让我们每个 pass 多约 2000 个 MCU 周期，原厂约 120。按每帧约 100 个 pass 算是 0.2 M，解释不了游戏里每个片元 job 约 2 万 MCU 周期。没有屏障、每个 pass 9 个 draw 时，`BDA_PUSH=5` 的中位时间是 3555 µs 对 1890 µs（每帧 400 个 pass），即每个 draw 约 0.46 µs 的拷贝；有屏障时这个差看不到。
+
+### 2.46 2026-12-10 纹理读拍数：R32F / RG32F 改成原厂同款 AFBC（`PAN_G2_AFBC_R32`，默认 0），游戏里片元时间没降
+
+起因是 2.45 的反推：`TEX_FILT` 次数相同而 `BEATS_RD_TEX` 多 18%。这一轮逐字段对比了纹理、plane、sampler 描述符，并在单独复现里按纹理类别量了每次过滤的读拍数。原始文件和脚本在 `work/lor-tex98/`（`vendor-desc.txt`、`ana-*.txt`、`fsrun98.c`、`r98/`、`ig/`）。
+
+**描述符差别**（原厂是运行后快照；我们是 vcap87 解码和 `LOG_MODS`）
+
+| 纹理 | 原厂 | 我们（默认） |
+| --- | --- | --- |
+| R32F | AFBC 16x16，tiled header，YTR 关，压缩模式 R8G8B8A8 | 不压缩，Tiled U-Interleaved，RAW32 |
+| RG32F | AFBC，YTR 关，R16G16B16A16 | 不压缩，U-Interleaved，走 direct path |
+| RGBA8 / RGBA16F | AFBC，YTR 开，tiled，prefetch | 相同（修饰符另带 sparse、SC） |
+| D32F | AFBC，YTR 关，R8G8B8A8，像素格式 Z32 | 相同 |
+| 所有 AFBC 纹理的 texel interleave | false | true（`PAN_G2_TEX_INTERLEAVE=1` 可关，读拍数不变） |
+| sampler 的 compare（比较关闭时） | Always | Never |
+
+levels、LOD、samples、交换顺序、像素格式、过滤、wrap、seamless、各向异性都相同。原厂 256² 的 header 行跨度是 2048（32 位）/ 1024（64 位），和 `pan_afbc_row_stride()` 算出来的一样（16 个超块 × tile 8 或 4 × 16 字节）。
+
+**每次过滤读多少拍**（1920×1280 RGBA8 目标，每像素 nearest 采样一次，979.2 MHz，DDR 最高档；括号里是每 pass µs；m0 平滑加噪声，m3 全零，m4 全噪声）
+
+| 纹理 | 原厂 | 我们默认 | `AFBC_R32=3` | `AFBC_R32=7` |
+| --- | --- | --- | --- | --- |
+| R32F m0 | 0.57–0.58（78–120） | 0.78（96） | 0.69（87） | 0.53–0.58（78） |
+| R32F m3 | 0.14（50） | 0.74（93） | 0.13 | 0.14（47） |
+| R32F m4 | 0.71–0.73（90） | 0.80–0.82（104） | 0.80 | 0.77–0.80（95–100） |
+| RG32F m0 | 0.90–0.92（143） | 1.25（203） | 1.11（171） | 0.91（140–145） |
+| RG32F m4 | 1.08–1.09（171） | 1.23（232） | 1.22 | 1.11–1.13（193–226） |
+| D32F m0 / m4 | 0.57 / 0.72 | 0.60 / 0.78 | – | 0.59–0.62 / 0.79 |
+| RGBA8 m0 / m4 | 0.45–0.47 / 0.78–0.80 | 0.49–0.52 / 0.86–0.91 | – | 不变 |
+| RGBA16F m0 / m4 | 0.95–0.96 / 1.54–1.57（184） | 1.01–1.03 / 1.56（224–294） | – | 不变 |
+| BC1 / BC3 m0 | 0.155 / 0.20 | 0.163 / 0.19 | – | 不受影响 |
+| BC1 / BC3 m4 | 0.16 / 0.195 | 0.175 / 0.226 | – | 不受影响 |
+
+- 只开 AFBC（3）还差一段：R32 / RG32 不能做 YTR，但修饰符列表里第一个带 YTR 的被选中了。位 2 拒绝这种修饰符后（7），m0 / m3 的读拍数和时间追平原厂。
+- `PANVK_G2_TIB_SIZE=65536` 对读拍数没有影响。
+- 没解释的残差：开关碰不到的 AFBC 纹理在噪声内容下每次过滤仍多读 8–14%（RGBA8 0.86–0.91 对 0.78–0.80，D32F 0.78–0.79 对 0.72–0.73），RGBA8 的 starved / op 约 2.3–2.7 对 1.6。描述符里看得到的差别只剩 texel interleave（已测无影响）和 sparse / SC 修饰符。原厂图像内存的映射一读就卡住，压缩后数据大小没比成。
+
+**`PAN_G2_AFBC_R32`**（`pan_afbc.{c,h}`、`pan_mod.c`，只在 arch 15 生效，不改 shader，没有缓存键）：位 0 让 R32 单通道用 AFBC R8G8B8A8；位 1 让 R32G32 用 AFBC R16G16B16A16；位 2 让 `pan_afbc_can_ytr` 为假的格式拒绝带 YTR 的修饰符（也影响 R8、RG8；从修饰符看它们本来就没选 YTR，缺一次开关关闭时的 `LOG_MODS` 确认）。
+
+**正确性和闸门**（exp98 = 3，exp99 = 7，md5 2ebedabd…）
+- `cor98.sh`：4 种目标 × 4 种纹理 × 3 种内容共 48 组，原厂、开关关、开关开三者的输出哈希完全一致，dmesg 0。
+- `chain-g98.sh`：tile fixtures 四种配置每个 fixture 一张图；`regress` 带开关栈 36/36、默认 36/36；`vulkan_draw` 全过；dmesg 0。
+- 没测：整数类型的 R32 / RG32；LOR 实际用的 D32S8（fmt 130）；开关打开时我们自己的描述符快照（表里按修饰符和代码推出）；游戏内画面没有核对（截图被脚本删了）。
+
+**游戏内**（`u11_0_scrw`，开关栈 i 加 `ZS_GUARD=1`，`building=0`，M / SurfaceFlinger 帧；**两对的帧率档都不一致**，基线约 36 fps、开关 42 / 45 fps，按 2.45 的规则不能当收益）
+
+| 计数器 | g11 | r321 | g12 | r322 | 差（1 / 2 轮） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `BEATS_RD_TEX` | 42.75 | 42.27 | 42.63 | 42.23 | −0.48 / −0.40 |
+| `BEATS_RD_TEX_EXT` | 24.37 | 22.63 | 24.33 | 22.61 | −1.74 / −1.72 |
+| `TEX_FILT` | 57.77 | 57.52 | 57.70 | 57.58 | −0.26 / −0.12 |
+| direct path | 2.86 | 0 | 2.84 | 0 | 全部消失 |
+| `ITER_FRAG_ACTIVE` | 13.79 | 13.94 | 13.81 | 14.05 | +0.16 / +0.24 |
+| `GPU_ACTIVE` | 15.97 | 15.89 | 16.15 | 16.10 | −0.09 / −0.05 |
+| `ITER_TILER_ACTIVE` | 3.38 | 3.56 | 3.39 | 3.53 | +0.18 / +0.14 |
+
+- LOR 被转换的图像只有 R32F 1920×1280、R32F 1728²（阴影图）和 RG32F 960×640 ×2；采样最多的是 BC1 / BC3，复现里和原厂基本持平。
+- 开关补上了 `BEATS_RD_TEX` 差距（这次基线 42.7 对原厂 38.8）的约十分之一，`BEATS_RD_TEX_EXT` −1.7 M、direct path 2.9 M 次全部消失，片元时间没有下降。投影 PS 复现（`proj98.sh`）里每个 quad 的读拍数 1.18 → 0.98，每 pass 时间不变（半影外 265 → 262 µs，半影内 423 → 429 µs）。
+- 游戏内这一轮没有检验 2.45 里“每 M 拍纹理值 0.13–0.165 M 片元时间”的反推：那个价格算在 `BEATS_RD_TEX` 上，它只动了 0.40–0.48 M（差距的约 11%），按价格只该省 0.06–0.07 M，远小于基线漂移，而且两对都跨了帧率档。唯一的受控检验是上面的投影 PS 复现：每 quad 读拍数 −17%，每 pass 时间不变，说明这个 shader 受执行限制而不是受纹理读限制；别的 shader 没有检验。剩下的约 3.4 M 拍差在哪类纹理上没有定位。
+- 两次开关运行都落在较高的帧率档（2 次中 2 次），只记录，不归因。
+
+**`PANVK_G2_ZS_GUARD=4`**：选法同 1，但只对不写深度的 draw 生效（2.45 里 tiler 增量来自约 66 个写深度的 alpha test draw 提前更新深度，而这些 draw 对片元时间没有贡献）。exp98 / exp99 都带这段代码，编译通过；闸门是在 guard=1 下跑的，4 档本身没有上机验证，也没有游戏内数据。
+
+### 2.47 2026-12-10 剩余差距的两半：片元迭代器 +0.85 M，无迭代器时段 +0.77 M；离线标定不成立
+
+**整帧拆分**（每 31.6 万三角形，M；原厂 qv1/qv2、开关栈 i97/i98、i 加 `ZS_GUARD=1`（r97 的 g11/g12）、fu）
+
+| 互不重叠的时段 | 原厂 | 栈 i | i+guard | fu | guard − 原厂 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `ITER_FRAG_ACTIVE` | 12.87 | 14.55 | 13.72 | 13.78 | +0.85 |
+| 只有别的迭代器在跑（`GPU_ITER_ACTIVE − ITER_FRAG_ACTIVE`） | 0.63 | 0.44 | 0.49 | 0.49 | −0.14 |
+| 没有迭代器在跑（`GPU_ACTIVE − GPU_ITER_ACTIVE`） | 0.86 | 1.62 | 1.63 | 1.73 | +0.77 |
+| `GPU_ACTIVE` | 14.36 | 16.60 | 15.84 | 16.00 | +1.48 |
+
+**指令类别**：`EXEC_INSTR_CVT` 77.2 / 108.4 / 99.8 / 91.6，`EXEC_INSTR_FMA` 61.3 / 71.8 / 66.7 / 70.7，`EXEC_INSTR_SFU` 5.19 / 5.80 / 5.16 / 6.85，`EXEC_ISSUE_SLOT_ANY` 378.7 / 473.8 / 436.4 / 435.3（约等于 2.6 × 三类之和）。guard 之后剩下的差是 CVT +22.6、FMA +5.4。
+
+**fu 的 FMA / SFU 增量静态上找不到来源**（`work/lor-issue99/sw.txt`，8 份配置全语料 4579 个回放 0 失败）：位 8、10、14、`RA_TIGHT`、`REUSE_TEX_PAIR`、`PRELOAD_DIRECT`、`TEX_SIZE_FAU` 逐个打开，56 个热 shader 的静态 FMA / SFU 条数都不变；全语料只有 `PRELOAD_DIRECT` 多 FMA +59、SFU +127 条（0.38%）。全语料静态 CVT：位 8 −1.87%，位 10 −1.96%，`PRELOAD_DIRECT` −0.97%，fu 合计 −4.91%。位 8 是 `FMAX + FMIN → FCLAMP`（v15 上都在 CVT 单元）。实测 fu 对 guard 的 FMA +4.0、SFU +1.7 M 应来自执行路径或线程构成，不是开关加了指令。
+
+**离线按热度加权的标定不成立**（`work/lor-issue99/calib.txt`、`sens.txt`）：热度表给的是每个哈希通过深度的样本数，不是线程数（投影 `f6a2f615` 每样本 3.7 个线程，整帧平均 0.53）；大 shader 最短 / 最长路径差 5 倍以上；按哈希只对上 75.8% 的样本（`b55dfd12`、`324346d2` 各约 10 M 样本没有精确对应）。不同假设下预测偏 −19% 到 +27%，不能用来给 shader 排名。顶点侧按丢 A 组外推约 0.8–2.1 M CVT，不到剩余差距的 10%。改用上机丢 draw 实测（`work/lor-zsg92/chain99.sh`，采样最多的 5 个哈希），结果另记。
+
+**前端计数器**（每帧原始值；原厂 / 栈 i / i+guard / 五开关不带 `BDA_PUSH`（p01/p02））
+
+| 计数器 | 原厂 | 栈 i | i+guard | 无 `BDA_PUSH` |
+| --- | ---: | ---: | ---: | ---: |
+| `MCU_ACTIVE` | 0.82 M | 2.11 M | 2.16 M | 1.97 M |
+| `ITER_FRAG_JOB_COMPLETED` | 179 | 113 | 112 | 113 |
+| `ITER_TILER_JOB_COMPLETED` | 1033 | 1064 | 1062 | 1064 |
+| `ITER_COMP_JOB_COMPLETED` | 83 | 0 | 0 | 0 |
+| `LSU_ACTIVE` | 0.43 M | 1.63 M | 1.73 M | 0.61 M |
+| `ITER_FRAG_IRQ_ACTIVE` | 8.9 k | 42 k | 58 k | 7.8 k |
+| `CACHE_FLUSH` / `CACHE_FLUSH_CYCLES` | 12 / 57 k | 17 / 118 k | 18 / 122 k | 15 / 133 k |
+| 各路 `CSHWIFn_ENABLED`（M） | 13.8 / 13.1 / 13.8 / 13.0 | 14.3 / 0.12 / 2.97 / 0 | 13.8 / 0.07 / 3.2 / 0 | 0.11 / 2.69 / 16.4 / 0 |
+| 各路 `CSHWIFn_WAIT_BLOCKED`（M） | 0.46 / 0.05 / 0.27 / 0.21 | 14.08 / 0.09 / 1.96 / 0 | 13.5 / 0.06 / 2.15 / 0 | 0.10 / 2.10 / 16.2 / 0 |
+
+- 原厂的 `MCU_ACTIVE` 约等于它的无迭代器时间（0.74 对 0.76、0.91 对 0.96）；我们是无迭代器时间加约 0.52 M。按片元作业摊，MCU 我们约 1.8 万周期 / 作业，原厂 0.42 万；合成探针里两边持平（2.45 末尾）。
+- 我们跑片元的那一路 HWIF 整帧 98% 都在 `WAIT_BLOCKED`，原厂四路都常开而很少阻塞，另有每帧 83 个 compute 作业。原厂的队列用法和我们不同，具体没解码。
+- 我们的无迭代器时间和窗口帧数有关：高帧率档的抓取 1.42–1.52，低帧率档 1.6–1.85，像有一部分跟墙上时间走。五开关、`ISEL`、`BDA_PUSH`、guard、fu 都没动过这块。
+- 这块在 2.39、2.41 记过但没归因。现在它和片元迭代器的差一样大，单列一条线查（`work/lor-mcu99/`）。
+
+**Codex 第二次只读分析**（`work/lor-issue99/astra2-report.md`）的候选，都是推断，未验证：输出 phi 与 `BLEND` 前颜色拷贝合并（投影路径上入口、汇合、出口合计 12 条 CVT）；`build_dcd_flags(no_discard)` 仍用静态 `can_fpk`，guard 清零的 draw 没有成为 FPK 遮挡者；`xeFlags` 常见掩码的短尾段；单用的 `RSHIFT → AND` 选成 `RSHIFT_AND.i32`；相邻 draw 复用 BDA→FAU 快照。979.2 MHz 下 120 fps 的预算是 8.16 M 周期 / 帧，比原厂的 14.36 M 还低 43%。
+
+### 2.48 2026-12-10 无迭代器时间：合成探针的单价；LOR 屏障对让片元队列每个 pass 排空一次；exp100 回归门
+
+原始文件和脚本在 `work/lor-mcu99/`（`notes.txt`、`probe99.sh`、`r99/`、`gap.py`、`fe.py`、`fpk/`、`t100.log`）。
+
+**更正**：2.45 末尾说我们的 `ITER_FRAG_JOB_COMPLETED` 少计一半，在 LOR 里不成立。旧诊断日志 `lor-pass37.log`（exp37，场景没确认是同一存档）每秒 60.2 次提交（每帧 2 次）、3411 个 pass，即每帧 113 个 pass，和计数器的 112 相符。原厂同一帧跑 179 个片元作业，多出的 66 个是什么没查。
+
+**读代码（当前默认值）**
+- 每个 tiled pass，片元队列：`SET_EXCEPTION_HANDLER` ×2、`SHARED_SB_DEC`、FBD 状态、`RUN_FRAGMENT2`、`FINISH_FRAGMENT`（defer）；没有 `SYNC_ADD`（`PASS_NOSIG` 位 0）。VT 队列：每个 draw 一条 `RUN_IDVS2` 加状态；pass 末尾 `FINISH_TILING`、`SHARED_SB_INC`。
+- 屏障（`emit_barrier_csf`）：自等是 WAIT 全部迭代器；缓存刷新是 `FLUSH_CACHE2` 加 WAIT；signal 是 csg 范围 `SYNC_ADD64`；跨队列等待是 `SYNC_WAIT64`（`QUIET_SKIP` 位 1 推迟）。
+- 每次提交每个队列（`kbase_kmod.c`）：全量 `FLUSH_CACHE2`、WAIT 全部、`ERROR_BARRIER`、system 范围 `SYNC_ADD64`。LOR 每帧 2 次提交。
+- **LOR 1.2 屏障对的目标阶段含 TRANSFER，panvk 把它也映射到计算子队列。** LOR 的计算子队列一个作业都不跑，却成了片元队列的等待者，IRD 走 `KEEP_WAITER`，片元队列每个 pass 排空一次：上一个片元作业结束、signal 之后才开始准备下一个 `RUN_FRAGMENT`。旧日志的 `recstat` / `irdstat`：每帧 197 个屏障，片元自等 116 次，计算等片元 100 次，`keep=waiter` 196。
+- 原厂（`work/vendor-snap/tiles-vendor-late-decoded.txt`，合成用例）：`RUN_FRAGMENT2` 之后是 defer 的 `FINISH_FRAGMENT` 和 `SHARED_SB_INC`，不等迭代器；队列之间没有 `SYNC_WAIT`；每次提交只在环里做一次 `SYNC_ADD32`；每帧 2 个 `RUN_COMPUTE`。
+
+**探针 `probe99.sh`**（exp100，64×64、每帧 400 个 pass，979.2 MHz，两轮相差 5% 以内；相对普通 pass 每个 pass 多出的周期，无迭代器 / MCU）
+
+| 用例 | 原厂 | 我们 |
+| --- | ---: | ---: |
+| LOR 1.2 屏障对 | +460 / +270 | +2925 / +2115 |
+| 屏障对 + `PANVK_G2_IRD=27` | – | +620 / +1450 |
+| 屏障对 + `BARRIER_SKIP_PAIRS=128`（只测量，画面错，排空还在） | – | +2020 / +1280 |
+| 屏障对 + 上面两个（下限，画面错） | – | +36 / +435 |
+| 每多一个 draw（屏障对加每 pass 5 个 draw） | +270 / +570 | +720 / +930 |
+| 每次提交（每帧 20 对 400 个 pass） | +206 k / +232 k | +206 k / +229 k |
+
+- 屏障对按每帧约 100 次算，是无迭代器 0.25–0.29 M、MCU 0.18–0.19 M。这是差距（无迭代器 0.6–0.9 M，MCU 1.1–1.4 M）里目前唯一落在串行路径上、定位了的一项。
+- **每 draw 的单价不能直接搬进游戏。** 探针里没有别的东西在跑，VT 队列的每一条指令都算无迭代器时间；游戏里 VT 队列和片元作业并行。游戏内的反证：`BDA_PUSH` 在探针里每 draw 约 450 周期，游戏里无迭代器时间不带它 1.44（p01/p02）、带它 1.50–1.52（同帧率档）；guard 2 档每帧 413 次命令流选择，`MCU_ACTIVE` 在噪声内；2.40 的 tiler 侧削减进不了 `GPU_ACTIVE`。所以“draw 1063 × 450 = 0.48 M”不算已解释的部分。
+- 每次提交的固定开销两边相同，不是差距来源。
+- 剩下约 0.3–0.6 M 无迭代器时间没有定位。
+
+**exp100 回归门**（`PANVK_G2_ZS_GUARD_FPK`、guard 4 档；`work/lor-mcu99/t100.log`、`chain-g100.sh`）
+- tile fixtures 各配置同图；`regress` 在开关栈 + guard=1 + fpk=3、guard=4、默认配置下都是 36/36；`vulkan_draw` 5/5；guard 模板用例（one / a / b / b2 / c）和 `guardpc.frag` 在 fpk=3、guard=4、两者同开时与关闭逐字节一致，CPU 字用例与 lavapipe 逐字节一致；dmesg 0。
+- 新用例 `fpk.frag`（慢的全屏层之后画一个不 discard 的三角形和一个真 discard 的三角形，5 种顺序）：关 / g1 / g1+fpk3 / g4+fpk3 各 3 次同图，逐层对 lavapipe 0 个像素不同（整帧字节只差 fp16 的 1 ulp）。反向对照 exp101（任何 draw 都能当 FPK 遮挡者，只测量，没入库，补丁在 `work/builds/exp101/`）在 guard 打开时打坏 5 例中的 4 例（每例 1.8 k–14 k 像素，每次运行不同）。
+
+**游戏内对照没做完**（exp100，基线 g1 / `IRD=27` / guard=4 / fpk=3）：第 1 轮四个配置都在高帧率档（45.8 / 43 / 41 / 45 fps）；第 2 轮只有 g1（41 fps）和 `IRD=27`（三次都落在约 37 fps 的低档）。计数器在平板的 `/data/local/tmp/mali-g2/sg100/`，没拉回，没分析。平板回来后的顺序：先拉回并分析第 1 轮；补第 2 轮的 guard=4 和 fpk；跑一对只测量的 `BARRIER_SKIP` 给屏障相关部分定上限；再跑 5 个热 shader 的丢 draw 链（`work/lor-zsg92/chain99.sh`，上次因 `run99.sh` 推送路径写错没跑起来）。
+
+### 2.49 2026-12-10 `PANVK_G2_OWED_COMPUTE`：没录工作的计算子队列不再让片元队列排空（离线完成，未上机）
+
+- **为什么 `QUIET_SKIP` 位 1 没挡住排空**（读代码）：IRD 的放宽判定 `g2_ird_relax_barrier` 在 `emit_barrier` 之前跑，那时 `deps.dst[COMPUTE].wait_subqueue_mask` 里还有片元位，判定直接落到 `KEEP_WAITER`。`QUIET_SKIP` 位 1 只在 `emit_barrier_csf` 里把计算队列自己的 `SYNC_WAIT` 推后，片元这边照样排空、照样 signal。
+- **新开关**（`debug.mesa.panvk.g2.owed.compute`，默认 0；要求 `QUIET_SKIP` 位 1 开、`LAZY_WAITS` 关、主命令缓冲）：
+  - 位 0：屏障本来可以被 IRD 放宽、片元队列外面的等待者只有计算队列、计算队列自上个屏障后没录过东西时，判定不把它算等待者。计算队列对片元的等待记成欠账（`g2_lazy.owed_frag`），片元队列在这个屏障既不排空也不 signal。
+  - 欠账结清的时机：计算队列要录任何东西之前（`panvk_get_cs_builder`）、计算队列要 signal 时、顶点队列等计算队列或遇到条件屏障时（`emit_barrier_csf` 开头）、`EndCommandBuffer`、`CmdExecuteCommands`。结清时先发片元队列自己被推后的等待，再在片元流当前末尾发一个推迟到全部迭代器之后的 `SYNC_ADD`，计算队列等这个点。等的是片元流的当前末尾，比屏障要求的多，不会少。
+  - 位 1：这个屏障上计算队列的只读缓存失效也挪到等待之后。
+  - 位 2（值 4）：**不安全，只做反向对照**，直接丢掉欠的等待。
+  - 诊断计数 `PANVK_G2_REC_OWED_DEFER` / `OWED_EMIT`，`irdstat` 行尾多了 `owed=<推后>/<结清>`（开关全关时为 `owed=0/0`，这是默认路径上唯一的可见差别）。
+- **`IRD=27` 之后剩下的 MCU**（读代码，单条指令的价没量过）：每对屏障片元队列还有一个推迟的 `SYNC_ADD64` 加三条准备指令；计算队列有 `FLUSH_CACHE2` 加 `WAIT`（目的访问含 `TRANSFER_READ`）。探针里 `IRD=27` 到下限（+36 / +435）的差大概就是前者，下限里剩的 +435 MCU 大概是后者。
+- **原厂合成抓包里的两个 `RUN_COMPUTE`**（`work/lor-mcu102/vcomp/`）：一个是测试程序自己的 `vkCmdDispatch`；另一个是 1 个 workgroup 的 pilot 运行器，读三个指针（pilot 代码、下一个作业的 FAU、资源表），跑 4 条指令，把 SSBO 地址写进下一个作业的 FAU。不做清除、不碰图像。LOR 里原厂每帧 83 个 compute 作业很可能是这一类（推断，抓包里每帧只有一个 dispatch，对不上数）。
+- **正确性用例**（`work/lor-mcu102/owed/vulkan_owed.c`，NDK aarch64 和 x86 都编过，**没上过平板**）：便宜 pass → LOR 屏障对 → 慢 pass（1024²，循环 12000 步）→ 屏障对 → `vkCmdCopyImageToBuffer`（在 panvk 里走计算队列），每个 texel 必须等于慢 pass 的值。三种情形：同一命令缓冲、同一次提交里靠后的命令缓冲、另一次提交。回归门要求 `owed=` 计数非零；反向对照 `OWED_COMPUTE=5` 必须读出错值。主机上只在 lavapipe 上跑通过，说明不了我们的驱动。
+- **构建**：exp102（md5 `db20bd70…`），`driver.patch` 与提交的 `vulkan/` 改动逐字节一致。
+- **预期（未验证）**：探针里位 0 应接近下限；游戏里 116 次片元排空中约 100 次只有计算队列一个等待者（exp37 的统计），但放宽之后目标不同的 pass 仍可能自己排空，实际收益可能比探针小得多。上限看平板上 `sg100/` 里 `IRD=27` 那几轮。
+- **平板回来后**：按 `work/lor-mcu102/manifest102.txt` 传文件 → `chain-g102.sh`（回归门）→ `probe102.sh` → 游戏内 `chain102.sh`（g1 / ow1 / ow3）。
+
+### 2.50 2026-12-10 `PAN_G2_ISEL` 位 15、16：汇合块拷贝合并和 `RSHIFT_AND`（主机回放，未上机）；位 9 是没测过的现成杠杆
+
+- **位 15（32768）`g2_merge_join_copies`**：寄存器分配之后，把汇合块开头的拷贝（出 SSA 时 phi 临时到 phi 寄存器的那一步，以及能挪到块首的进 `BLEND` 寄存器的 MOV）和各前驱末尾的拷贝合成每个前驱一组并行拷贝。只在所有前驱都只通向这个块、都排在它前面、没有前驱的拷贝变多、整个 shader 的拷贝总数不增加时才改；交换环借用的寄存器必须是被替换的拷贝本来就写、之后已死、又不被读的。
+- **位 16（65536）`g2_fuse_rshift_and`**：单用的逻辑右移接 AND 选成一条 `RSHIFT_AND.i32`。
+- 两个位都只对 v15，经 `(isel >> 14) << 17` 进缓存键。`compare → 扩宽 → 判零 CSEL` 没做。
+- **回放验收**（4579 个 LOR 片元 shader）：全关时二进制和 `isel/binmap.txt` 逐字节一致；位 15 单开、位 16 单开、两位全开、再叠 `RA_TIGHT=2 / REUSE_TEX_PAIR=1 / PRELOAD_DIRECT=1 / TEX_SIZE_FAU=1` 都是 0 失败；`PAN_G2_FLOW_CHECK` 全语料 0 失败。
+- **拷贝等价**（`work/lor-issue99/eqcheck.py`、`eqcheck.txt`、`audit/`）：符号检查器沿控制流比较每条非拷贝指令读到的值，变异测试（交换相关拷贝、改成自移动、删一条）都能查出来。四组配置对比里没有真的不等价；47 个 shader 非拷贝代码也变了，原因是代码变小后 GCM 换选了另一个调度候选，固定 `GCM_VN=0` 后 45 个等价，剩下 2 个是同一个 shader 里两条互不相关指令换了顺序。手工读了 fs-707（三元轮换借 r5）、fs-2301（4 环置换借 r4）。
+- **收益很小**（56 个热 shader 最短路径加权的每线程 CVT，回放）：位 15 −0.36，位 16 −0.00，两位全开 −0.37；全语料静态 CVT 位 15 −0.12%，位 16 −3.96%（71284 条 `RSHIFT_AND.i32`，但热最短路径上一对都没有）。投影 fs-2301 半影外 96 条不变（4 环置换前后都要 6 次移动）。热路径上每线程的寄存器间 MOV，开关栈 i 下 7.26 条，位 9 加 `PRELOAD_DIRECT` 之后只剩 1.95 条，再好的合并也只有这么多。**公共尾段省 3–4 条的目标靠这条路到不了。**
+- **现成的更大杠杆是位 9（512，寄存器分配偏向 `BLEND` 颜色寄存器）**：回放每线程 −1.90，exp80 合成回归过了，但 LOR 里从没对照过（2.39 已记“未测”）。平板回来后先测 `ISEL=767`（255 加位 9）对 255，再叠位 15。
+- **已知回退**：位 16 让 fs-371 多 49 条 spill 的 `LOAD.i32`（52 → 101，位 10 也有同样的 +49；不是热 shader）。位 15 会让 23–28 个 shader 换选 GCM 候选，上机二分时要知道。
+- **构建**：exp103（md5 `339a19a8…`，`driver.patch` 与提交的编译器改动逐字节一致，含 2.49 的 `OWED_COMPUTE`）。合成回归夹具没跑，要等平板。
+- `work/lor-issue99/run99.sh` 的 adb 推送路径改成了 `C:/...`，只过了 `sh -n`。
+
+### 2.51 2026-12-10 平板回来后的顺序（离线一轮的收尾）
+
+- **一个包跑全部**：exp104（md5 `35dd374d…`，等于 `7d5a680` 的驱动树），含这一轮所有默认关的开关：`PANVK_G2_OWED_COMPUTE`、`PAN_G2_ISEL` 位 15 / 16、`PANVK_G2_PASS_NOSIG` 位 2。exp102 / exp103 不用再传；`lor-mcu102` 的脚本用 `TAG=exp104` / `DRV=exp104` / 参数 `exp104` 调。
+- **先验工具再用工具**（审计后改过，都没上机）：
+  1. `lorbench.sh` 第一次用先跑一轮短的，中途用 `lorstop.sh` 停掉，手工核对每个还原点：没有 `pinfreq` 进程、`gpufreq_core` 1593600000 / 119370000、`gpufreq_top` 1593600000 / 238740000、DDR 下限 836000000、`debug.mesa` 只剩 `log.alloc=0`、`lorbench.state` 已删、LOR 的驱动偏好没变。再跑一轮被 TERM 的，核对同样的点。
+  2. 新的 `vulkan_draw`（每帧重置读回区）和 `regress.sh` 的 `depthrb` 用例先在原厂驱动和 exp100 上跑，确认测试本身的期望值没问题，再用来把关。
+- **然后**：① 拉回并分析 `sg100/` 第 1 轮；② `chain-g102.sh`（`TAG=exp104`）回归门，另用 `ISEL=767`、`ISEL=33535`（767 加位 15）、`PASS_NOSIG=7` 各跑一遍 `regress` 和 tiles 夹具图；③ **在途数重测**（`chain-if104.sh exp104`，预期收益最大，提到前面）；④ `probe102.sh`；⑤ 游戏内对照：g1 / `OWED_COMPUTE` 1、3 / `ISEL=767` / FPK / guard 4；⑥ 丢 draw 链 `run99.sh`。
+- **BCn（用户 2026-12-10 问）**：v15 上 BC 走硬件解码，没有仿真（`panvk_bc_emu` 只对 arch 6–7）。`textureCompressionBC` 要求 GPU 的 `TEXTURE_FEATURES_0` 里 BC1–BC7 十个格式位全有（`panvk_vX_physical_device.c:298`），单个格式按各自的位判断。BC1 / BC3 在平板上实测过采样，和原厂持平（2.46）；BC2、BC4–BC7 没单独测过，寄存器的值也没记录。平板回来后读一次格式支持（`vulkaninfo` 或 `vkGetPhysicalDeviceFormatProperties`）补上。
+- **平板清理**：只留最新两个驱动（exp100、exp104），删 exp98 / exp99 / exp101 和旧日志、截图。
+
