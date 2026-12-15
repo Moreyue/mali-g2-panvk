@@ -191,4 +191,11 @@ Policy marker: biblioklept
    - draw 处的判断只看 `vs->info.writes_global`，没有看等待的片元工作做过什么；§83 也没查计算 shader 的 `OpStore` 写哪个 binding，“输出只能写进 binding 21”和“模拟客户机内存”是推测，而且只看了每个 shader 的第一个 `OpAtomic`。
    - 合法收紧需要处理 WAR：片元 shader 通过 UBO / texel buffer 读过的内存，顶点或计算 shader 随后写，这要按地址比较，不能只看 SSBO。在写这部分之前先测运行时比例。
    - exp194 加诊断计数（只在 `diagnostics=1` 时计数，默认路径不变）：`waitwhy` 行的 `vsw` 把“顶点 shader 写内存”触发的等待按“顶点 shader 也读纹理 / 等待的片元工作写过内存 / 只读过全局内存 / 没碰全局内存”分开；`csf` 对遇到延后 COMPUTE←FRAG 等待的 dispatch 做同样的拆分（再按计算 shader 写不写内存分开）；`draw_fsglobal` 是片元 shader 碰全局内存的 draw 数。shader 是否碰全局内存在后端编译前按 NIR 的 `global` / `ssbo` 访问判断（`pan_shader_info.uses_global`，放在原来的填充字节里，结构体大小不变）。测量见 chain255。
+85. **片元阶段不是差距所在；延后等待的运行时拆分**（chain255，exp194，`sgtotk/c255`；chain256，exp195，诊断轮存为 `c255/gd2-diag.txt`；238.74 MHz、DDR 2750，回归 36/0，dmesg 0，库已还原）。
+   - 同日 TOTK fps：exp194 17.30 / 17.38 / 17.89（17.52），原厂 20.58 / 20.15（20.37），1.16 倍。
+   - 每帧（b1–b3 对 v1 / v2）：`GPU_ACTIVE` 9.82M 对 8.90M（+10%）；`FRAG_ACTIVE` 67.1M 对 65.8M（+2%）；片元迭代器 5.84M 对 5.65M（+3.5%）；tiler 迭代器 1.70M 对 1.21M，compute 迭代器 1.02M 对 1.29M。发射 141.7M 对 116.9M（+21%），CVT 22.0M 对 13.5M，FMA 28.8M 对 27.6M，`ATTR_ISSUE` 2.61M 对 1.03M，`EXEC_STARVE_ICACHE` 8.0M 对 5.7M。`LS_MEM_WRITE_FULL` 已持平（218k 对 222k）。片元线程数相同；原厂的光栅化 quad 多 15%（prepass 再光栅化一遍），所以按 quad 归一化会误导，这里按帧比。
+   - 结论：多出的约 20% 发射几乎没有变成片元时间，片元阶段只差 2%。差距在片元以外（tiler 迭代器、各队列之间的串行），编译器这条线对 `GPU_ACTIVE` 的余地很小。
+   - `waitwhy`（chain256，每秒，三段平均）：draw 处因顶点 shader 写内存而发出的 VT←FRAG 等待约 278，其中被等的片元工作写过内存 19、只读过全局内存 112、没碰全局内存 143；顶点 shader 同时读纹理的 0。遇到延后 COMPUTE←FRAG 等待的 dispatch 约 291，其中计算 shader 采样纹理 157、片元写过内存 115、只读过全局内存 11、都没有 7（计算 shader 都写内存）。片元 shader 碰全局内存的 draw 每秒约 800。exp194 的 chain255 诊断轮没有这一行（trace 文件只放行固定前缀的统计行），exp195 改成以 `recstat waitwhy` 开头。
+   - 可收紧的部分：VT 侧约一半（143 / 278）的 draw 处等待，被等的片元工作只经 UBO / 纹理读内存。去掉它们要先确认顶点 shader 写的缓冲没有被这些片元 shader 当 UBO / texel buffer 读（WAR），也就是按地址比较；而且 draw 处只占 VT←FRAG 发出点的约三分之一（其余在 render pass 开始 390、signal 248、命令缓冲结束 250），§71 的 split 实验说明等待会挪到后面的发出点。计算侧 94% 是采样纹理或片元写过内存，前者要知道采样的图像是不是被等 pass 的附件。
+   - LOR（`LOR_DDR=1`，exp194）：59.99 / 59.98 fps，封顶，画面正常。
 
