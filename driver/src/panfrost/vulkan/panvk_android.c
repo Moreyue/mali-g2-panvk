@@ -812,7 +812,7 @@ panvk_QueueSignalReleaseImageANDROID(VkQueue queue, uint32_t waitSemaphoreCount,
    /* The frame's own fence for the system frame governor, taken before the common code
     * consumes the semaphores. It signals with the same GPU work as the one it replaces. */
    int frame_fd = -1;
-   if (waitSemaphoreCount && waitSemaphoreCount <= 8) {
+   if (waitSemaphoreCount <= 8) {
       uint32_t handles[8];
       unsigned nr_handles = 0;
       for (uint32_t i = 0; i < waitSemaphoreCount; i++) {

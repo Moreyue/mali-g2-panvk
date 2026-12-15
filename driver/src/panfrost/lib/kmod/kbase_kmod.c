@@ -74,6 +74,12 @@ DEBUG_GET_ONCE_NUM_OPTION(kbase_import_group, "PANVK_G2_IMPORT_GROUP", 0)
  * frame). 2: every submission fence carries the flag (the governor then also sees fences no
  * frame was queued with). 0: none. */
 DEBUG_GET_ONCE_NUM_OPTION(kbase_frame_fence, "PANVK_KBASE_FRAME_FENCE", 1)
+/* PANVK_KBASE_FRAME_FENCE_DONE (default 0): with FRAME_FENCE 1, a present whose waits are all
+ * finished already (or that waits on nothing: the game waited on the CPU before presenting) still
+ * gets a flagged fence, signaled at once from a KCPU queue of its own, so the governor sees every
+ * frame as with the vendor driver. Otherwise such a frame has no fence and the governor never
+ * takes the game over (TOTK, 2.69 §90). */
+DEBUG_GET_ONCE_NUM_OPTION(kbase_frame_fence_done, "PANVK_KBASE_FRAME_FENCE_DONE", 0)
 
 /* PANVK_KBASE_WAIT_POLL (default 0): a fence wait looks at the sync file of the submission
  * itself and sleeps in poll() on it. Otherwise it sleeps until the event thread has been woken
@@ -2388,6 +2394,9 @@ struct pan_kmod_kbase_csf_group {
    bool faulted;
 };
 
+/* The device the frame fences are made on: the one whose CSF queue was created last. */
+static struct kbase_csf_dev *ks_frame_csf;
+
 struct kbase_csf_dev {
    pthread_mutex_t lock;
    pthread_cond_t cond;
@@ -2398,6 +2407,10 @@ struct kbase_csf_dev {
    /* The KCPU queue the submission fences come from (pan_kmod_kbase_csf_fence_fd). */
    bool kcpu_created;
    uint8_t kcpu_id;
+   /* A second KCPU queue for frame fences of finished work: nothing pending waits ahead. */
+   bool kcpu_done_created;
+   uint8_t kcpu_done_id;
+   struct kbase_kmod_dev *kdev;
 };
 
 static void
@@ -2530,6 +2543,8 @@ kbase_csf_dev_init(struct kbase_kmod_dev *kdev)
    pthread_condattr_destroy(&attr);
    list_inithead(&c->groups);
    kdev->csfq = c;
+   c->kdev = kdev;
+   ks_frame_csf = c;
    return true;
 }
 
@@ -2549,6 +2564,12 @@ kbase_csf_dev_finish(struct kbase_kmod_dev *kdev)
       pthread_join(c->thread, NULL);
    if (c->kcpu_created) {
       struct kbase_ioctl_kcpu_queue_delete del = {.id = c->kcpu_id};
+      pan_kmod_ioctl(kdev->base.fd, KBASE_IOCTL_KCPU_QUEUE_DELETE, &del);
+   }
+   if (ks_frame_csf == c)
+      ks_frame_csf = NULL;
+   if (c->kcpu_done_created) {
+      struct kbase_ioctl_kcpu_queue_delete del = {.id = c->kcpu_done_id};
       pan_kmod_ioctl(kdev->base.fd, KBASE_IOCTL_KCPU_QUEUE_DELETE, &del);
    }
    pthread_cond_destroy(&c->cond);
@@ -3247,6 +3268,35 @@ pan_kmod_kbase_csf_fence_fd(struct pan_kmod_kbase_csf_group *g, uint64_t seq)
    return kbase_csf_fence_fd(g, seq, debug_get_option_kbase_frame_fence() == 2);
 }
 
+/* A flagged fence signaled at once, on the KCPU queue kept for it. */
+static int
+kbase_done_frame_fence_fd(void)
+{
+   struct kbase_csf_dev *c = ks_frame_csf;
+   if (!c)
+      return -1;
+   struct kbase_kmod_dev *kdev = c->kdev;
+   pthread_mutex_lock(&c->lock);
+   if (!c->kcpu_done_created) {
+      struct kbase_ioctl_kcpu_queue_new nq = {0};
+      if (pan_kmod_ioctl(kdev->base.fd, KBASE_IOCTL_KCPU_QUEUE_CREATE, &nq)) {
+         pthread_mutex_unlock(&c->lock);
+         return -1;
+      }
+      c->kcpu_done_id = nq.id;
+      c->kcpu_done_created = true;
+   }
+   const uint8_t id = c->kcpu_done_id;
+   pthread_mutex_unlock(&c->lock);
+   struct base_fence fence = {.basep = {.fd = -1, .stream_fd = -1, .fence_signal = 1}};
+   struct base_kcpu_command cmd = {.type = BASE_KCPU_COMMAND_TYPE_FENCE_SIGNAL,
+                                   .info.fence = {.fence = (uintptr_t)&fence}};
+   struct kbase_ioctl_kcpu_queue_enqueue enq = {.addr = (uintptr_t)&cmd, .nr_commands = 1, .id = id};
+   if (pan_kmod_ioctl(kdev->base.fd, KBASE_IOCTL_KCPU_QUEUE_ENQUEUE, &enq))
+      return -1;
+   return fence.basep.fd;
+}
+
 int
 pan_kmod_kbase_sync_frame_fence_fd(const uint32_t *handles, unsigned count)
 {
@@ -3254,11 +3304,13 @@ pan_kmod_kbase_sync_frame_fence_fd(const uint32_t *handles, unsigned count)
       return -1;
    struct pan_kmod_kbase_csf_group *g = NULL;
    uint64_t seq = 0;
+   bool all_done = true;
    pthread_mutex_lock(&ks_lock);
    for (unsigned i = 0; i < count; i++) {
       const struct ks_obj *o = ks_get(handles[i]);
       if (o && o->state == KS_SIGNALED)
          continue;
+      all_done = false;
       if (!o || o->state != KS_SUBMITTED || !o->csf_group || (g && o->csf_group != g)) {
          /* Pending on something a fence of one group's submission does not stand for (an
           * imported sync file, another group, not submitted yet): the caller keeps the sync
@@ -3270,7 +3322,11 @@ pan_kmod_kbase_sync_frame_fence_fd(const uint32_t *handles, unsigned count)
       seq = MAX2(seq, o->csf_seq);
    }
    pthread_mutex_unlock(&ks_lock);
-   return seq ? kbase_csf_fence_fd(g, seq, true) : -1;
+   int fd = seq ? kbase_csf_fence_fd(g, seq, true) : -1;
+   /* Finished already (or nothing to wait for): a flagged fence that is signaled at once. */
+   if (fd < 0 && (all_done || seq) && debug_get_option_kbase_frame_fence_done())
+      fd = kbase_done_frame_fence_fd();
+   return fd;
 }
 
 bool
