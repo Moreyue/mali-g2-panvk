@@ -21,7 +21,7 @@
   "policy_marker": "biblioklept",
   "next_step": "Build with FSQRT (385e19a), check tools/fixtures/fsrun_logexp on the tablet, rerun chain250 at 238.74 MHz; then compiler work on CVT/MOV, divergence, TEX_DUAL and UBO reads outside FAU.",
   "remaining_capabilities_note": "Historical test10-era capability checklist, not revalidated during test46 and not the current task priority. Do not assume those feature bits alone identify the present crash or performance issue.",
-  "android_access": "adb 100.126.137.8:34779 (port changes after reboot), su via KernelSU granted to com.android.shell; large files via Syncthing folder mali-g2-sync.",
+  "android_access": "adb 100.126.137.8:<port> (39027 since 2026-12-15; changes after reboot or network loss, scan 30000-49999; st-send.sh and tablet-st-scan.sh pick the connected one), su via KernelSU granted to com.android.shell; large files via Syncthing folder mali-g2-sync.",
   "constraints": {
     "scope": "driver only; user explicitly said 只修驱动 after declining application work",
     "eden_changes": "Do not edit, patch, rebuild or replace Eden APK/native code.",
