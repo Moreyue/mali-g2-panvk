@@ -96,6 +96,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_KBASE_MAX_INFLIGHT` | 2 | 在途数：`vkQueueSubmit` 返回时这个队列还允许几次提交在跑。2026-12-11 从 1 改成 2（2.53、2.54）。1：每次提交等上一次跑完，界面完全不受游戏影响，LOR 帧率少 30–40%。`-2`：带 signal 的提交等上一个带 signal 的提交。其它负数：不限 |
 | `PANVK_KBASE_INFLIGHT_FRAMES` | **1**（2.63 起，`ea91cc8`） | 0 关闭。n > 0 时在途上限 = n × 上一帧的提交次数（帧以 `QueueSignalReleaseImageANDROID` 为界），不低于 `PANVK_KBASE_MAX_INFLIGHT`，不超过 64；不 present 的程序保持原来的上限。`latstat` 行有 `inflight_limit=`。属性 `debug.mesa.panvk.kbase.inflight.frames`，回退设 0（2.63 §10、§13、§14） |
 | `PANVK_KBASE_FRAME_FENCE` | 1 | 上屏时另建一个带内核私有标志的 fence，系统的帧调度服务（SchedGenius）才接管游戏的 GPU / L3 / DDR 调频（2.56）。2026-12-11 加入并默认开。`0`：不带，系统不接管，LOR 拉通知栏时会掉进慢档。`2`：每个提交 fence 都带，会在 `perf_actuator` 里留脏条目，只作对照。 |
+| `PANVK_KBASE_FRAME_FENCE_DONE` | 0 | 和 `FRAME_FENCE=1` 一起用：上屏时等待都已完成（或没有等待，游戏先在 CPU 上等过）也给这一帧一个带标志的 fence，从单独的 KCPU 队列立即触发，让系统帧调度能看到每一帧（exp200，2026-12-15 加入）。锁 GPU / DDR 的链里原厂和我们都不被接管（2.69 §90），所以还没在锁频条件下测；要测须不锁频，并先用 2.56 的 kprobe 查立即触发的 fence 会不会在 `queueBuffer` 登记前回调、留下脏条目。 |
 | `PANVK_KBASE_WAIT_POLL` | 0 | 1：fence 等待者对提交自己的 sync file 先 `poll(fd, 0)`，未完成时直接 `poll()` 这些 fd 的 dup（最多 8 个，≤2 ms 一轮），不等事件线程转发。TOTK 三轮对照无差别；带它的回归 36 个 PASS（exp134）。在途数 16 时事件线程转发延迟 `hop_us` 74–96 µs，没有可省的空间（2.63 §6、§10） |
 | `PANVK_KBASE_GROUP_PRIORITY` | −1 | kbase 组优先级原值：0 高、1 中、2 低；−1 跟随 Vulkan |
 | `PANVK_G2_TIB_SIZE` | **65536**（2.55 起） | 覆盖 tile buffer 大小。0 为不覆盖，默认 32 KiB（2.14）。代码 0 的分支未核对 |

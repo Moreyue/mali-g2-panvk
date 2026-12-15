@@ -3323,8 +3323,9 @@ pan_kmod_kbase_sync_frame_fence_fd(const uint32_t *handles, unsigned count)
    }
    pthread_mutex_unlock(&ks_lock);
    int fd = seq ? kbase_csf_fence_fd(g, seq, true) : -1;
-   /* Finished already (or nothing to wait for): a flagged fence that is signaled at once. */
-   if (fd < 0 && (all_done || seq) && debug_get_option_kbase_frame_fence_done())
+   /* Every wait finished already (or none): a flagged fence that is signaled at once. A failed
+    * enqueue leaves the frame its own fence. */
+   if (fd < 0 && all_done && debug_get_option_kbase_frame_fence_done())
       fd = kbase_done_frame_fence_fd();
    return fd;
 }
