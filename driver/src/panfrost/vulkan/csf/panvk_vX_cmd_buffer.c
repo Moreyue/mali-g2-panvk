@@ -350,6 +350,11 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_barrier_skip_pairs, "PANVK_G2_BARRIER_SKIP_PAIRS", 
  * fragment subqueue when no fragment shader recorded since that wait was last deferred
  * touched global memory. Sizes what tracking buffer accesses could save (2.69 §86). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_noglobal, "PANVK_G2_SKIP_NOGLOBAL", 0)
+/* Measurement only, not safe: a deferred vertex/tiler (bit = site) or compute (bit = 8 + site)
+ * wait on the fragment subqueue is dropped instead of emitted at the sites set here
+ * (enum panvk_g2_lazy_site) when no fragment shader recorded before it touched global memory.
+ * Draws whose vertex shader reads textures and conditional rendering keep it (2.69 §87). */
+DEBUG_GET_ONCE_NUM_OPTION(g2_skip_clean_sites, "PANVK_G2_SKIP_CLEAN_SITES", 0)
 /* PANVK_G2_BARRIER_SB (debug.mesa.panvk.g2.barrier.sb), default 3, 0 turns it off. N > 0: a subqueue
  * that has to wait for another one at a barrier takes a token from a shared scoreboard entry
  * instead of waiting on the other's sync object, the way the vendor driver orders its queues
@@ -1088,6 +1093,43 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
                                        uint32_t i, uint32_t keep, unsigned site)
 {
    __typeof__(cmdbuf->state.g2_lazy) *lazy = &cmdbuf->state.g2_lazy;
+   const uint32_t frag_bit = BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT);
+
+   if ((lazy->mask[i] & ~keep & frag_bit) && !lazy->owed_frag && !lazy->keep_clean &&
+       (i == PANVK_SUBQUEUE_VERTEX_TILER || i == PANVK_SUBQUEUE_COMPUTE)) {
+      const bool vt = i == PANVK_SUBQUEUE_VERTEX_TILER;
+      const unsigned bit = (vt ? 0 : 8) + MIN2(site, PANVK_G2_LAZY_SITE_OTHER);
+
+      if ((debug_get_option_g2_skip_clean_sites() & BITFIELD_BIT(bit)) &&
+          (vt ? !lazy->fs_global_before : !lazy->cfs_g_before)) {
+         lazy->mask[i] &= ~frag_bit;
+         panvk_g2_rec_stat(PANVK_G2_REC_CLEAN_DROP + (vt ? 0 : 1));
+         if (vt) {
+            lazy->fs_storage_before = lazy->fs_global_before = false;
+            lazy->vt_any = lazy->mask[i] != 0;
+         } else {
+            lazy->cfs_w_before = lazy->cfs_g_before = false;
+         }
+         if (!lazy->mask[i]) {
+            /* Keep the visibility half of the barriers that deferred it. */
+            struct panvk_cache_flush_info cache_flush = lazy->flush[i];
+            lazy->flush[i] = (struct panvk_cache_flush_info){0};
+            if (!panvk_cache_flush_is_nop(&cache_flush)) {
+               struct cs_builder *fb = &cmdbuf->state.cs[i].builder;
+               struct cs_index flush_id = cs_scratch_reg32(fb, 0);
+               const bool sup = lazy->suppress;
+
+               lazy->suppress = true;
+               cs_move32_to(fb, flush_id, 0);
+               cs_flush_caches(fb, cache_flush.l2, cache_flush.lsc, cache_flush.others,
+                               flush_id, cs_defer(SB_IMM_MASK, SB_ID(IMM_FLUSH)));
+               cs_wait_slot(fb, SB_ID(IMM_FLUSH));
+               lazy->suppress = sup;
+            }
+         }
+      }
+   }
+
    uint32_t mask = lazy->mask[i] & ~keep;
 
    if (!mask)

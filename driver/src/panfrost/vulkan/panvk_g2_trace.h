@@ -84,6 +84,9 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_DRAW_FSGLOBAL = PANVK_G2_REC_CSF + 5,
    /* dispatches of PANVK_G2_REC_CSF + 0 whose awaited fragment work touched no global memory */
    PANVK_G2_REC_CSF_TEX_CLEAN,
+   /* PANVK_G2_SKIP_CLEAN_SITES: vertex/tiler, compute waits on the fragment subqueue dropped */
+   PANVK_G2_REC_CLEAN_DROP,
+   PANVK_G2_REC_CLEAN_DROP_CS,
    PANVK_G2_REC_COUNT,
 };
 

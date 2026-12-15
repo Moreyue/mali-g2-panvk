@@ -1638,13 +1638,14 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      rec[PANVK_G2_REC_VTF_SITE + 4] / secs, rec[PANVK_G2_REC_VTF_SITE + 5] / secs);
       panvk_g2_trace("recstat waitwhy per_s vsw=tex%.0f/fsw%.0f/fsg%.0f/none%.0f "
                      "csf=tex%.0f/fsw%.0f/fsg%.0f/none_w%.0f/none_ro%.0f draw_fsglobal=%.0f "
-                     "csf_tex_clean=%.0f",
+                     "csf_tex_clean=%.0f clean_drop=%.0f/%.0f",
                      rec[PANVK_G2_REC_VSW] / secs, rec[PANVK_G2_REC_VSW + 1] / secs,
                      rec[PANVK_G2_REC_VSW + 2] / secs, rec[PANVK_G2_REC_VSW + 3] / secs,
                      rec[PANVK_G2_REC_CSF] / secs, rec[PANVK_G2_REC_CSF + 1] / secs,
                      rec[PANVK_G2_REC_CSF + 2] / secs, rec[PANVK_G2_REC_CSF + 3] / secs,
                      rec[PANVK_G2_REC_CSF + 4] / secs, rec[PANVK_G2_REC_DRAW_FSGLOBAL] / secs,
-                     rec[PANVK_G2_REC_CSF_TEX_CLEAN] / secs);
+                     rec[PANVK_G2_REC_CSF_TEX_CLEAN] / secs, rec[PANVK_G2_REC_CLEAN_DROP] / secs,
+                     rec[PANVK_G2_REC_CLEAN_DROP_CS] / secs);
       panvk_g2_trace("irdstat per_s relax=%.0f keep=drain%.0f/waiter%.0f/other%.0f "
                      "pass=same%.0f/diff%.0f/nok%.0f/wb%.0f owed=%.0f/%.0f",
                      rec[PANVK_G2_REC_IRD_RELAX] / secs, rec[PANVK_G2_REC_IRD_KEEP_DRAIN] / secs,

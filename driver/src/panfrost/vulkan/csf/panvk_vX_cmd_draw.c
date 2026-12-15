@@ -5270,8 +5270,10 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
                                : lazy->fs_storage_before ? 1
                                : lazy->fs_global_before ? 2 : 3));
          }
+         lazy->keep_clean = vs->info.reads_images || cmdbuf->state.cond_render.enabled;
          panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER, 0,
                                                 PANVK_G2_LAZY_SITE_DRAW);
+         lazy->keep_clean = false;
       }
 
       panvk_g2_rec_stat(PANVK_G2_REC_DRAW);
