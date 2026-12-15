@@ -23,7 +23,7 @@ for spec in "$@"; do
     esac
   done
   t0=$(date +%s)
-  [ $hz != gov ] && sh $R/pinfreq.sh $hz 115 > /dev/null 2>&1 &
+  [ $hz != gov ] && sh $R/pinfreq.sh $hz 140 > /dev/null 2>&1 &
   TOTK_GPU_LIMIT_PAGES=${lim:-786432} sh $R/totkbench.sh $tag 60 40 "$envx" > $R/totkab-$label.out 2>&1 &
   sleep 62
   for i in 1 2 3 4 5; do

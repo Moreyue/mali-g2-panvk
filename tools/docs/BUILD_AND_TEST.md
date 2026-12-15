@@ -56,9 +56,11 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 先跑 `regress.sh`（当前 36 例），带上要测的开关；再逐轮跑游戏。TOTK 用 `totkab2.sh <hz> <标签>:<驱动>[:<属性>=<值>...]`，每轮 60 s 预热、5 次计数器采样、一张截图。
 - 每轮之后查 dmesg（只算链开始后的行，含 `CS FATAL`），有新错误就停。
 
+从 PC 用一条 `adb shell` 命令启动链时，命令行里不要同时出现 `totkab`、`totkbench`、`lorbench`（例如顺手 `cp totkab2.sh`）：链开头的 `pgrep -f` 会匹配到这条命令本身，报 “another chain is running” 后退出。
+
 提前停链：直接 TERM 链脚本时，它要等前台的子进程（`totkab2.sh`、`pinfreq.sh`）结束才会执行 `restore`。先列出它的子进程（`ps -A -o PID,PPID,ARGS`），TERM 子进程，再看日志末尾的 `CHAINN_DONE`、`props` 为空、频率恢复、游戏已退出。不要用 `pkill -f chainN.sh`：它也会匹配发命令的那个 shell。
 
-结果：`adb pull /data/local/tmp/mali-g2/sgtotk/cN tools/work/lor-if104/sgtotk/`（计数器 JSON 很小），截图要裁掉右侧约 15% 再看，原图看完删掉。
+结果：先 `su` 把 `sgtotk/cN` 复制到 `/data/local/tmp/` 下的临时目录并 `chmod`，再 `adb pull`（计数器 JSON 很小），用完删掉临时目录；截图要裁掉右侧约 15% 再看，原图看完删掉。
 
 ## 回归和单项测试
 
@@ -70,6 +72,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 - 每帧计数器：在仓库根目录跑 `python tools/analysis/perframe.py '<正则>' 标签=tools/work/lor-if104/sgtotk/cN/b1@<fps> ...`。GPU 占比：`tools/analysis/busy.py`。热度加权的指令构成：`tools/analysis/unitsrc.py`、`movsrc.py`（输入是 `PANVK_G2_FS_PROFILE` 加 `DUMP_BIN` 的结果）。
 - 主机回放：WSL clone 里 `ninja -C driver/build-host && python3 tools/build_helpers.py`（先把改动同步过去），然后 `tools/build/bin/replay_nir <nir> /root/o.bin`。`BIFROST_MESA_DEBUG=shaderdb` 打统计行（静态计数以它为准），`=shaders` 打 IR 和反汇编；编译器开关用环境变量（`PAN_G2_ISEL=...`）。TOTK 语料在 `tools/work/lor-if104/sgtotk/nir`（155 个片元、2 个顶点），SPIR-V 在 `sgtotk/spv`。`MALI_G2_REPLAY_MEDIUMP=1` 把 32 位浮点 ALU 都改成 16 位，用来查编码。
+- 从平板取二进制文件用 `adb exec-out 'su -c "cat ..."' > 文件`；`adb shell cat` 走终端，会把 `\n` 改成 `\r\n`。
 - v15 二进制反汇编：`python tools/v15_disasm.py <文件或目录> [最少字数]`。
 
 ## 属性名
