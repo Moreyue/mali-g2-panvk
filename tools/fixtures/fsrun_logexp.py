@@ -4,8 +4,10 @@ W, H = 64, 32
 d = open(sys.argv[1], 'rb').read()
 f32 = lambda v: struct.unpack('<f', struct.pack('<f', v))[0]
 def ulp(v):
+    """float32 ulp at v"""
     if not math.isfinite(v) or v == 0: return 0
-    return abs(math.nextafter(f32(v), math.inf) - f32(v))
+    b = struct.unpack('<I', struct.pack('<f', abs(v)))[0]
+    return struct.unpack('<f', struct.pack('<I', b + 1))[0] - struct.unpack('<f', struct.pack('<I', b))[0]
 worst = [0.0, 0.0, 0.0]; bad = 0
 for j in range(H):
     for i in range(W):
