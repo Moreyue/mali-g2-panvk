@@ -2416,9 +2416,18 @@ bi_lower_fexp2_32(bi_builder *b, bi_index dst, bi_index s0)
    max->sem = BI_SEM_NAN_PROPAGATE;
 }
 
+static bool bi_v15_table(bi_builder *b);
+static void bi_v15_table_to(bi_builder *b, bi_index dst, bi_index s0, unsigned table);
+
 static void
 bi_fexp_32(bi_builder *b, bi_index dst, bi_index s0, bi_index log2_base)
 {
+   if (bi_v15_table(b)) {
+      bool one = log2_base.type == BI_INDEX_CONSTANT && log2_base.value == fui(1.0f);
+      bi_v15_table_to(b, dst, one ? s0 : bi_fmul_f32(b, s0, log2_base), 2);
+      return;
+   }
+
    /* Scale by base, Multiply by 2*24 and convert to integer to get a 8:24
     * fixed-point input */
    bi_index scale = bi_fma_rscale_f32(b, s0, log2_base, bi_negzero(),
@@ -2465,9 +2474,31 @@ bi_lower_flog2_32(bi_builder *b, bi_index dst, bi_index s0)
    bi_fadd_f32_to(b, dst, x1, x2);
 }
 
+/* PAN_G2_ISEL bit 19: v15 has FLOG.f32 and FEXPF.f32, one SFU instruction each for log2 and
+ * exp2 (the vendor compiler's pow is FLOG, FMUL, FEXPF). v9-v14 build log2 from five
+ * instructions and exp2 from three (a fixed-point FEXP). They are encoded as FRCP.f32 with
+ * another opcode2 (va_pack). */
+static bool
+bi_v15_table(bi_builder *b)
+{
+   return b->shader->arch >= 15 && (pan_g2_isel() & 524288);
+}
+
+static void
+bi_v15_table_to(bi_builder *b, bi_index dst, bi_index s0, unsigned table)
+{
+   bi_instr *I = bi_frcp_f32_to(b, dst, s0);
+   I->v15_table = table;
+}
+
 static void
 bi_flog2_32(bi_builder *b, bi_index dst, bi_index s0)
 {
+   if (bi_v15_table(b)) {
+      bi_v15_table_to(b, dst, s0, 1);
+      return;
+   }
+
    bi_index frexp = bi_frexpe_f32(b, s0, true, false);
    bi_index frexpi = bi_s32_to_f32(b, frexp);
    bi_index add = bi_fadd_lscale_f32(b, bi_imm_f32(-1.0f), s0);

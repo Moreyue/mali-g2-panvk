@@ -1395,6 +1395,12 @@ bi_pack_valhall(bi_context *ctx, struct util_dynarray *emission)
                encoded &= ~(UINT64_C(7) << 30);
                encoded |= ((uint64_t)opcode2 << 31) | (UINT64_C(3) << 51);
             }
+            /* FLOG.f32 / FEXPF.f32: FRCP.f32's layout, opcode2 (bits 16-20) 16 / 17
+             * in place of FRCP_F32 (0). */
+            if (I->op == BI_OPCODE_FRCP_F32 && I->v15_table) {
+               encoded &= ~(UINT64_C(0x1f) << 16);
+               encoded |= (uint64_t)(I->v15_table == 1 ? 16 : 17) << 16;
+            }
             hex = encoded;
          }
          util_dynarray_append(emission, hex);

@@ -714,6 +714,10 @@ typedef struct {
           * (va_fuse_fclamp()), 2 the minimum and 3 the maximum of three values
           * (va_fuse_minmax3()) */
          uint8_t fclamp;
+         /* FRCP.f32 on v15 only: 1 is FLOG.f32 (log2), 2 FEXPF.f32 (exp2 of a float),
+          * the single-instruction forms of the same table (opcode2) group, which v9-v14
+          * don't have. See bi_v15_flog2() and PAN_G2_ISEL bit 19. */
+         uint8_t v15_table;
       };
 
       struct {
