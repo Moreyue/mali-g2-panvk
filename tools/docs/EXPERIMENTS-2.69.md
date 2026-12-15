@@ -216,6 +216,6 @@ Policy marker: biblioklept
 89. **锁频下 GPU 空闲多出的部分不是驱动的 CPU 开销**（chain260 / 261，exp192 / exp198 对原厂，`sgtotk/c260`、`c261`，238.74 MHz、DDR 2750，观察轮，不设开关；dmesg 0，库已还原）。
    - 按时钟算，每帧 GPU 空闲（时钟 / fps − `GPU_ACTIVE`）我们约 3.8M 周期、原厂约 2.8M（c255），和 `GPU_ACTIVE` 的差距（约 0.9M）一样大。
    - chain260 的 ftrace（`mali_gpu_active_cycle_counter`、mali kcpu fence、游戏线程调度，每轮 4 s）：GPU 空闲时间几乎全落在游戏录制线程 `Thread-9` 运行的时候（我们 19.2 / 17.7 ms/帧，原厂 13.4 / 16.5）。schedstat（28 s）：`Thread-9` 每帧 CPU 我们 43.6 / 47.1 ms，原厂 37.5 / 39.0。我们每秒建 206–220 个 kcpu fence（每次带 signal 的提交都建 sync file），原厂 23–34 个。
-   - chain261 的调用链 profile（`Thread-9`，cpu-clock 4000 Hz，10 s）：两边线程 CPU 每秒都是 0.708 s（忙约 71%），按库分：游戏 `libmain` 0.415 对 0.383 s/s，libc（几乎全是 memmove）0.198 对 0.230，驱动（`libvulkan_panfrost.so` 对 `libGLES_mali.so`）0.067 对 0.066，内核 0.020 对 0.020。`libmain` 里一半以上是一个三方合并循环（新数据和旧快照逐 8 字节比较，不同的写进目标，`+1e0c64`–`+1e0c84`），按时间推进而不是按帧。
-   - 结论：游戏线程每秒的工作量和驱动无关，帧长了每帧摊到的 CPU 就多，“`Thread-9` 每帧多 6–7 ms”是帧率低的结果，不是原因。驱动在这个线程上的 CPU 和原厂相当（每帧 3.7 对 3.2 ms，差在帧长）。fps 差距还是跟着 GPU 时间走；GPU 快了，空闲也会跟着少（§86 q1 那轮每帧空闲约 3.2M，b 约 3.4–4.0M）。CPU 侧这条线不再查；每次提交都建 sync file 的开销包含在驱动那 3.7 ms 里，没有单独的收益。
+   - chain261 的调用链 profile（`Thread-9`，cpu-clock 4000 Hz，10 s）：两边线程 CPU 每秒都是 0.708 s（忙约 71%），按库分：游戏 `libmain` 0.415 对 0.383 s/s，libc（几乎全是 memmove）0.198 对 0.230，驱动（`libvulkan_panfrost.so` 对 `libGLES_mali.so`）0.067 对 0.066，内核 0.020 对 0.020。`libmain` 里一半以上是一个三方合并循环（新数据和旧快照逐 8 字节比较，不同的写进目标，`+1e0c64`–`+1e0c84`）。按帧算，这个循环除一条指令外各 PC 的时间两边相等，memmove 也相等（10.45 对 10.47 ms/帧），多出的约 5.2 ms/帧几乎全在循环头 `+1e0c64`（10.25 对 5.01 ms/帧），是读内存的停顿。
+   - 结论（§90 修正）：两边每帧的工作量相同，`Thread-9` 每帧多出的 CPU 时间集中在合并循环的读停顿上，不是“帧长了摊得多”。驱动 API 本身在这个线程上的 CPU 和原厂相当（每帧 3.7 对 3.2 ms）。每次提交都建 sync file 的开销包含在这 3.7 ms 里，没有单独的收益。
 
