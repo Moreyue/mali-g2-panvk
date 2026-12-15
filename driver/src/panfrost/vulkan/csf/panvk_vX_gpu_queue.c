@@ -1636,7 +1636,7 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      rec[PANVK_G2_REC_VTF_SITE] / secs, rec[PANVK_G2_REC_VTF_SITE + 1] / secs,
                      rec[PANVK_G2_REC_VTF_SITE + 2] / secs, rec[PANVK_G2_REC_VTF_SITE + 3] / secs,
                      rec[PANVK_G2_REC_VTF_SITE + 4] / secs, rec[PANVK_G2_REC_VTF_SITE + 5] / secs);
-      panvk_g2_trace("waitwhy per_s vsw=tex%.0f/fsw%.0f/fsg%.0f/none%.0f "
+      panvk_g2_trace("recstat waitwhy per_s vsw=tex%.0f/fsw%.0f/fsg%.0f/none%.0f "
                      "csf=tex%.0f/fsw%.0f/fsg%.0f/none_w%.0f/none_ro%.0f draw_fsglobal=%.0f",
                      rec[PANVK_G2_REC_VSW] / secs, rec[PANVK_G2_REC_VSW + 1] / secs,
                      rec[PANVK_G2_REC_VSW + 2] / secs, rec[PANVK_G2_REC_VSW + 3] / secs,
