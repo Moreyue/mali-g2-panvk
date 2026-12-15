@@ -2477,7 +2477,7 @@ bi_lower_flog2_32(bi_builder *b, bi_index dst, bi_index s0)
 /* PAN_G2_ISEL bit 19: v15 has FLOG.f32 and FEXPF.f32, one SFU instruction each for log2 and
  * exp2 (the vendor compiler's pow is FLOG, FMUL, FEXPF). v9-v14 build log2 from five
  * instructions and exp2 from three (a fixed-point FEXP). They are encoded as FRCP.f32 with
- * another opcode2 (va_pack). */
+ * another opcode2 (va_pack). The same bit uses FSQRT.f32 for rcp(rsq(x)). */
 static bool
 bi_v15_table(bi_builder *b)
 {
@@ -3396,12 +3396,20 @@ bi_emit_alu(bi_builder *b, nir_alu_instr *instr)
          bi_frsq_to(b, sz, dst, s0);
       break;
 
-   case nir_op_frcp:
+   case nir_op_frcp: {
+      /* NIR lowers sqrt(x) to rcp(rsq(x)); v15 has FSQRT.f32 (bit 19 as for FLOG). */
+      nir_alu_instr *rsq = nir_def_as_alu_or_null(instr->src[0].src.ssa);
+      if (sz == 32 && bi_v15_table(b) && rsq && rsq->op == nir_op_frsq &&
+          rsq->def.bit_size == 32 && rsq->def.num_components == 1) {
+         bi_v15_table_to(b, dst, bi_alu_src_index(b, rsq->src[0], 1), 3);
+         break;
+      }
       if (sz == 32 && b->shader->quirks & BIFROST_NO_FP32_TRANSCENDENTALS)
          bi_lower_frcp_32(b, dst, s0);
       else
          bi_frcp_to(b, sz, dst, s0);
       break;
+   }
 
    case nir_op_uclz:
       bi_clz_to(b, sz, dst, s0, false);
