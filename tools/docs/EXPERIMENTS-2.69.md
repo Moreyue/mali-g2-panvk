@@ -154,3 +154,9 @@ Policy marker: biblioklept
    - `385e19a`：位 19 也把 rcp(rsq(x)) 编成 `FSQRT.f32`（opcode2 7）。主机回放 fs-109 384 → 371（含 FLOG / FEXPF），fs-5 804 → 800，编码通过。`fsrun_logexp` 改为输入在 float 里精确、四路（log2、exp2、pow、sqrt）分别按 ULP 比对。**还没上机**：exp190 不含这一步。
    - chain250（exp190，`isel=655615`）跑完回归 36/0 和两轮预热（w0 18.05 fps，wf 17.59 fps，`skipped` 0）后按用户要求停止，没有对比轮。还原已核对：库、属性、频率、dmesg 0。
    - 下一步：带 FSQRT 出新包，先 `fsrun_logexp` 验数值，再重跑 chain250。
+78. **位 19 上机验证并改为默认**（2026-12-15，exp191，chain251，`sgtotk/c251`）。
+   - 数值（`device/logexp.sh`）：开位 19 时 `fsrun_logexp` 的输出和原厂驱动逐字节相同（log2 1.8、exp2 0.6、pow 5.4、sqrt 0.6 ulp，0 坏像素）；默认路径 sqrt 1.4 ulp。注意取二进制结果要用 `adb exec-out`：`adb shell cat` 会把 `\n` 改成 `\r\n`，第一次看起来三份结果全错。
+   - 238.74 MHz、DDR 2750，回归 36/0，10 轮 `skipped` 全 0，dmesg 0。fps：b 17.88 / 17.42 / 16.86 / 17.55（17.43），f 18.30 / 17.85 / 17.05 / 17.55（17.69，+1.5%）。
+   - 每帧（4 轮平均）：`GPU_ACTIVE` 998 万 → 990 万（−0.8%），发射 1.448 亿 → 1.422 亿（−1.8%），SFU 203 万 → 189 万（−7%），CVT 2247 万 → 2208 万。各轮之间约 ±2%，单看 `GPU_ACTIVE` 不显著，但发射和 SFU 每对都降，数值又和原厂一致，所以改为默认：`PAN_G2_ISEL` 131327 → **655615**（exp192）。
+   - 本轮几次 `gpu_mhz` 报 254–288：开头一段时间频率还没锁住，属轮间噪声的一部分。
+

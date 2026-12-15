@@ -23,7 +23,7 @@ Policy marker: biblioklept
 | `EXEC_ISSUE_SLOT_ANY` | 114–115 | 146–149 | 发射槽，每 1 M 约值 0.026 M GPU 周期（2.69 §74） |
 | `EXEC_INSTR_CVT` | 13.1–13.3 | 22.7–23.1 | 多出最多：`MOV`（纹理 staging 向量）、分支、`FMIN` / `FMAX` |
 | `EXEC_INSTR_FMA` | 27.0–27.2 | 29.6–30.1 | |
-| `EXEC_INSTR_SFU` | 1.42–1.43 | 2.05–2.08 | 超越函数展开，位 19 针对这一项 |
+| `EXEC_INSTR_SFU` | 1.42–1.43 | 2.05–2.08 | 超越函数展开；位 19（exp192 起默认）降到约 1.9 |
 | `EXEC_INSTR_DIVERGED` | 1.24–1.27 | 2.26–2.27 | 分支发散多 |
 | `EXEC_STARVE_ICACHE` | 5.6–5.7 | 8.1–8.3 | |
 | `ATTR_ISSUE` | 0.99–1.0 | 2.66–2.69 | 没进 FAU 的 UBO 读（`LD_PKA`） |
@@ -33,15 +33,15 @@ Policy marker: biblioklept
 
 纹理消息数两边相当。差距约 1.2 M 周期的拆分（2.69 §68）：片元迭代器 +0.36 M，tiler 加 compute +0.26 M，迭代器重叠少 +0.32 M，无迭代器时段 +0.27 M。前两项是 shader 工作量，发射槽差约 30 M，按单价约合 0.8 M（§74）；后两项是队列串行化，上限约 +19%（§69），合法去掉要按地址范围跟踪资源，暂不做（§71）。
 
-**驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73）。
+**驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78）。
 
-**平板上的驱动**：`drv/exp189`（当前默认值）、`drv/exp190`（exp189 加 FLOG / FEXPF 的位 19，没有 FSQRT）。LOR 驱动槽没有换成 exp189，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
+**平板上的驱动**：`drv/exp191`（exp192 之前的默认值，开位 19 即等于 exp192），exp192 构建中。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：`PAN_G2_ISEL` 位 19（默认关）用 v15 的单条 `FLOG.f32` / `FEXPF.f32` / `FSQRT.f32`，原厂的 pow 就是 `FLOG`、`FMUL`、`FEXPF`。FLOG / FEXPF 上机数值已验，FSQRT（`385e19a`）还没上机；chain250 只跑了回归和预热就停了（2.69 §76、§77）。
+**进行中**：chain252（`device/chains/chain252.sh`）：先用当前驱动采一份片元热度和二进制（prof178 是旧默认值的），再在 238.74 MHz 下测 `PAN_G2_UNROLL=1`。依据：热 shader `3a73c962`（prof178 片元采样 6%）是展开后的边缘搜索循环，每个提前退出的出口写一条 `MOV_IMM`，再连过最多 8 条无条件 `BRANCH` 才到汇合点；2.69 §14 的“无收益”是 412.8 MHz 下测的，不算数。
 
 ## 2. 下一步
 
-1. 带 FSQRT 出新包，`fixtures/fsrun_logexp` 验数值，重跑 chain250（238.74 MHz，b / f 轮换）。有收益就把位 19 加进 `PAN_G2_ISEL` 默认值。
+1. 跑完 chain252，按结果决定 `PAN_G2_UNROLL` 默认值；用新的热度数据重排编译器方向。
 2. 编译器，按上表从大到小：CVT 里的 `MOV`（纹理 staging 向量没有和来源放在一起；“先放向量”的寄存器分配试过，没用，2.69 §76），分支发散（原厂拍平得更多），`TEX_DUAL`（原厂把同坐标的两次采样合成一条；Mesa 的 `bi_opt_fuse_dual_texture` 只管 Bifrost），没进 FAU 的 UBO 读（`PAN_G2_FAU_SLOTS` 大于 64 时在 TOTK 里缺页，先离线查清再上机）。所有编译器改动都在 238.74 MHz 下量。
 3. LOR 用当前默认复测一次（MEDIUMP 之后没测过；LOR 的 SPIR-V 没有 `RelaxedPrecision`，预期不变）。
 4. 队列串行化（+19% 上限）留到编译器这条线做完。
