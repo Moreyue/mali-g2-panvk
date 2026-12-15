@@ -177,4 +177,8 @@ Policy marker: biblioklept
    - 上机数值检查（`device/txdual.sh`）：`fsrun_tx_dual`（全读、部分读、`textureLod 0`、bias）和 `fsrun_tx_dual2`（8 分量全读、16 位、cube、shadow），开位 20 后输出与默认逐字节相同；纹理指令 6 → 3、8 → 4，总指令 39 → 32、80 → 70（坐标的搬运也少了）。
    - TOTK A/B（chain254，exp193，238.74 MHz，d = `PAN_G2_ISEL=1704191`，`sgtotk/c254`）：带 d 的回归 36/36，10 轮 `skipped` 全 0，dmesg 0，标题画面正常。按每个 quad 算：发射 −0.55%，CVT −1.7%（4 对都降），纹理消息 flit 约 −3%，但 `GPU_ACTIVE` −0.03%、`FRAG_ACTIVE` −0.3%，GPU 时间没变。fps b 17.99 / 18.01 / 17.85 / 17.53（17.85），d 17.29 / 17.26 / 17.95 / 17.30（17.45）；每帧 GPU 时间相同而 d 每秒忙得少，像是噪声，但也不是收益。
    - 结论：位 20 保持默认关。TOTK 标题画面不受纹理发射限制，省下的发射换不成 GPU 时间。
+82. **VT←FRAG 等待在 draw 处的首要原因（“顶点 shader 有全局写”）是什么写**（离线，`sgtotk/spv`）。
+   - TOTK 的 107 个顶点 shader 里有 22 个带 `OpAtomicIAdd`，全部写 set 0 binding 22；片元 shader 123 个里有 12 个带原子写，其中 8 个写 binding 22，4 个写 binding 21。
+   - 这是转译器的故障记录：对计数器原子加 1，返回值小于 64 时再写一条记录（`0-0ce1977f` 第 775 行起）。顶点和片元 shader 原子写的是同一个计数器，应用的屏障要求片元的写先于顶点的写完成，返回的序号因此可观察。
+   - 结论：draw 处这条等待（§71 每秒约 280–380 次）驱动不能合法去掉；它依赖的是计数器和记录的内容，按地址范围跟踪也去不掉。剩下的 begin / signal / end 处的等待见 §71。这条线（VT←FRAG，上限 −8.5% `GPU_ACTIVE`）就此关闭。
 
