@@ -37,7 +37,7 @@ Policy marker: biblioklept
 
 **平板上的驱动**：`drv/exp192`（当前默认值）、`drv/exp193`（另有 `PAN_G2_ISEL` 位 20 = `TEX_DUAL`，默认关）、`drv/exp198`（HEAD 1d3e3cc 的构建，默认值同 exp192，WSL 里留有未剥符号的 `/root/unstripped-exp198.so`，做 simpleperf 符号化用）。HEAD 之后另有 exp199 的内存诊断行（`recstat memalloc / memmap / memsync`）和 exp200 的 `PANVK_KBASE_FRAME_FENCE_DONE`（默认 0），默认行为不变，平板上已删。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：无。最近：UBO 推送在 GPU 满载时值约 6%，默认 7 保持（§88）；锁频下 GPU 空闲时间落在游戏录制线程 `Thread-9` 运行时，但它每帧的运行时间跟着帧长走（忙占比钉在约 70%，CPU 频率跟负载），不是独立的 CPU 开销（§89–§91）；只去掉 VT←FRAG 等待（不安全的测量开关）就到原厂帧率（§91）。同一驱动不同轮的比较可以除以 `FRAG_QUADS_RAST`（各轮场景差到 3.5%）；对原厂要按帧比，原厂的 prepass 会多光栅化约 15% 的 quad。
+**进行中**：无。最近：UBO 推送在 GPU 满载时值约 6%，默认 7 保持（§88）；锁频下 GPU 空闲时间落在游戏录制线程 `Thread-9` 运行时，但它每帧的运行时间跟着帧长走（忙占比钉在约 70%，CPU 频率跟负载），不是独立的 CPU 开销（§89–§91）；只去掉 VT←FRAG 等待（不安全的测量开关）就接近原厂帧率（§91，和 §70 / §86 同一结果）；`Thread-9` 每帧不在 CPU 上的时间是新的度量，差距约 3 ms / 帧，放大约 3 倍成帧长。同一驱动不同轮的比较可以除以 `FRAG_QUADS_RAST`（各轮场景差到 3.5%）；对原厂要按帧比，原厂的 prepass 会多光栅化约 15% 的 quad。
 
 ## 2. 下一步
 
