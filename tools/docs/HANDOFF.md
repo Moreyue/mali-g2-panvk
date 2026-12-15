@@ -37,12 +37,12 @@ Policy marker: biblioklept
 
 **平板上的驱动**：`drv/exp192`（当前默认值）、`drv/exp193`（默认同 exp192，另有 `PAN_G2_ISEL` 位 20 = `TEX_DUAL`，默认关）。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：chain254（`device/chains/chain254.sh exp193`）：TOTK 238.74 MHz 下 `PAN_G2_ISEL=1704191`（默认加位 20）的 A/B。数值检查已过（2.69 §81）。比较时发射、指令数除以 `FRAG_QUADS_RAST`：各轮场景差到 3.5%（§80）。
+**进行中**：无。最近两项：`PAN_G2_UNROLL=1` 和 `TEX_DUAL`（`PAN_G2_ISEL` 位 20）都没有降低 TOTK 每个 quad 的 GPU 时间（2.69 §80、§81），保持默认关。比较时发射、指令数除以 `FRAG_QUADS_RAST`：各轮场景差到 3.5%。
 
 ## 2. 下一步
 
-1. 看 chain254：位 20 若每 quad 的发射或 `GPU_ACTIVE` 降、画面正常、无 fault，就把 `PAN_G2_ISEL` 默认改成 1704191。`PAN_G2_UNROLL` 已定为 0（§80）。
-2. 编译器，按上表从大到小：CVT 里的 `MOV`（纹理 staging 向量没有和来源放在一起；“先放向量”的寄存器分配试过，没用，2.69 §76），写常数的 `MOV_IMM`（prof192 热度加权 4.05%）和给 `TEX_SINGLE` 凑坐标的 `MOV`（2.54%，§79），分支发散（原厂拍平得更多），没进 FAU 的 UBO 读（`PAN_G2_FAU_SLOTS` 大于 64 时在 TOTK 里缺页，先离线查清再上机）。所有编译器改动都在 238.74 MHz 下量。
+1. 发射少了不一定省 GPU 时间：位 19 发射 −1.8% 换来 `GPU_ACTIVE` −0.8%，位 20 发射 −0.55% 换来 0。下一项先找出片元阶段实际卡在哪里（`FRAG_ACTIVE` 对发射、纹理、LS 的占比），再挑编译器目标。prof192 静态加权的 `MOV_IMM` 4.05% 多半不执行（如 `BLEND` 之后那条），不算目标；`PAN_G2_ISEL` 位 9 回放静态 +49 条，不做。
+2. 编译器，按上表从大到小：CVT 里的 `MOV`（纹理 staging 向量没有和来源放在一起；“先放向量”的寄存器分配试过，没用，2.69 §76），给 `TEX_SINGLE` 凑坐标的 `MOV`（2.54%，§79），分支发散（原厂拍平得更多），没进 FAU 的 UBO 读（`PAN_G2_FAU_SLOTS` 大于 64 时在 TOTK 里缺页，先离线查清再上机）。所有编译器改动都在 238.74 MHz 下量。
 3. LOR 用当前默认复测一次（MEDIUMP 之后没测过；LOR 的 SPIR-V 没有 `RelaxedPrecision`，预期不变）。
 4. 队列串行化（+19% 上限）留到编译器这条线做完。
 

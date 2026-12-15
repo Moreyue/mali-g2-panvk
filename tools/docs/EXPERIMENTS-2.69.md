@@ -175,5 +175,6 @@ Policy marker: biblioklept
    - 实现：`pan_nir_g2_fuse_tex_dual`（`pan_nir_lower_tex.c`）在 `bifrost_compile_shader_nir` 里 GCM 之后、常量标量化之前运行，所以 `replay_nir` 也能测。它在已 lower 的 NIR 上找同块、同操作、同 `backend_flags`、同坐标、narrow 字为 0 的两次取样；常量层号走 narrow 字的数组纹理不合并（narrow 字为 0 也可能是层 0）。bi 里仍是 `TEX_SINGLE`，多一个 `tex_dual_comps`，寄存器数和打包按它算。8 个寄存器的结果超过 `SPLIT`、`STORE`、`LOAD` 的 4 个寄存器上限，所以 `bi_emit_split_i32` 放宽到 8，spill 的存按 4 个寄存器一段，取按每个源单独取，spill 对齐 5–7 个寄存器的取整到 8。
    - 回放（TOTK 语料 155 个片元 + 2 个顶点）：默认 ISEL 下二进制和 HEAD 逐字节相同；开位 20 全部通过，指令 62780 → 62725。`fs-35` 273 → 254，`fs-113` 476 → 491、`fs-63` 1000 → 1014（8 寄存器结果让 spill 变多）。语料里同坐标取样对 151 个，109 个同块可合，41 个跨块。
    - 上机数值检查（`device/txdual.sh`）：`fsrun_tx_dual`（全读、部分读、`textureLod 0`、bias）和 `fsrun_tx_dual2`（8 分量全读、16 位、cube、shadow），开位 20 后输出与默认逐字节相同；纹理指令 6 → 3、8 → 4，总指令 39 → 32、80 → 70（坐标的搬运也少了）。
-   - TOTK A/B：chain254 进行中。
+   - TOTK A/B（chain254，exp193，238.74 MHz，d = `PAN_G2_ISEL=1704191`，`sgtotk/c254`）：带 d 的回归 36/36，10 轮 `skipped` 全 0，dmesg 0，标题画面正常。按每个 quad 算：发射 −0.55%，CVT −1.7%（4 对都降），纹理消息 flit 约 −3%，但 `GPU_ACTIVE` −0.03%、`FRAG_ACTIVE` −0.3%，GPU 时间没变。fps b 17.99 / 18.01 / 17.85 / 17.53（17.85），d 17.29 / 17.26 / 17.95 / 17.30（17.45）；每帧 GPU 时间相同而 d 每秒忙得少，像是噪声，但也不是收益。
+   - 结论：位 20 保持默认关。TOTK 标题画面不受纹理发射限制，省下的发射换不成 GPU 时间。
 
