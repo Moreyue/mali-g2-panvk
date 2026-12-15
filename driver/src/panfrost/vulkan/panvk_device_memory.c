@@ -11,6 +11,7 @@
 #include "panvk_device.h"
 #include "panvk_device_memory.h"
 #include "panvk_entrypoints.h"
+#include "panvk_g2_trace.h"
 
 #include "pan_props.h"
 
@@ -230,6 +231,12 @@ panvk_AllocateMemory(VkDevice _device,
 
    *pMem = panvk_device_memory_to_handle(mem);
 
+   /* Diagnostics: which memory types the application maps and reads back (2.69 §90). */
+   if (panvk_g2_diagnostics)
+      panvk_g2_trace("recstat memalloc type=%u size=%" PRIu64 " export=%d import=%d",
+                     pAllocateInfo->memoryTypeIndex, (uint64_t)pAllocateInfo->allocationSize,
+                     can_be_exported, fd_info != NULL);
+
    return VK_SUCCESS;
 
 err_return_va:
@@ -372,6 +379,11 @@ panvk_MapMemory2KHR(VkDevice _device, const VkMemoryMapInfoKHR *pMemoryMapInfo,
    mem->addr.host = addr;
    *ppData = (char *)addr + offset;
 
+   if (panvk_g2_diagnostics)
+      panvk_g2_trace("recstat memmap type=%u bo=%" PRIu64 " off=%" PRIu64 " len=%" PRIu64,
+                     mem->vk.memory_type_index, (uint64_t)mem->bo->size, (uint64_t)offset,
+                     (uint64_t)size);
+
    return VK_SUCCESS;
 }
 
@@ -410,6 +422,12 @@ sync_memory_ranges(struct panvk_device *device, uint32_t memoryRangeCount,
          continue;
 
       VK_FROM_HANDLE(panvk_device_memory, memory, r->memory);
+
+      if (panvk_g2_diagnostics)
+         panvk_g2_trace("recstat memsync %s type=%u bo=%" PRIu64 " len=%" PRIu64,
+                        type == PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH ? "flush" : "inval",
+                        memory->vk.memory_type_index, (uint64_t)memory->bo->size,
+                        (uint64_t)vk_device_memory_range(&memory->vk, r->offset, r->size));
 
       pan_kmod_queue_bo_map_sync(
          memory->bo, r->offset, (char *)memory->addr.host + r->offset,
