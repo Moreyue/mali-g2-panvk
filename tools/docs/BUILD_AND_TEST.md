@@ -94,6 +94,8 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - **换驱动库会让 LOR 管线缓存失效。** exp42 和 exp55 不能交错跑，要分块，每块先预热。只改编译器 key 的构建（PD、FC）可以交错（2.20）。
 - **锁 GPU 频率，并注意 CPU 调频。** 不锁频时，单轮帧率主要取决于 GPU 和 CPU 簇（policy4）的调频状态。LOR 分快、慢两种状态，A/B 要按状态分组（2.20）。`gpufreq_usage` 那一行不动，只说明 GPU 没下电，不是原因（2.20）。锁定用 `gpufreq_core` 的 979.2 MHz。`gpufreq_top` 的 sysfs 标称值不能直接当频率用（2.14）。
 - **锁 DDR 频率。** `LOR_DDR=1 sh lorbench.sh …` 在这一轮里把 `ddr_devfreq` 的 `min_freq` 抬到最高档，结束后恢复。不锁时 DDR 在 4200–9600 MHz 之间跳，我们和原厂的每帧 GPU 时间都跟着变 13–16%，比大多数开关的效果大（2.26）。链脚本被 `kill -9` 时不会恢复，要手工写回 836000000。
+- **对原厂按帧比，不按 quad 比。** 原厂的 HSR prepass 多光栅化约 15% 的 quad，片元线程数却相同；按 `FRAG_QUADS_RAST` 归一会把差距放大。同一驱动不同轮之间可以除以 quad 数（2.69 §85）。
+- **新加的诊断统计行要以 `recstat` 等已放行的前缀开头。** `PANVK_G2_TRACE_AFTER_S` 生效时，trace 文件只收固定前缀的统计行（`panvk_g2_trace.c`），别的行在采样窗口前就被丢了（2.69 §85）。
 - **计数器按每帧或每三角形归一。** 每帧 GPU_ACTIVE 和 ITER_FRAG_ACTIVE 的重复性在 2% 以内（2.14）。不同场景之间要先归一（2.12、2.17）。
 - **后台 GPU 负载。** 平板空闲时 Wallpaper Engine（`io.wallpaperengine.weclient`）一直在用 GPU。计数器要覆盖整个采样窗口，并减去空闲基线。壁纸被遮住时停止，Settings 在前台空抓 GPU_ACTIVE 约 200 万（2.13）。LOR 全屏时不受影响（2.13）。
 - **合成测试的限制。** `vulkan_tiles` 的 tiles.frag 适合做 pass 耗时对照，不能用来判断 shader 质量（2.16）。`tilescnt.sh` 每秒的片元线程只有满屏的约 3%，写回也可能被 CRC 跳过（2.16）。抓计数器要让负载覆盖整个窗口（2.13）。
