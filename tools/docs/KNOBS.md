@@ -158,6 +158,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PAN_G2_BDA_PUSH` | **5**（2.55 起） | push constant 指针常量预载进 FAU：位 0 片元、位 1 顶点、位 2 允许分支里的读取（只限无条件读取的首尾字节之间），位 3 去掉这个范围限制（只用于测量）。会写内存的 shader 不提升。LOR 锁 DDR 后 `=5` 是 −7.1%（2.28，范围规则之前测的）；旧值和分支外读取已修（2.37）。配套的屏障加宽只在建过 `SHADER_DEVICE_ADDRESS` buffer 的设备上生效（2.58） |
 | `PANVK_G2_BDA_WIDEN_TRACK` | **1**（2.63 起，`ea91cc8`） | 屏障加宽只在源可能写到被预载 buffer 时做：设备记粘性标志 `g2_ubo_storage_seen`，transfer 按目标用途（`g2_xfer_dst`）判断，compute 和写内存的片元 shader 同理。`bufwstat` 行有 `ubobufs=`。属性 `debug.mesa.panvk.g2.bda.widen.track`，回退设 0（2.63 §2、§14） |
 | `PANVK_G2_BDA_WIDEN_ALWAYS` | 0 | 1 = 屏障加宽对所有设备生效（2.58 之前的行为），只用于对照 |
+| `PANVK_G2_SKIP_NOGLOBAL` | 0（exp196 起，只用于测量，**不安全**） | 位 0：上次延后 VT←FRAG 以来录的片元 shader 都没碰全局内存时，屏障处丢掉这条等待；位 1：COMPUTE←FRAG 同理。238.74 MHz 下各 −4.7% / −5.1% `GPU_ACTIVE`（2.69 §86） |
 | `PAN_G2_UBO_PUSH` | **7**（2.69 起，之前 1） | 句柄和偏移都是常量的 32 位 `load_ubo` 改成 FAU 提升字，每个 draw 由命令流从绑定的 buffer 拷贝。位 0 片元、位 1 顶点、位 2 写内存的 shader 也做（UBO 对 shader 只读，同一 draw 里写同一块内存是数据竞争）。2.60 记的旧位 2 是另一个含义，已撤 |
 | `PAN_G2_LINK_VARY` | 0 | 1：VS 和 FS 一起编译时删掉 FS 不读的 VS 输出（进编译器缓存 key）。LOR 上帧时间不变（2.22） |
 | `PAN_G2_GCM_VN` | **4**（2.55 起） | 位 0 片元、位 1 其它阶段：`bi_optimize_late` 里的 `nir_opt_gcm` 打开值编号，兄弟块里相同的值合并到最近的公共支配块（进编译器缓存 key）。LOR 每帧 GPU_ACTIVE −8.3%，TOTK 未测（2.25） |

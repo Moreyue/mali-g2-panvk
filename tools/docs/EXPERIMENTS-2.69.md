@@ -198,4 +198,10 @@ Policy marker: biblioklept
    - `waitwhy`（chain256，每秒，三段平均）：draw 处因顶点 shader 写内存而发出的 VT←FRAG 等待约 278，其中被等的片元工作写过内存 19、只读过全局内存 112、没碰全局内存 143；顶点 shader 同时读纹理的 0。遇到延后 COMPUTE←FRAG 等待的 dispatch 约 291，其中计算 shader 采样纹理 157、片元写过内存 115、只读过全局内存 11、都没有 7（计算 shader 都写内存）。片元 shader 碰全局内存的 draw 每秒约 800。exp194 的 chain255 诊断轮没有这一行（trace 文件只放行固定前缀的统计行），exp195 改成以 `recstat waitwhy` 开头。
    - 可收紧的部分：VT 侧约一半（143 / 278）的 draw 处等待，被等的片元工作只经 UBO / 纹理读内存。去掉它们要先确认顶点 shader 写的缓冲没有被这些片元 shader 当 UBO / texel buffer 读（WAR），也就是按地址比较；而且 draw 处只占 VT←FRAG 发出点的约三分之一（其余在 render pass 开始 390、signal 248、命令缓冲结束 250），§71 的 split 实验说明等待会挪到后面的发出点。计算侧 94% 是采样纹理或片元写过内存，前者要知道采样的图像是不是被等 pass 的附件。
    - LOR（`LOR_DDR=1`，exp194）：59.99 / 59.98 fps，封顶，画面正常。
+86. **只丢“干净”的等待也值约 5%，各占全部的四到五成**（chain257，exp196，`sgtotk/c257`，238.74 MHz、DDR 2750，窗口内 `skipped` 全 0，dmesg 0，库已还原）。
+   - 测量用开关 `PANVK_G2_SKIP_NOGLOBAL`（不安全，默认 0）：位 0 在屏障处丢掉 VT←FRAG，条件是上次延后这条等待以来录的片元 shader 都没碰全局内存；位 1 对 COMPUTE←FRAG 同理。不检查顶点 shader 读纹理、计算 shader 采样附件、片元 UBO 读与后面写之间的 WAR，所以只用来估值。
+   - 每帧 `GPU_ACTIVE`：b（默认）9.93 / 9.94 / 9.91 / 10.00M（平均 9.94）；n（位 0）9.42 / 9.54（9.48，**−4.7%**）；c（位 1）9.31 / 9.57（9.44，**−5.1%**）；q（`skip.pairs=2`，全部 VT←FRAG）8.77（−11.8%）；k（`skip.pairs=128`，全部 COMPUTE←FRAG）8.93（−10.2%）。发射和光栅化 quad 在 2% 内，工作量相同。
+   - fps：b 17.88 / 17.81 / 17.15 / 17.13（17.49），n 18.66 / 18.65，c 18.87 / 18.22，q 19.90，k 19.80。n1、c1 截图正常。
+   - 诊断轮（`waitwhy`，每秒）：`csf` 里计算 shader 采样纹理的约 156 次中，被等片元工作没碰全局内存的（`csf_tex_clean`）约 60 次；计算侧干净的合计约 67 / 291。
+   - 结论：两半里“被等片元工作没碰全局内存”的子集各值约 5%，合起来可能接近原厂差距的一半。合法版本还要处理：顶点 shader 读纹理（可能是附件，draw 处已有规则）、计算 shader 采样的图像是不是被等 pass 的附件、片元 UBO / texel buffer 读与顶点 / 计算写内存之间的 WAR（TOTK 的三个 UBO 都带 storage 用途，`g2_ubo_storage_seen` 恒为 1，要逐个 buffer 比地址），以及命令缓冲结束、signal 处的等待。
 
