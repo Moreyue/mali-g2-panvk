@@ -37,11 +37,10 @@ Policy marker: biblioklept
 
 **平板上的驱动**：`drv/exp192`（当前默认值）、`drv/exp193`（另有 `PAN_G2_ISEL` 位 20 = `TEX_DUAL`，默认关）、`drv/exp198`（HEAD 1d3e3cc 的构建，默认值同 exp192，WSL 里留有未剥符号的 `/root/unstripped-exp198.so`，做 simpleperf 符号化用）。HEAD 之后另有 exp199 的内存诊断行（`recstat memalloc / memmap / memsync`）和 exp200 的 `PANVK_KBASE_FRAME_FENCE_DONE`（默认 0），默认行为不变，平板上已删。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：chain269（`skip.pairs=2` 只改 GPU 侧，看 `Thread-9` 每帧运行时间是否跟着帧长走）。最近：UBO 推送在 GPU 满载时值约 6%，默认 7 保持（§88）；锁频下 GPU 空闲时间落在游戏录制线程 `Thread-9` 运行时，它每帧忙约 40–43 ms，原厂约 33–34 ms（§89）；这段差距不是内存属性、缓存缺失、CPU 频率或系统帧调度（SchedGenius 在锁频链里两边都不接管），驱动在这个线程上每帧多执行约 8M 条指令，但按时间只多约 0.5 ms（§90）。同一驱动不同轮的比较可以除以 `FRAG_QUADS_RAST`（各轮场景差到 3.5%）；对原厂要按帧比，原厂的 prepass 会多光栅化约 15% 的 quad。
+**进行中**：无。最近：UBO 推送在 GPU 满载时值约 6%，默认 7 保持（§88）；锁频下 GPU 空闲时间落在游戏录制线程 `Thread-9` 运行时，但它每帧的运行时间跟着帧长走（忙占比钉在约 70%，CPU 频率跟负载），不是独立的 CPU 开销（§89–§91）；只去掉 VT←FRAG 等待（不安全的测量开关）就到原厂帧率（§91）。同一驱动不同轮的比较可以除以 `FRAG_QUADS_RAST`（各轮场景差到 3.5%）；对原厂要按帧比，原厂的 prepass 会多光栅化约 15% 的 quad。
 
 ## 2. 下一步
 
-0. `Thread-9` 每帧多出的运行时间（§89、§90）：两边忙占比在同一链里总是相等。chain269 若显示它跟着帧长一起降，就是结果，CPU 线关掉，回到下面的 GPU 侧；若每帧运行仍约 40 ms，再用 `sched_switch` 按簇拆运行时间。
 1. 队列串行化（上限约 +19%，§69）：只在屏障处丢“被等片元工作没碰全局内存”的等待，两半各值约 −5%（§86）；但合法版本只能照常延后、到消费端再取消，这样全部发出点加起来只值约 2–2.5%，不能在命令缓冲结束和 signal 处取消、再加地址 / 图像检查后预计 1–2%（§87）。暂不做。要再拿这块，得有提交级的状态（跨命令缓冲带着“干净”信息），或者像原厂那样多用一路 HWIF（`CSHWIF3_ENABLED`）让队列重叠。
 2. tiler 迭代器每帧 1.70 M 对 1.21 M（compute 迭代器反过来 1.02 对 1.29），两项之和 +0.22 M（§58 说过有归因差别），没细查。
 3. 编译器：片元 shader 再少发射对 `GPU_ACTIVE` 作用很小（片元阶段只差 2%；位 19 发射 −1.8% 换 −0.8%，位 20 换 0）。但顶点 / 计算 shader 没查过：`COMPUTE_ACTIVE` +18%，tiler 迭代器 +42%，队列串行时它们在关键路径上；回放语料只有 2 个顶点、0 个计算 shader，近来的 ISEL 改动都只对片元生效。下一步先拿 TOTK 的顶点 / 计算 shader（`sgtotk/spv` 有 SPIR-V）和原厂二进制逐个比指令数，再决定。我们的二进制（prof192）：顶点 106 个共 49050 条（`LD_PKA` 1598，`PAN_G2_UBO_PUSH` 位 1 已默认开），计算 34 个共 37743 条（`BRANCH` 6749、`LD_PKA` 2226、`LEA_PKA` 1748）；UBO 推送没有覆盖计算 shader，dispatch 路径也没接 `g2_copy_promoted_consts`。片元侧剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
