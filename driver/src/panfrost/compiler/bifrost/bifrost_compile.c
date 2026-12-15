@@ -162,9 +162,10 @@ bi_cache_collect(bi_builder *b, bi_index dst, bi_index *s, unsigned n)
  * Pre-condition: dests is filled with bi_null().
  */
 static void
-bi_emit_split_i32(bi_builder *b, bi_index dests[4], bi_index vec, unsigned n)
+bi_emit_split_i32(bi_builder *b, bi_index *dests, bi_index vec, unsigned n)
 {
-   assert(n <= 4);
+   /* Up to 8 for the two results of a TEX_DUAL. */
+   assert(n <= 8);
    /* Setup the destinations */
    for (unsigned i = 0; i < n; ++i) {
       dests[i] = bi_temp(b->shader);
@@ -184,7 +185,8 @@ bi_emit_split_i32(bi_builder *b, bi_index dests[4], bi_index vec, unsigned n)
 static void
 bi_emit_cached_split_i32(bi_builder *b, bi_index vec, unsigned n)
 {
-   bi_index dests[4] = {bi_null(), bi_null(), bi_null(), bi_null()};
+   bi_index dests[8] = {bi_null(), bi_null(), bi_null(), bi_null(),
+                        bi_null(), bi_null(), bi_null(), bi_null()};
    bi_emit_split_i32(b, dests, vec, n);
    bi_cache_collect(b, vec, dests, n);
 }
@@ -3529,10 +3531,29 @@ bi_emit_tex_valhall(bi_builder *b, nir_tex_instr *tex)
 
    const enum bi_dimension dim = valhall_tex_dimension(tex->sampler_dim);
    const enum bi_register_format regfmt = bi_reg_fmt_for_nir(tex->dest_type);
-   const unsigned mask = nir_def_components_read(&tex->def);
+   const unsigned read = nir_def_components_read(&tex->def);
+   unsigned mask = read;
    bi_index dest = bi_temp(b->shader);
 
+   /* TEX_DUAL: the low half of the def is the first texture, written with any mask; the
+    * high half is the second, written as its first dual_comps components from the next
+    * register on. */
+   unsigned comps = tex->def.num_components, dual_comps = 0;
+   if (tex->op == nir_texop_dual_pan) {
+      comps /= 2;
+      dual_comps = MAX2(util_last_bit(read >> comps), 1);
+      mask = (read & BITFIELD_MASK(comps)) ? (read & BITFIELD_MASK(comps)) : 1;
+   }
+
    switch (tex->op) {
+   case nir_texop_dual_pan: {
+      bi_instr *I =
+         bi_tex_single_to(b, dest, sr, src0, src1, flags.array_enable, dim,
+                          regfmt, flags.compare_enable, flags.texel_offset,
+                          flags.lod_mode, flags.wide_indices, mask, sr_count);
+      I->tex_dual_comps = dual_comps;
+      break;
+   }
    case nir_texop_tex:
    case nir_texop_txb:
    case nir_texop_txl:
@@ -3570,16 +3591,25 @@ bi_emit_tex_valhall(bi_builder *b, nir_tex_instr *tex)
       UNREACHABLE("Unhandled Valhall texture op");
    }
 
-   bi_emit_cached_split(b, dest, util_bitcount(mask) * tex->def.bit_size);
-   bi_index dest4[4] = { dest, dest, dest, dest };
+   unsigned bits = util_bitcount(mask) * tex->def.bit_size;
+   const unsigned dual_base = DIV_ROUND_UP(bits, 32) * (32 / tex->def.bit_size);
+   if (dual_comps)
+      bits = ALIGN_POT(bits, 32) + dual_comps * tex->def.bit_size;
 
-   unsigned channel[4] = { };
+   bi_emit_cached_split(b, dest, bits);
+   bi_index dest8[8] = { dest, dest, dest, dest, dest, dest, dest, dest };
+
+   unsigned channel[8] = { };
    for (unsigned i = 0; i < tex->def.num_components; i++) {
-      if (mask & BITFIELD_BIT(i))
+      if (!(read & BITFIELD_BIT(i)))
+         continue;
+      if (i < comps)
          channel[i] = util_bitcount(mask & BITFIELD_MASK(i));
+      else
+         channel[i] = dual_base + (i - comps);
    }
 
-   bi_make_vec_to(b, bi_def_index(&tex->def), dest4, channel,
+   bi_make_vec_to(b, bi_def_index(&tex->def), dest8, channel,
                   tex->def.num_components, tex->def.bit_size);
 }
 
@@ -4741,7 +4771,10 @@ pan_g2_fuse_csel(void)
  *   bit 17: FMIN(FMIN(a, b), c) and FMAX(FMAX(a, b), c) become one three-source
  *           instruction of FCLAMP's class (va_fuse_minmax3).
  *   bit 18: with bit 17, the two opcodes are swapped (only to find out which is which).
- * Bit 14 is in bifrost_nir.c.
+ *   bit 19: FLOG.f32 / FEXPF.f32 / FSQRT.f32 (bi_emit_alu).
+ *   bit 20: two lookups of one fragment shader block with the same coordinates in different
+ *           textures become one TEX_DUAL (pan_nir_g2_fuse_tex_dual, bi_emit_tex_valhall).
+ * Bit 14 and bit 20's pass are in bifrost_nir.c.
  */
 /* Default bits 0-7 and 17 (131327) since chain238, plus bit 19 (655615) since chain251. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_isel, "PAN_G2_ISEL", 655615)

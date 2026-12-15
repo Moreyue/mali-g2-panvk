@@ -100,9 +100,13 @@ bi_count_write_registers(const bi_instr *ins, unsigned d)
       case BI_OPCODE_TEX_GRADIENT:
       case BI_OPCODE_TEX_GATHER: {
          unsigned chans = util_bitcount(ins->write_mask);
+         bool is16 = bi_is_regfmt_16(ins->register_format);
+         unsigned regs = is16 ? DIV_ROUND_UP(chans, 2) : chans;
 
-         return bi_is_regfmt_16(ins->register_format) ? DIV_ROUND_UP(chans, 2)
-                                                      : chans;
+         if (ins->op == BI_OPCODE_TEX_SINGLE && ins->tex_dual_comps)
+            regs += is16 ? DIV_ROUND_UP(ins->tex_dual_comps, 2) : ins->tex_dual_comps;
+
+         return regs;
       }
 
       case BI_OPCODE_ACMPXCHG_I32:

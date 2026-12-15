@@ -1098,6 +1098,16 @@ va_pack_instr(const bi_instr *I, unsigned arch)
       hex |= (I->write_mask << 22);
       hex |= ((uint64_t)I->dimension) << 28;
 
+      /* TEX_DUAL (0x12F) is TEX_SINGLE (0x128) with the second texture's width in bit
+       * 47; the second write mask follows from the register count. */
+      if (I->op == BI_OPCODE_TEX_SINGLE && I->tex_dual_comps) {
+         if (I->wide_indices)
+            invalid_instruction(I, "TEX_DUAL needs narrow indices");
+         hex |= (0x7ull << 48);
+         if (!bi_is_regfmt_16(I->register_format))
+            hex |= (1ull << 47);
+      }
+
       break;
    }
 

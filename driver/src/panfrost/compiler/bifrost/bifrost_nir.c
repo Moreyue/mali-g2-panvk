@@ -2266,10 +2266,19 @@ bifrost_compile_shader_nir(nir_shader *nir,
       gcm_nir = nir_shader_clone(NULL, nir);
 
    bi_optimize_late_gcm(nir, arch, force_vn);
+
+   /* PAN_G2_ISEL bit 20: TEX_DUAL. After GCM has placed the texture ops, before the
+    * constant handles are scalarized. */
+   const bool tex_dual = arch >= 15 && is_fs && !bi_use_kraid(nir, arch) &&
+                         (pan_g2_isel() & BITFIELD_BIT(20));
+   if (tex_dual)
+      NIR_PASS(_, nir, pan_nir_g2_fuse_tex_dual);
    bi_scalarize_consts_and_phis(nir, arch);
 
    if (gcm_nir) {
       bi_optimize_late_gcm(gcm_nir, arch, true);
+      if (tex_dual)
+         NIR_PASS(_, gcm_nir, pan_nir_g2_fuse_tex_dual);
       bi_scalarize_consts_and_phis(gcm_nir, arch);
 
       if (bi_count_nir_instrs(gcm_nir) * 20 > bi_count_nir_instrs(nir) * 19) {

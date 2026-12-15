@@ -1018,14 +1018,18 @@ bi_compute_reg_alignment(bi_context *ctx)
       bi_foreach_ssa_dest(I, d) {
          idx = I->dest[d].value;
          count = bi_count_write_registers(I, d) + I->dest[d].offset;
+         /* 5-7 for a TEX_DUAL result */
          if (count == 3) count = 4;
+         else if (count > 4) count = 8;
          assert(idx < ctx->ssa_alloc);
          ctx->reg_alignment[idx] = MAX2(count*4, ctx->reg_alignment[idx]);
       }
       bi_foreach_ssa_src(I, s) {
          idx = I->src[s].value;
          count = bi_count_read_index(I, I->src[s]);
+         /* 5-7 for a TEX_DUAL result */
          if (count == 3) count = 4;
+         else if (count > 4) count = 8;
          assert(idx < ctx->ssa_alloc);
          ctx->reg_alignment[idx] = MAX2(count*4, ctx->reg_alignment[idx]);
       }
@@ -1067,17 +1071,40 @@ bi_spill_register(bi_context *ctx, bi_index index, uint32_t offset,
             I->no_spill = true;
             unsigned count = bi_count_write_registers(I, d);
             unsigned extra = I->dest[d].offset;
-            bi_index src = index;
-            src.offset = extra;
-
             b.cursor = bi_after_instr(I);
-            bi_store_tl(&b, count * 32, src, offset + (extra * 4));
+
+            /* A STORE takes at most four registers; a TEX_DUAL writes up to eight. */
+            for (unsigned c = 0; c < count; c += 4) {
+               bi_index src = index;
+               src.offset = extra + c;
+               bi_store_tl(&b, MIN2(count - c, 4) * 32, src,
+                           offset + ((extra + c) * 4));
+            }
 
             /* Don't disable filling if spill_point is before index. */
             fill = found_spill_point;
          }
 
-         if (bi_has_arg(I, index) && fill) {
+         if (bi_has_arg(I, index) && fill &&
+             bi_count_read_index(I, index) > 4) {
+            /* Only a TEX_DUAL result is this wide, and a LOAD takes at most four
+             * registers: fill each source that reads it on its own. */
+            b.cursor = bi_before_instr(I);
+            bi_foreach_src(I, s) {
+               if (!bi_is_equiv(I->src[s], index))
+                  continue;
+
+               unsigned n = bi_count_read_registers(I, s);
+               unsigned at = offset + I->src[s].offset * 4;
+               bi_index tmp = bi_temp(ctx);
+               I->src[s].type = tmp.type;
+               I->src[s].value = tmp.value;
+               I->src[s].offset = 0;
+
+               bi_instr *ld = bi_load_tl(&b, n * 32, tmp, at);
+               ld->no_spill = true;
+            }
+         } else if (bi_has_arg(I, index) && fill) {
             b.cursor = bi_before_instr(I);
             bi_index tmp = bi_temp(ctx);
 

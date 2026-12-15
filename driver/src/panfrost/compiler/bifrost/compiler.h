@@ -750,6 +750,9 @@ typedef struct {
          bool force_delta_enable;
          bool lod_bias_disable;
          bool lod_clamp_disable;
+         /* TEX_SINGLE on v15: nonzero makes it a TEX_DUAL whose second texture writes
+          * this many components, from the register after the first texture's. */
+         uint8_t tex_dual_comps;
          enum bi_fetch_component fetch_component;
          enum bi_va_lod_mode va_lod_mode;
          enum bi_dimension dimension;

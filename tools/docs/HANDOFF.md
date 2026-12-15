@@ -35,14 +35,14 @@ Policy marker: biblioklept
 
 **驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78）。
 
-**平板上的驱动**：`drv/exp191`（exp192 之前的默认值，开位 19 即等于 exp192），exp192 构建中。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
+**平板上的驱动**：`drv/exp192`（当前默认值）、`drv/exp193`（默认同 exp192，另有 `PAN_G2_ISEL` 位 20 = `TEX_DUAL`，默认关）。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：chain252（`device/chains/chain252.sh`）：先用当前驱动采一份片元热度和二进制（prof178 是旧默认值的），再在 238.74 MHz 下测 `PAN_G2_UNROLL=1`。依据：热 shader `3a73c962`（prof178 片元采样 6%）是展开后的边缘搜索循环，每个提前退出的出口写一条 `MOV_IMM`，再连过最多 8 条无条件 `BRANCH` 才到汇合点；2.69 §14 的“无收益”是 412.8 MHz 下测的，不算数。
+**进行中**：chain254（`device/chains/chain254.sh exp193`）：TOTK 238.74 MHz 下 `PAN_G2_ISEL=1704191`（默认加位 20）的 A/B。数值检查已过（2.69 §81）。比较时发射、指令数除以 `FRAG_QUADS_RAST`：各轮场景差到 3.5%（§80）。
 
 ## 2. 下一步
 
-1. 跑完 chain252，按结果决定 `PAN_G2_UNROLL` 默认值；用新的热度数据重排编译器方向。
-2. 编译器，按上表从大到小：CVT 里的 `MOV`（纹理 staging 向量没有和来源放在一起；“先放向量”的寄存器分配试过，没用，2.69 §76），分支发散（原厂拍平得更多），`TEX_DUAL`（原厂把同坐标的两次采样合成一条；Mesa 的 `bi_opt_fuse_dual_texture` 只管 Bifrost），没进 FAU 的 UBO 读（`PAN_G2_FAU_SLOTS` 大于 64 时在 TOTK 里缺页，先离线查清再上机）。所有编译器改动都在 238.74 MHz 下量。
+1. 看 chain254：位 20 若每 quad 的发射或 `GPU_ACTIVE` 降、画面正常、无 fault，就把 `PAN_G2_ISEL` 默认改成 1704191。`PAN_G2_UNROLL` 已定为 0（§80）。
+2. 编译器，按上表从大到小：CVT 里的 `MOV`（纹理 staging 向量没有和来源放在一起；“先放向量”的寄存器分配试过，没用，2.69 §76），写常数的 `MOV_IMM`（prof192 热度加权 4.05%）和给 `TEX_SINGLE` 凑坐标的 `MOV`（2.54%，§79），分支发散（原厂拍平得更多），没进 FAU 的 UBO 读（`PAN_G2_FAU_SLOTS` 大于 64 时在 TOTK 里缺页，先离线查清再上机）。所有编译器改动都在 238.74 MHz 下量。
 3. LOR 用当前默认复测一次（MEDIUMP 之后没测过；LOR 的 SPIR-V 没有 `RelaxedPrecision`，预期不变）。
 4. 队列串行化（+19% 上限）留到编译器这条线做完。
 

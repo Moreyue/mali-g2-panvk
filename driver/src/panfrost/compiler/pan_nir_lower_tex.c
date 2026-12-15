@@ -1335,6 +1335,134 @@ va_try_lower_tex_dual_impl(nir_function_impl *impl, unsigned arch)
    return nir_progress(progress, impl, nir_metadata_control_flow);
 }
 
+/* A lowered TEX_SINGLE-class op (tex, txb, txl) that TEX_DUAL can take: narrow handle with
+ * nothing in the narrow word, no gradient descriptor, 16- or 32-bit result. */
+static bool
+g2_tex_dual_candidate(nir_tex_instr *tex, uint32_t *handle)
+{
+   if (tex->op != nir_texop_tex && tex->op != nir_texop_txb &&
+       tex->op != nir_texop_txl)
+      return false;
+   if (tex->is_sparse || tex->def.num_components > 4 ||
+       (tex->def.bit_size != 16 && tex->def.bit_size != 32))
+      return false;
+
+   struct pan_va_tex_flags flags;
+   memcpy(&flags, &tex->backend_flags, sizeof(flags));
+   if (flags.wide_indices || flags.projection_enable ||
+       flags.lod_mode == BI_VA_LOD_MODE_GRDESC)
+      return false;
+
+   /* A constant layer below 16 went to the narrow word, which TEX_DUAL does not have
+    * (its second word is the other handle). Layer 0 leaves the word 0, so check the flag. */
+   if (tex->is_array && !flags.array_enable)
+      return false;
+
+   int h = nir_tex_instr_src_index(tex, nir_tex_src_texture_handle);
+   if (h < 0 || tex->src[h].src.ssa->num_components != 2)
+      return false;
+
+   nir_scalar lo = nir_scalar_resolved(tex->src[h].src.ssa, 0);
+   nir_scalar hi = nir_scalar_resolved(tex->src[h].src.ssa, 1);
+   if (!nir_scalar_is_const(lo) || !nir_scalar_is_const(hi) ||
+       nir_scalar_as_uint(hi) != 0)
+      return false;
+
+   *handle = nir_scalar_as_uint(lo);
+   return true;
+}
+
+static bool
+g2_tex_dual_match(nir_tex_instr *a, nir_tex_instr *b)
+{
+   if (a->op != b->op || a->num_srcs != b->num_srcs ||
+       a->backend_flags != b->backend_flags || a->dest_type != b->dest_type ||
+       a->sampler_dim != b->sampler_dim || a->is_array != b->is_array ||
+       a->is_shadow != b->is_shadow || a->component != b->component ||
+       a->def.num_components != b->def.num_components ||
+       a->def.bit_size != b->def.bit_size)
+      return false;
+
+   for (unsigned i = 0; i < a->num_srcs; i++) {
+      if (a->src[i].src_type != b->src[i].src_type)
+         return false;
+      if (a->src[i].src_type != nir_tex_src_texture_handle &&
+          a->src[i].src.ssa != b->src[i].src.ssa)
+         return false;
+   }
+   return true;
+}
+
+/* PAN_G2_ISEL bit 20: on the lowered NIR the C backend compiles (so replay_nir sees it too),
+ * two TEX_SINGLE-class ops in one block that read the same coordinates through narrow handles
+ * become one nir_texop_dual_pan, which bi_emit_tex_valhall packs as TEX_DUAL. The pair is
+ * sampled where the first one was; the second one's sources are the same values. */
+bool
+pan_nir_g2_fuse_tex_dual(nir_shader *nir)
+{
+   bool progress = false;
+
+   nir_foreach_function_impl(impl, nir) {
+      bool impl_progress = false;
+      nir_builder b = nir_builder_create(impl);
+      struct util_dynarray open;
+      util_dynarray_init(&open, NULL);
+
+      nir_foreach_block(block, impl) {
+         util_dynarray_clear(&open);
+         nir_foreach_instr_safe(instr, block) {
+            if (instr->type != nir_instr_type_tex)
+               continue;
+
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+            uint32_t hb;
+            if (!g2_tex_dual_candidate(tex, &hb))
+               continue;
+
+            nir_tex_instr **match = NULL;
+            util_dynarray_foreach(&open, nir_tex_instr *, prev) {
+               if (g2_tex_dual_match(*prev, tex)) {
+                  match = prev;
+                  break;
+               }
+            }
+
+            if (!match) {
+               util_dynarray_append(&open, tex);
+               continue;
+            }
+
+            nir_tex_instr *ta = *match;
+            *match = util_dynarray_pop(&open, nir_tex_instr *);
+
+            uint32_t ha;
+            ASSERTED bool ok = g2_tex_dual_candidate(ta, &ha);
+            assert(ok);
+
+            int h = nir_tex_instr_src_index(ta, nir_tex_src_texture_handle);
+            b.cursor = nir_before_instr(&ta->instr);
+            nir_src_rewrite(&ta->src[h].src, nir_imm_ivec2(&b, ha, hb));
+
+            const unsigned n = ta->def.num_components;
+            ta->op = nir_texop_dual_pan;
+            ta->def.num_components = n * 2;
+
+            b.cursor = nir_after_instr(&ta->instr);
+            nir_def *res_b = nir_channels(&b, &ta->def, BITFIELD_MASK(n) << n);
+            nir_def *res_a = nir_channels(&b, &ta->def, BITFIELD_MASK(n));
+            nir_def_rewrite_uses_after(&ta->def, res_a);
+            nir_def_replace(&tex->def, res_b);
+            impl_progress = true;
+         }
+      }
+
+      util_dynarray_fini(&open);
+      progress |= nir_progress(impl_progress, impl, nir_metadata_control_flow);
+   }
+
+   return progress;
+}
+
 bool
 pan_nir_lower_tex(nir_shader *nir, unsigned arch)
 {

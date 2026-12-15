@@ -123,7 +123,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_UNUSED_ATT` | **3**（2.69 §46 起） | pass 结束时：位 0 没被改过的深度 / 模板不写回；位 1 另外没人测试就不跑深度预载；位 2 没有 draw 读写的颜色附件不预载不写回（带 CRC 表的跳过）；位 3 loadOp DONT_CARE 且没人读写的颜色附件不写回（2.64）；位 4 深度比较 ALWAYS/NEVER、模板两面 ALWAYS 不算读深度（2.69 §37，TOTK 没命中） |
 | `PANVK_G2_FBD_WRITE` | 0 | 位 0 颜色写使能挪到帧描述符；位 1 clean-tile 写使能挪到帧描述符；位 2 关 RT dithering。TOTK 上都无效果（2.64） |
 | `PAN_G2_MEDIUMP` | 1 | 带 `RelaxedPrecision` 的 SPIR-V ALU 结果按 16 位算（spirv_to_nir 的 `mediump_16bit_alu`）：位 0 片元，位 1 其他阶段。原厂同样处理。TOTK 发射 −1%、`GPU_ACTIVE` −0.5%（2.69 §72–73） |
-| `PAN_G2_UNROLL` | 0 | 片元 shader 里带采样的循环不展开：位 0 行程数不确定（有提前 break）的，位 1 全部；行程数 < 3 和为避免 scratch 必须展开的不动。TOTK 标题画面：412.8 MHz 无收益（2.69 §14）；238.74 MHz 每帧 `GPU_ACTIVE` −1.5%、发射 −2%（fps 噪声大），复测见 2.69 §79–80 |
+| `PAN_G2_UNROLL` | 0 | 片元 shader 里带采样的循环不展开：位 0 行程数不确定（有提前 break）的，位 1 全部；行程数 < 3 和为避免 scratch 必须展开的不动。TOTK 标题画面：412.8 MHz 无收益（2.69 §14）；238.74 MHz 按每个 quad 算的发射也没有差别（2.69 §80） |
 | `PAN_G2_AFBC_YTR` | **1**（2.69 起） | AFBC 图像不用 YUV 变换：位 0 R11G11B10F，位 1 其他浮点格式，位 2 全部。位 0：TOTK −1.7%，LOR 持平（2.69） |
 | `PANVK_G2_AFBC_CRC` | **1**（2.69 §46 起） | 1 时 v15 的 AFBC 渲染目标也开 CRC（transaction elimination）。早期单开 TOTK 略慢；和 `CRC_INTERSECT`、`UNUSED_ATT=3` 一起 TOTK 约 −1%、LOR −2%（2.6、2.14、2.29、2.69） |
 | `PANVK_G2_CRC_BPP` | 4 | 建 CRC 表的像素字节数上限。8 时 RGBA16F 目标也有 CRC（AFBC 目标还要 `AFBC_CRC=1`）。合成测试持平原厂，LOR 整帧 +2.8%（2.28、2.29） |
@@ -172,6 +172,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_CLEAR_MERGE` | 0 | pass 里第一个 draw 之前的整幅、全层 `vkCmdClearAttachments` 并进 pass 的 clear。TOTK 两轮每三角形 `GPU_ACTIVE` 33.39 / 32.18 → 32.94 / 32.79（在噪声内），默认不开（2.63 §8） |
 | `PANVK_G2_PK` | 0 | 测量用：按原厂抓包的 pixel kill 模式设 draw 和颜色预载（位 0–3）。TOTK 线程数和 `GPU_ACTIVE` 不动（2.63 §8） |
 | `PANVK_G2_FSREQ` | 0 | 位 0：颜色附件的片元没有输出时，该附件不再让 shader 成为必需；带颜色附件的 pass 里只清深度 / 模板的 `vkCmdClearAttachments` 不再起片元线程。平板验证没做完，默认关（2.63 §8） |
+| `PAN_G2_ISEL` 位 20 | 关（exp193 起可用） | v15 片元：同一块里坐标相同、纹理不同的两次取样（`tex` / `txb` / `txl`，narrow 句柄）合成一条 `TEX_DUAL`。`fixtures/fsrun_tx_dual{,2}` 开关前后输出逐字节相同，纹理指令减半；默认值下回放二进制和 HEAD 逐字节相同（2.69 §81） |
 | `PAN_G2_ISEL` 位 19 | **开**（exp192 起） | v15：log2 / exp2 用单条 `FLOG.f32` / `FEXPF.f32`，rcp(rsq(x)) 用 `FSQRT.f32`（按 `FRCP.f32` 打包再改 opcode2）。`fixtures/fsrun_logexp` 的输出和原厂逐字节相同；TOTK 238.74 MHz 每帧发射 −1.8%、`GPU_ACTIVE` −0.8%（2.69 §76–78） |
 | `PAN_G2_EMPTY_IF` | **1**（exp185 起，2.69 §63） | GCM 值编号把 uniform if 各分支的相同计算合并后，分支变空的 if 直接删掉（2.69 §55） |
 | `PAN_G2_FAU_SLOTS` | 64 | 64–128：FAU 槽上限。**128 在 TOTK 里 GPU 缺页，游戏里不要超过 64**（2.69 §59、§60） |

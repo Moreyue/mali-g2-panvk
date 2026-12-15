@@ -166,3 +166,14 @@ Policy marker: biblioklept
    - 锁频漏：`gpu_mhz` 是采样窗口里每 2 秒读一次 `cur_freq` 的平均，报 254–288 说明有采样点不在 238.74 MHz。`totkab2.sh` 的 `pinfreq.sh` 从 115 s 改成 140 s 后预热轮仍报 254，所以不是窗口尾部解锁，而是系统约每 30 s 把上限改回、下一秒才被重新锁住的短暂升频。计数器（第 62–95 s）同样受影响，但只占很少的时间。
    - 每帧 `LS_MEM_WRITE_FULL` 约 219k，已和原厂（218k）持平。
    - 离线另看了几项：`PAN_G2_ISEL` 位 12+13（分支前的等待）在 TOTK 语料上只少 16 条指令、670 个 `NOP` 里少 23 个，`ATEST` 前的 `NOP.wait0126` 没动，不做。`VAR_TEX`（读插值和取样合成一条）：原厂代码段（`sgfs*/run-*`，56 个 `BLEND`）里只出现 2 次，不做。**`TEX_DUAL`**：同一段原厂代码有 16 条 `TEX_DUAL` 对 26 条 `TEX_SINGLE`，我们一条没有。Mesa 的 NIR 合并（`pan_nir_lower_tex.c` 的 `va_try_lower_tex_dual_impl`，生成 `nir_texop_dual_pan`）只给 Rust 后端（`PAN_USE_KRAID`）用，C 后端没有 `TEX_DUAL` 操作码（`valhall.c.py` 里列为 TODO）。TOTK 语料（post-lower NIR，同块、同操作、同坐标、同 flags）675 次取样里 65 对可合并，`fs-5`（即 `bef3661f`）5 对、`fs-35` 6 对、`fs-111`–`118` 各 3 对。
+80. **chain253：`PAN_G2_UNROLL=1` 复测（exp192，238.74 MHz，锁频 140 s，`sgtotk/c253`）**。回归带 u 36/0，10 轮 dmesg 0。
+   - fps b 17.17 / 17.12 / 17.98 / 17.72（17.50），u 17.44 / 17.38 / 17.64 / 17.14（17.40）。每帧 `GPU_ACTIVE` b 1004 / 997 / 972 / 974 万（987 万），u 1000 / 1000 / 987 / 976 万（991 万）。
+   - 每帧 `FRAG_QUADS_RAST` 在各轮之间差到 3.5%（2132 万–2208 万），发射跟着它走。按每个 quad 算的发射：b 6.553 / 6.538 / 6.503 / 6.509（6.526），u 6.547 / 6.490 / 6.506 / 6.544（6.522），两组没有差别。chain252 里 u 发射低 2% 是场景差异：同样按 quad 算就看不出来。
+   - 结论：`PAN_G2_UNROLL` 保持 0。以后比较发射、指令数这类量，先除以 `FRAG_QUADS_RAST`。
+81. **`TEX_DUAL`（`PAN_G2_ISEL` 位 20，exp193，默认关）**。
+   - 编码来自上游 Kraid（`kraid/nir.rs`、`isa-v15.xml`）：第一个纹理的写掩码任意；第二个纹理只能写前 N 个分量，紧跟在第一个纹理结果之后的下一个整寄存器；`sr_write_count` 是两者寄存器数之和，第二个掩码由它推出。64 位源放两个 narrow 句柄，坐标、LOD 模式、`skip` 共用。v14 编码里 `TEX_DUAL` 是 0x12F（`TEX_SINGLE` 0x128），位 47 是第二个纹理的宽度，生成的 v15 转换器已经支持。
+   - 实现：`pan_nir_g2_fuse_tex_dual`（`pan_nir_lower_tex.c`）在 `bifrost_compile_shader_nir` 里 GCM 之后、常量标量化之前运行，所以 `replay_nir` 也能测。它在已 lower 的 NIR 上找同块、同操作、同 `backend_flags`、同坐标、narrow 字为 0 的两次取样；常量层号走 narrow 字的数组纹理不合并（narrow 字为 0 也可能是层 0）。bi 里仍是 `TEX_SINGLE`，多一个 `tex_dual_comps`，寄存器数和打包按它算。8 个寄存器的结果超过 `SPLIT`、`STORE`、`LOAD` 的 4 个寄存器上限，所以 `bi_emit_split_i32` 放宽到 8，spill 的存按 4 个寄存器一段，取按每个源单独取，spill 对齐 5–7 个寄存器的取整到 8。
+   - 回放（TOTK 语料 155 个片元 + 2 个顶点）：默认 ISEL 下二进制和 HEAD 逐字节相同；开位 20 全部通过，指令 62780 → 62725。`fs-35` 273 → 254，`fs-113` 476 → 491、`fs-63` 1000 → 1014（8 寄存器结果让 spill 变多）。语料里同坐标取样对 151 个，109 个同块可合，41 个跨块。
+   - 上机数值检查（`device/txdual.sh`）：`fsrun_tx_dual`（全读、部分读、`textureLod 0`、bias）和 `fsrun_tx_dual2`（8 分量全读、16 位、cube、shadow），开位 20 后输出与默认逐字节相同；纹理指令 6 → 3、8 → 4，总指令 39 → 32、80 → 70（坐标的搬运也少了）。
+   - TOTK A/B：chain254 进行中。
+
