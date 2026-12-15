@@ -35,7 +35,7 @@ Policy marker: biblioklept
 
 **驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78）。
 
-**平板上的驱动**：`drv/exp192`（当前默认值）、`drv/exp193`（另有 `PAN_G2_ISEL` 位 20 = `TEX_DUAL`，默认关）、`drv/exp194` / `exp195`（默认同 exp192，加了 `diagnostics=1` 下的 `waitwhy` 计数；exp195 的这一行能进 trace 文件）。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
+**平板上的驱动**：`drv/exp192`（当前默认值）、`drv/exp193`（另有 `PAN_G2_ISEL` 位 20 = `TEX_DUAL`，默认关）。HEAD（exp197 起）的默认行为同 exp192，另有 `diagnostics=1` 下的 `waitwhy` 计数和两个只用于测量的开关；exp194–197 已从平板删除。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
 **进行中**：无。最近：`PAN_G2_UNROLL=1`、`TEX_DUAL` 没有收益，保持默认关（2.69 §80、§81）；片元阶段对原厂只差 2%，延后等待的运行时拆分已测（§85）。同一驱动不同轮的比较可以除以 `FRAG_QUADS_RAST`（各轮场景差到 3.5%）；对原厂要按帧比，原厂的 prepass 会多光栅化约 15% 的 quad。
 
