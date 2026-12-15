@@ -2,7 +2,7 @@
 # chain268 (exp198 vs vendor; 238.74 MHz, DDR 2750): where Thread-9's extra instructions go
 # (2.69 §90). chain264: about the same cycles a frame with either driver but 34.6 / 36.5M
 # instructions a frame with ours against 27.0 / 25.4M. p / v rounds: at 66 s, 5 s simpleperf
-# record on Thread-9 sampled by instructions (every 20000, frame pointers), then 3 s cpu-clock
+# record on Thread-9 sampled by instructions (every 200000, frame pointers), then 3 s cpu-clock
 # with user registers (pc x8 x19 x21 x24 x27 x28). Observation only.  w0 p1 v1
 # usage: sh chain268.sh <base spec>   e.g. exp198
 R=/data/local/tmp/mali-g2; W=$R/sgtotk; T=/storage/emulated/0/Download/panvk-totk; C=$W/c268
@@ -59,7 +59,7 @@ capture() { # label
   for p in /sys/devices/system/cpu/cpufreq/policy*; do cat $p/stats/time_in_state; echo "== $p"; done > $C/$1-cpufreq0.txt 2>/dev/null
   sst $gp > $C/$1-sst66.txt
   cat /proc/$gp/maps > $C/$1-maps.txt
-  simpleperf record -t $tid -e instructions -c 20000 --call-graph fp --duration 5 -o $R/perf-c268i.data > $C/$1-reci.log 2>&1
+  simpleperf record -t $tid -e instructions -c 200000 --call-graph fp --duration 5 -o $R/perf-c268i.data > $C/$1-reci.log 2>&1
   simpleperf record -t $tid -e cpu-clock -f 2000 --call-graph dwarf,64 --no-unwind --duration 3 -o $R/perf-c268.data > $C/$1-rec.log 2>&1
   echo "tid $tid cpu $(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq | tr '\n' ' ')" >> $C/$1-rec.log
   simpleperf report-sample -i $R/perf-c268i.data --show-callchain 2> /dev/null | gzip -c > $C/$1-isamples.txt.gz
