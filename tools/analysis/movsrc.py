@@ -1,5 +1,5 @@
 """Classify MOVs in dumped v15 binaries, weighted by FS_PROFILE samples (totkhot.py's window).
-usage: python tools/work/movsrc.py <prof dir>"""
+usage: python tools/analysis/movsrc.py <prof dir>"""
 import sys, struct, collections
 from pathlib import Path
 sys.path.insert(0, 'driver/src/panfrost/compiler/bifrost/valhall')

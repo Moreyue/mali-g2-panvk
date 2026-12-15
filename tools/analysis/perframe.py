@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Per-frame counters from totkab2 captures (label-cnt1..5.json).
-usage: python tools/work/lor-if104/perframe.py <regex> label=dir/prefix@fps ...
+usage: python tools/analysis/perframe.py <regex> label=dir/prefix@fps ...
 Prints counter / seconds / fps (in thousands). GPU_CYCLES-type counters also give the
 effective GPU clock (GPU_ACTIVE per second is a lower bound of it)."""
 import json, re, sys, xml.etree.ElementTree as ET

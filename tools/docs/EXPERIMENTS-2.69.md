@@ -72,7 +72,7 @@ Policy marker: biblioklept
    - `PAN_G2_FAU_SLOTS`（64–128）：v15 指令能寻址 128 个 64 位 uniform 槽（2 位页 + 5 位下标），FAU 指针计数 8 位；我们停在 64。原厂抓帧里有 65、128、192。exp178 有 32 个 shader（14 个顶点）用满 64 个，剩下的 UBO 读走 `LD_PKA`。`PAN_MAX_PUSH` 改为 256（数组大小），`PANVK_G2_MAX_PROMO_RUNS` 48 → 96。
    - `PAN_G2_CBUF_ADDR`：TOTK 顶点 shader 按字读常量缓冲，每个字一串 `o = B + k; (min(o >> 4, 0xfff) << 4) + (((o >> 2) & 3) << 2)`（B 是下标 × 48 + 16），8 条整数指令一次 `LD_PKA`。B 的低 4 位已知是 0 时把分量位折成常数、把 `>> 4` 的加数取整到 16，同一 vec4 的字只差常数，再跑一次 UBO 向量化。放在 `bifrost_compile_shader_nir()` 开头（驱动 UBO 推送之后，回放能测）。回放：c214 顶点 54 个里 8 个变小，总量 −4%，蒙皮类 957 → 348、572 → 224；TOTK 片元 7 个变小（−2.9%）；LOR 4579 个不变；没有变大，失败数不变。另外三个大顶点 shader（`45182217`、`8b9fe75f`、`59bee4f3`）的 UBO 读在逐顶点的二分查找循环里（翻译层模拟全局内存查地址表），这个改写管不到。
    - `replay_nir` 能读 `PAN_MAX_PUSH` 改大之前的转储（按旧的 `pan_fau_layout` 大小拆开再拷）。
-60. **三个开关上机都没用**（`sgtotk/c235`、`c236`，exp184，412.8 MHz、DDR 2750，`work/lor-if104/busy.py` 按时钟占比）：
+60. **三个开关上机都没用**（`sgtotk/c235`、`c236`，exp184，412.8 MHz、DDR 2750，`analysis/busy.py` 按时钟占比）：
    - `PAN_G2_FAU_SLOTS=128`：chain235 第一轮 TOTK 就 GPU 缺页（VA 0x3040，CS FAULT，dmesg 7 行），0 fps，链停下并还原。像是从 64 号以后的槽读到 0 当资源句柄。`va_validate.c` 已改成消息单元指令不直接读第 2、3 页 uniform（只在槽数大于 64 时起作用），没上机验证。
    - `PANVK_G2_HIER_MASK=172`：`GPU_ACTIVE` b 68.13 / 67.47 / 68.10 / 67.65，h 70.66 / 68.01 / 68.94 / 68.58（每秒占比，受帧率影响：h1 是 25.85 fps、b1 25.06 fps；按每帧 h1 与 b 相同），tiler 迭代器也没有改善。
    - `PAN_G2_CBUF_ADDR=1`：68.29 / 68.43 / 69.05 / 67.87，发射数也不变（4083 对 4068 M/s），带这种寻址的顶点 shader 在标题场景里很少执行。LOR 每三角形 45.94 / 46.07 对 46.17 / 45.95。
@@ -80,9 +80,9 @@ Policy marker: biblioklept
 61. **tiler 一侧还看得到的差别**：两边几乎全部图元都走 DVS（`PRIM_VISIBLE_DVS` 1.12 M/s 对 1.37 M/s）。`PRIMASSY_POS_SHADER_WAIT`（图元装配等位置 shader）每秒 26 M 周期对 21.4 M，也就是我们的位置 shader 更慢。另外三个大顶点 shader（`45182217`、`8b9fe75f`、`59bee4f3`）的 UBO 读在逐顶点的二分查找循环里（翻译层模拟全局内存查地址表，36 个循环）；`59bee4f3` 里有 4 个相邻的 32 位 `load_ssbo` 没合并，因为开了 robustness2 时我们不向量化 SSBO。
 62. **GPU 满载时差距是 1.24 倍**（chain237，`sgtotk/c237`，exp184 默认对原厂，GPU 锁 238.74 MHz、DDR 2750，每个驱动先预热，四轮窗口内 `skipped` 全是 0）：
    - fps：我们 17.09 / 16.34 / 16.69 / 17.05（平均 16.79），原厂 20.60 / 21.06 / 20.99 / 20.41（20.77），**1.237 倍**。412.8 MHz 下两边都是约 25.6 fps，看不出这个差距。
-   - 每帧（`work/lor-if104/perframe.py`）：`GPU_ACTIVE` 1021 万对 867 万周期（1.18 倍）；`EXEC_CORE_ACTIVE` 1.21 倍；发射 1.40 倍；`EXEC_INSTR_CVT` 2859 万对 1321 万（2.17 倍，多出的约占发射差距的三分之一）；`ATTR_ISSUE` 3.1 倍；`LS_MEM_READ_SHORT` 2.0 倍；`EXEC_STARVE_ICACHE` 1.45 倍。迭代器：片元 617 万对 553 万，tiler 171 万对 120 万，compute 102 万对 128 万。`CSHWIF0/1/2_WAIT_BLOCKED` 259 / 121 / 175 万对 35 / 9 / 59 万。三角形、外部读写两边相同。
+   - 每帧（`analysis/perframe.py`）：`GPU_ACTIVE` 1021 万对 867 万周期（1.18 倍）；`EXEC_CORE_ACTIVE` 1.21 倍；发射 1.40 倍；`EXEC_INSTR_CVT` 2859 万对 1321 万（2.17 倍，多出的约占发射差距的三分之一）；`ATTR_ISSUE` 3.1 倍；`LS_MEM_READ_SHORT` 2.0 倍；`EXEC_STARVE_ICACHE` 1.45 倍。迭代器：片元 617 万对 553 万，tiler 171 万对 120 万，compute 102 万对 128 万。`CSHWIF0/1/2_WAIT_BLOCKED` 259 / 121 / 175 万对 35 / 9 / 59 万。三角形、外部读写两边相同。
    - 帧时间拆开：我们 59.6 ms = GPU 忙 42.8 + 空闲 16.8；原厂 48.1 = 36.3 + 11.8。412.8 MHz 时空闲是 12.7 对 13.5 ms，降频后我们的空闲变长、原厂的变短。游戏日志里每 2 秒等 GPU 的时间 370–404 ms 对 350–365 ms。怀疑驱动的在途上限（`PANVK_KBASE_INFLIGHT_FRAMES=1`）在 GPU 慢时把 CPU 挡在提交里，见 chain239。
-   - 加权静态统计（`work/unitsrc.py`，prof178 片元）：CVT 单元占指令 34%，其中 `MOV` 10.9%、`MOV_IMM` 3.2%、`BRANCH` / `JUMP` 5%、`FMIN` / `FMAX` 4.2%。最热的片元 shader `705ed879`（采样 17%，全屏贴图拷贝）执行 7 条，其中 3 条 `MOV`：两条把预载的 r0 / r1 拷到 r28 / r29 给 `ATEST`，一条给 `BLEND` 装 alpha 常数。
+   - 加权静态统计（`analysis/unitsrc.py`，prof178 片元）：CVT 单元占指令 34%，其中 `MOV` 10.9%、`MOV_IMM` 3.2%、`BRANCH` / `JUMP` 5%、`FMIN` / `FMAX` 4.2%。最热的片元 shader `705ed879`（采样 17%，全屏贴图拷贝）执行 7 条，其中 3 条 `MOV`：两条把预载的 r0 / r1 拷到 r28 / r29 给 `ATEST`，一条给 `BLEND` 装 alpha 常数。
    - 以后编译器开关在 238.74 MHz 下测（chain238）。
 63. **GPU 满载时编译器开关有效，四项改为默认**（chain238，`sgtotk/c238`，exp184，238.74 MHz，四组轮换，窗口内 `skipped` 全 0）：
    - s = `tex.size.fau=3` + `empty.if=1` + `isel=131327`，k = s + `preload.direct=1`（`FUSE_CSEL` 本来就默认开）。带 k 回归 36/0。

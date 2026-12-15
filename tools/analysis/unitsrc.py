@@ -1,6 +1,6 @@
 """Share of each opcode per execution unit in dumped v15 fragment binaries, weighted by
 FS_PROFILE samples (each shader's static mix times its share of samples).
-usage: python tools/work/unitsrc.py <prof dir> [unit]"""
+usage: python tools/analysis/unitsrc.py <prof dir> [unit]"""
 import sys, struct, collections
 from pathlib import Path
 sys.path.insert(0, 'driver/src/panfrost/compiler/bifrost/valhall')
