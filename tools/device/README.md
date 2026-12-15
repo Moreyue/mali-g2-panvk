@@ -7,6 +7,8 @@
 - 脚本要用的设备端辅助程序（如 `counter_percore`）放在 `/data/local/tmp/mali-g2/bin/`：`adb push tools/build/bin/. /data/local/tmp/mali-g2/bin/`，再 `adb shell chmod 755 /data/local/tmp/mali-g2/bin/*`。
 - KernelSU 管理器里要给 `com.android.shell` 授予 root，否则 `su` 会失败。
 
+测试链：每次实验一个 [chains/](chains/)`chainN.sh`（2026-12-13 的 chain233 起纳入 Git，更早的在本地 `tools/work/`）。推送、运行、提前停止和取结果的方法见 [BUILD_AND_TEST.md](../docs/BUILD_AND_TEST.md#平板上的测试链)。链脚本用到的 `totkab2.sh`（TOTK 每轮测量）、`pinfreq.sh`（锁 GPU / DDR 频率）、`regress.sh`（合成回归）都在本目录。
+
 常用脚本：
 
 | 脚本 | 用途 |

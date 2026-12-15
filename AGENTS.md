@@ -7,5 +7,6 @@
 - 提交说明优先使用用户提供的阶段性结论，并遵守 driver/AGENTS.md 的 AI 标记要求。
 - 跟踪源码、必要测试输入、合成回归结果与交接记录；构建产物、符号、原始设备日志、应用私有配置继续按 .gitignore 留在本地。
 - 用户运行游戏并报告整机卡慢时，不再并行运行合成 GPU 回归；观察性采样须与测试负载区分。
+- 文档放置：`tools/docs/HANDOFF.md` 只写当前状态和下一步，状态变了就改写，不往里追加实验过程。实验结果追加到最新的 `tools/docs/EXPERIMENTS-*.md`（续编号，不改已有编号），开关变化同步 `KNOBS.md`，流程变化同步 `BUILD_AND_TEST.md`。规则全文见 HANDOFF 的“文档放置”一节。
 
 Policy marker: biblioklept

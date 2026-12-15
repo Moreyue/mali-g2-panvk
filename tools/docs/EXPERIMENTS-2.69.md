@@ -150,4 +150,7 @@ Policy marker: biblioklept
    - 上机数值（`fixtures/fsrun_logexp.frag`，64×32 RGBA32F，`fsrun_logexp.py` 按 float ULP 比对，含 0、负数、±200、inf）：两边 0 个坏像素；最大误差 log2 0.7 → 1.4 ulp，exp2 2.9 → 2.9，pow 6.5 → 9.3。底数是 2。
    - 238.74 MHz 游戏轮见 chain250。
    - 同时试过（没提交）：LCRA 先放向量再放标量（想让喂给 `TEX` 等的 `MOV` 变成自拷贝）。语料总量 −0.3%，热 shader 有升有降（fs-109 +5、fs-5 −55），按热度加权约 +0.1%，还有两个大 shader 从 0 溢出变成 10:238。放弃。
-
+77. **`FSQRT.f32` 和 chain250 中止**（2026-12-14）。
+   - `385e19a`：位 19 也把 rcp(rsq(x)) 编成 `FSQRT.f32`（opcode2 7）。主机回放 fs-109 384 → 371（含 FLOG / FEXPF），fs-5 804 → 800，编码通过。`fsrun_logexp` 改为输入在 float 里精确、四路（log2、exp2、pow、sqrt）分别按 ULP 比对。**还没上机**：exp190 不含这一步。
+   - chain250（exp190，`isel=655615`）跑完回归 36/0 和两轮预热（w0 18.05 fps，wf 17.59 fps，`skipped` 0）后按用户要求停止，没有对比轮。还原已核对：库、属性、频率、dmesg 0。
+   - 下一步：带 FSQRT 出新包，先 `fsrun_logexp` 验数值，再重跑 chain250。
