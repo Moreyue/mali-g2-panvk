@@ -45,7 +45,7 @@ Policy marker: biblioklept
    - VT←FRAG：draw 处因顶点 shader 写内存发出的约 278 次/秒里，143 次被等的片元工作没碰全局内存，112 次只读过。去掉要按地址确认顶点 shader 写的缓冲没被这些片元 shader 当 UBO / texel buffer 读，而且 draw 只占 VT←FRAG 发出点的三分之一，等待可能挪到 render pass 开始、signal、命令缓冲结束处（§71）。先离线估算挪走后的去向再动手。
    - COMPUTE←FRAG：291 次/秒里 157 次计算 shader 采样纹理、115 次片元写过内存。前者要知道采样的图像是不是被等 pass 的附件（按图像跟踪，不用按地址）；后者大概率是真依赖。
 2. tiler 迭代器每帧 1.70 M 对 1.21 M（compute 迭代器反过来 1.02 对 1.29），两项之和 +0.22 M（§58 说过有归因差别），没细查。
-3. 编译器：片元阶段只差 2%，发射再降对 `GPU_ACTIVE` 的作用很小（位 19 发射 −1.8% 换 −0.8%，位 20 发射 −0.55% 换 0）。剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做，都在 238.74 MHz 下量。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
+3. 编译器：片元 shader 再少发射对 `GPU_ACTIVE` 作用很小（片元阶段只差 2%；位 19 发射 −1.8% 换 −0.8%，位 20 换 0）。但顶点 / 计算 shader 没查过：`COMPUTE_ACTIVE` +18%，tiler 迭代器 +42%，队列串行时它们在关键路径上；回放语料只有 2 个顶点、0 个计算 shader，近来的 ISEL 改动都只对片元生效。下一步先拿 TOTK 的顶点 / 计算 shader（`sgtotk/spv` 有 SPIR-V）和原厂二进制逐个比指令数，再决定。我们的二进制（prof192）：顶点 106 个共 49050 条（`LD_PKA` 1598，`PAN_G2_UBO_PUSH` 位 1 已默认开），计算 34 个共 37743 条（`BRANCH` 6749、`LD_PKA` 2226、`LEA_PKA` 1748）；UBO 推送没有覆盖计算 shader，dispatch 路径也没接 `g2_copy_promoted_consts`。片元侧剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
 
 ## 3. 工作约束（用户明确要求）
 
