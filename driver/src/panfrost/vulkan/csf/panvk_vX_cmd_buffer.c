@@ -346,6 +346,10 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_barrier_skip, "PANVK_G2_BARRIER_SKIP", 0)
 /* Measurement only, unsafe: bit (i * 3 + j) drops subqueue i waiting on
  * subqueue j (0 vertex/tiler, 1 fragment, 2 compute). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_barrier_skip_pairs, "PANVK_G2_BARRIER_SKIP_PAIRS", 0)
+/* Measurement only, not safe: drop the vertex/tiler (bit 0) or compute (bit 1) wait on the
+ * fragment subqueue when no fragment shader recorded since that wait was last deferred
+ * touched global memory. Sizes what tracking buffer accesses could save (2.69 §86). */
+DEBUG_GET_ONCE_NUM_OPTION(g2_skip_noglobal, "PANVK_G2_SKIP_NOGLOBAL", 0)
 /* PANVK_G2_BARRIER_SB (debug.mesa.panvk.g2.barrier.sb), default 3, 0 turns it off. N > 0: a subqueue
  * that has to wait for another one at a barrier takes a token from a shared scoreboard entry
  * instead of waiting on the other's sync object, the way the vendor driver orders its queues
@@ -1877,7 +1881,12 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
       g2_ird_relax_barrier(cmdbuf, pDependencyInfo, &deps);
 
    const unsigned skip = debug_get_option_g2_barrier_skip();
-   const unsigned skip_pairs = debug_get_option_g2_barrier_skip_pairs();
+   unsigned skip_pairs = debug_get_option_g2_barrier_skip_pairs();
+   const unsigned skip_ng = debug_get_option_g2_skip_noglobal();
+   if ((skip_ng & 1) && !cmdbuf->state.g2_lazy.fs_global_after)
+      skip_pairs |= BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER * 3 + PANVK_SUBQUEUE_FRAGMENT);
+   if ((skip_ng & 2) && !cmdbuf->state.g2_lazy.cfs_g_after)
+      skip_pairs |= BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE * 3 + PANVK_SUBQUEUE_FRAGMENT);
    if ((skip || skip_pairs) && !deps.crc.count &&
        !g2_barrier_touches_host(pDependencyInfo)) {
       struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);

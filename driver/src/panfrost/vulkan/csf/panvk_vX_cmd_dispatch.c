@@ -449,6 +449,8 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
                          : lazy->cfs_w_before ? 1
                          : lazy->cfs_g_before ? 2
                          : cs->info.writes_global ? 3 : 4));
+      if (cs->info.reads_images && !lazy->cfs_w_before && !lazy->cfs_g_before)
+         panvk_g2_rec_stat(PANVK_G2_REC_CSF_TEX_CLEAN);
    }
    /* What can this dispatch write that a promoted load reads? A transfer command says so
     * itself; a compute shader of the application only reaches such a buffer through a
