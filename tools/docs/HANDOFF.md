@@ -2668,6 +2668,17 @@ exp110（md5 `09d5a962…`，不设任何属性，`chain110.sh`）：
    - 默认改 1 的理由：和原厂对 `RelaxedPrecision` 的处理一致，计数器方向一致，画面无变化；LOR 的 shader 没有这个修饰，不受影响。关掉：`debug.mesa.pan.g2.mediump=0`。
    - 同频对原厂（c240 v1/v2 对 c246 b1/b2，每帧）：`GPU_ACTIVE` 8.73 对 9.93M，`ITER_FRAG` 5.60 对 5.97，`ITER_TILER` 1.20 对 1.71，`ITER_COMP` 1.28 对 1.03；发射槽 115 对 145M，CVT 13.2 对 22.2M，FMA 27.2 对 29.5M；`ATTR_ISSUE` 1.0 对 2.6M，`LS_MEM_READ_FULL` 60 对 413k，`LS_MEM_READ_SHORT` 1.57 对 2.63M。
    - 下一步：chain248 在 238.74 MHz 关掉缩短代码的编译器默认项（`FOLD_FRAG_W`、`LUT3`、`TEX_SIZE_FAU`、`EMPTY_IF`、`GCM_VN`、`ISEL` 位 17），量 GPU 受限时每个发射槽值多少时间。之前"发射少了、时间不变"的结论都是在 412.8 MHz（GPU 只忙 65–69%）下得到的。
+74. **GPU 满载时编译器方向重新有价值**（chain248，`sgtotk/c248`，exp188，238.74 MHz）。o = 关掉缩短代码的编译器默认项（`fold.frag.w=0`、`lut3=0`、`tex.size.fau=0`、`empty.if=0`、`gcm.vn=0`、`isel=255`）。
+   - fps：b 17.87 / 17.08 / 17.78 / 17.93，o 16.45 / 16.06 / 16.52 / 16.67（约 −7%）。dmesg 0，已还原。
+   - 每帧：发射槽 +20.6M（+14%）对应 `GPU_ACTIVE` +0.54M（+5.4%）、`ITER_FRAG_ACTIVE` +7.7%，即**每 1M 发射槽约 0.026M GPU 周期**。我们比原厂多约 30M 发射槽（145 对 115M），约合 0.8M，占 `GPU_ACTIVE` 差距 1.2M 的大头。§68 里"编译器弹性很低"是在 412.8 MHz（GPU 只忙 65–69%）或小改动上得到的，GPU 受限时不成立。
+75. **chain249：`KBITS=3`、`ISEL=262143` 都不改默认**（`sgtotk/c249`，exp189 = MEDIUMP 默认 1，238.74 MHz）。回归带 k + i 36/0，dmesg 0，已还原。
+   - fps：b 18.04 / 17.72 / 18.24，k（`kbits=3`）17.93 / 17.94 / 18.13，i（`isel=262143`）17.32 / 17.77 / 18.24。每帧 `GPU_ACTIVE` b 10.16 / 9.99 / 9.78，k 9.98 / 9.96 / 9.95，i 9.90 / 9.88 / 9.90；发射槽 b 约 145.6M，k 不变（标题场景不执行），i −1.2%，`LS_MEM_WRITE_FULL` i +6%。收益在波动内。
+   - exp189 的 `LS_MEM_WRITE_FULL` 每帧 686k → 316k（MEDIUMP 去掉了 `35e1a81a` 的溢出），原厂 218k。
+76. **v15 的单条 `FLOG.f32` / `FEXPF.f32`**（`653a5af`，`PAN_G2_ISEL` 位 19，默认关）：原厂的 pow 是 `FLOG`、`FMUL`、`FEXPF` 三条；我们 log2 用 5 条、exp2 用 3 条。两条在 v15 的 SFU 表指令组里（opcode2 16、17），布局与 `FRCP.f32` 相同，按 `FRCP.f32` 打包后改 opcode2。
+   - 主机：TOTK 157 个 NIR 回放 0 失败，静态 64525 → 62930（−2.5%）。
+   - 上机数值（`fixtures/fsrun_logexp.frag`，64×32 RGBA32F，`fsrun_logexp.py` 按 float ULP 比对，含 0、负数、±200、inf）：两边 0 个坏像素；最大误差 log2 0.7 → 1.4 ulp，exp2 2.9 → 2.9，pow 6.5 → 9.3。底数是 2。
+   - 238.74 MHz 游戏轮见 chain250。
+   - 同时试过（没提交）：LCRA 先放向量再放标量（想让喂给 `TEX` 等的 `MOV` 变成自拷贝）。语料总量 −0.3%，热 shader 有升有降（fs-109 +5、fs-5 −55），按热度加权约 +0.1%，还有两个大 shader 从 0 溢出变成 10:238。放弃。
 
 ## 3. 差距目前的结论
 
