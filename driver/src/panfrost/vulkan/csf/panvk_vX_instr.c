@@ -14,9 +14,10 @@ panvk_instr_end_barrier(enum panvk_subqueue_id id,
                         struct panvk_utrace_cs_info *cs_info,
                         const struct panvk_instr_end_args *const args)
 {
+   /* Bits 4-5 carry the subqueue, so a trace can be split by queue. */
    trace_end_barrier(&cs_info->cmdbuf->utrace.uts[id], cs_info,
                      args->barrier.wait_sb_mask,
-                     args->barrier.wait_subqueue_mask);
+                     args->barrier.wait_subqueue_mask | (id << 4));
 }
 
 static void
@@ -32,8 +33,9 @@ panvk_instr_end_render(enum panvk_subqueue_id id,
                        struct panvk_utrace_cs_info *cs_info,
                        const struct panvk_instr_end_args *const args)
 {
-   trace_end_render(&cs_info->cmdbuf->utrace.uts[id], cs_info, args->render.flags,
-                    args->render.fb);
+   /* Bits 28-29 carry the subqueue, so a trace can be split by queue. */
+   trace_end_render(&cs_info->cmdbuf->utrace.uts[id], cs_info,
+                    args->render.flags | ((uint32_t)id << 28), args->render.fb);
 }
 
 static void
