@@ -8,6 +8,7 @@
 #include "panvk_utrace.h"
 
 #include "kmod/pan_kmod.h"
+#include "kmod/kbase_kmod.h"
 #include "util/log.h"
 #include "util/timespec.h"
 #include "panvk_device.h"
@@ -104,6 +105,15 @@ panvk_utrace_read_ts(struct u_trace_context *utctx, void *timestamps,
 
       data->sync = NULL;
       data->wait_value = 0;
+   }
+   if (data->kbase_group && data->kbase_seq) {
+      struct timespec now;
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      if (!pan_kmod_kbase_csf_wait(data->kbase_group, data->kbase_seq,
+                                   (int64_t)now.tv_sec * 1000000000ll + now.tv_nsec +
+                                      5000000000ll))
+         mesa_logw("utrace: kbase submission %" PRIu64 " did not complete", data->kbase_seq);
+      data->kbase_seq = 0;
    }
 
    const uint64_t *ts_ptr = buf->host + offset_B;

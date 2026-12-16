@@ -1735,9 +1735,15 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
       }
    }
 
+   /* u_trace: each traced subqueue of a command buffer gets one flush; a command buffer that can
+    * be submitted again also gets a clone stream copying its timestamps out. */
+   const bool utrace = u_trace_should_process(&dev->utrace.utctx) &&
+                       dev->kmod.dev->props.timestamp_frequency;
    unsigned max_calls = PANVK_SUBQUEUE_COUNT;
    for (uint32_t i = 0; i < vk_submit->command_buffer_count; i++)
-      max_calls += PANVK_SUBQUEUE_COUNT;
+      max_calls += PANVK_SUBQUEUE_COUNT * (utrace ? 2 : 1);
+   struct panvk_utrace_flush_data *ut_data[utrace ? max_calls : 1];
+   unsigned nr_ut = 0;
    struct pan_kmod_kbase_cs_call *calls = malloc(max_calls * sizeof(*calls));
    struct panvk_kbase_csf_done *d =
       malloc(sizeof(*d) +
@@ -1781,6 +1787,53 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
             .addr = cs_root_chunk_gpu_addr(b),
          };
       }
+
+      for (uint32_t j = 0; utrace && j < PANVK_SUBQUEUE_COUNT; j++) {
+         struct u_trace *ut = &cmdbuf->utrace.uts[j];
+         if (!u_trace_has_points(ut))
+            continue;
+
+         struct panvk_utrace_flush_data *data = calloc(1, sizeof(*data));
+         if (!data)
+            continue;
+         *data = (struct panvk_utrace_flush_data){
+            .subqueue = j,
+            .kbase_group = queue->kbase_group,
+            .free_self = true,
+         };
+         util_dynarray_init(&data->clone_cs_bufs, NULL);
+
+         struct u_trace clone_ut;
+         if (!(cmdbuf->flags & VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)) {
+            u_trace_init(&clone_ut, &dev->utrace.utctx);
+            struct panvk_utrace_clone_cs_ctx clone_ctx = {
+               .dev = dev,
+            };
+            util_dynarray_init(&clone_ctx.cs_bufs, NULL);
+            struct cs_builder clone_builder;
+            panvk_per_arch(utrace_clone_init_builder)(&clone_builder, dev, &clone_ctx);
+            u_trace_clone_append(u_trace_begin_iterator(ut), u_trace_end_iterator(ut),
+                                 &clone_ut, &clone_builder, panvk_per_arch(utrace_copy_buffer));
+            panvk_per_arch(utrace_clone_finish_builder)(&clone_builder);
+            data->clone_cs_bufs = clone_ctx.cs_bufs;
+
+            if (!cs_is_valid(&clone_builder)) {
+               /* The command buffer keeps its own trace: it writes it again next time. */
+               mesa_loge("utrace: clone CS builder invalid; dropping trace for this submit");
+               u_trace_fini(&clone_ut);
+               dev->utrace.utctx.delete_flush_data(&dev->utrace.utctx, data);
+               continue;
+            }
+            calls[nr_calls++] = (struct pan_kmod_kbase_cs_call){
+               .queue = j,
+               .size = cs_root_chunk_size(&clone_builder),
+               .addr = cs_root_chunk_gpu_addr(&clone_builder),
+            };
+            ut = &clone_ut;
+         }
+         ut_data[nr_ut++] = data;
+         u_trace_flush(ut, data, dev->vk.current_frame, true);
+      }
    }
 
    d->queue = queue;
@@ -1799,6 +1852,10 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
                                 BITFIELD_MASK(PANVK_SUBQUEUE_COUNT), wait_seq,
                                 panvk_kbase_csf_done, d);
    free(calls);
+   for (unsigned i = 0; i < nr_ut; i++)
+      ut_data[i]->kbase_seq = seq;
+   if (nr_ut)
+      u_trace_context_process(&dev->utrace.utctx, false);
    if (!seq) {
       /* Signal anyway, so nothing waits forever on work that was never sent. */
       panvk_kbase_csf_done(d, false);

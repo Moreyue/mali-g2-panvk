@@ -16,11 +16,17 @@
 struct panvk_device;
 struct vk_sync;
 
+struct pan_kmod_kbase_csf_group;
+
 struct panvk_utrace_flush_data {
    uint32_t subqueue;
 
    struct vk_sync *sync;
    uint64_t wait_value;
+
+   /* kbase: the timestamps are there once submission kbase_seq of kbase_group completes. */
+   struct pan_kmod_kbase_csf_group *kbase_group;
+   uint64_t kbase_seq;
 
    struct util_dynarray clone_cs_bufs;
    bool free_self;
