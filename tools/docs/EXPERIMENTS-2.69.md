@@ -242,3 +242,8 @@ Policy marker: biblioklept
    - 起因：chain260 的 trace 里，`Thread-9` 每帧约 4.4 次 ≥1 ms 的睡眠，平均约 3.5 ms（原厂约 4.1 次、3.2 ms）；睡眠里最后一次 mali fence 触发到它被调度回来，中位约 0.3 ms，p90 约 4 ms。
    - 结果（每帧不在 CPU 上的时间按 `simpleperf stat` 的运行时间算）：w（`WAIT_POLL=1`）fps 18.01 / 18.51 / 17.77，16.2 / 18.2 / 17.4 ms；b（默认）18.04 / 17.74，17.8 / 15.9 ms。两组没有差别，和 2.63 §6 的结论一致：fence 转发延迟不是差距所在。
 
+93. **原厂的 VT 队列同样在每个屏障处等片元队列，不延后；差距是我们 VT 这一段更长，不是多了这条等待**（chain271，原厂 TOTK，vsnapdrv 第 70 s 快照，`tools/work/vsnap271/seq-*.txt`；dmesg 0）。
+   - 快照里 24 个 0x11000 的命令环，4 个在用：VT（`5ff7bcd000`，`RUN_IDVS2` / `FINISH_TILING`）、片元（`5ff7bb9000`）、两个计算环（`5ff7bef000`、`5ff7ba5000`，后者也跑少量 `RUN_FRAGMENT2`）。按 INC / DEC 配对，共享记分板项是“一对队列一项”：片元→VT #8、片元→计算 #6 / #3，计算→VT #4 / #9，计算→片元 #12 / #2，计算之间 #5 / #7，VT→片元是 tiling 用的 #1。所有 INC 都是 `defer_immediate`、掩码 `0xfffc`（等本队列全部迭代器槽），和我们 `g2_sbw_give` 的形状一样。
+   - VT 环每个 pass：`(DEC #4 #8 #9)×k → INC #0/#1 → FLUSH → RUN_COMPUTE → RUN_IDVS2… → FINISH_TILING → INC #0/#1`。窗口内 104 个 tiling pass、45 处等待、取走 #8 共 81 个（k = 1–5，连续几个屏障就连取几个）。片元环每个 pass 结束后要么 `+6 +8 +3`（向三个队列各发一个，连续屏障时重复），要么 `-12 -2`（等两个计算队列）。也就是说原厂在屏障处立即发等待，每个 ALL→ALL 屏障 VT 都等片元，没有延后、也没有按资源取消。
+   - VT 环上每个 pass 前的 `RUN_COMPUTE` 紧跟 `HEAP_OPERATION.vt_start`，只有 1×1×1 个工作组，是每 pass 的小辅助作业，不是把顶点工作挪到计算。
+   - 结论：VT←FRAG 串行化两边都有。§86 / §91 里只去这条等待能追上原厂，是因为去掉后我们较长的 VT 段被片元时间盖住了；原厂的 VT 段本来就短（§85：tiler 迭代器每帧 1.70M 对 1.21M，`ATTR_ISSUE` 2.61M 对 1.03M）。在 VT←FRAG 等待上找合法的取消形状（§87）没有原厂先例，这条线关闭；下一步查 VT 段（顶点 shader、IDVS、tiler）为什么长。

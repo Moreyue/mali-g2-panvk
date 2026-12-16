@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # chain271: vendor TOTK capture through vsnapdrv again (chain226 recipe), to read the vendor's
 # vertex/tiler ring: whether and where it waits for the fragment queue after TOTK's
-# ALL_COMMANDS -> ALL_COMMANDS barriers (2.69 §92). chain226 decoded all 24 rings in one csdecode
+# ALL_COMMANDS -> ALL_COMMANDS barriers (2.69 §93). chain226 decoded all 24 rings in one csdecode
 # run, which crashed in the third ring; here every ring is decoded on its own (CSDECODE_NO_SRT=1,
 # 120 s timeout), compressed, and the mapping dumps are deleted afterwards.
 # usage: sh chain271.sh
