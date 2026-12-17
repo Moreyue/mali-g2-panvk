@@ -1664,12 +1664,13 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      rec[PANVK_G2_REC_CLEAR_MERGED] / secs, panvk_g2_ubo_buffers[0],
                      panvk_g2_ubo_buffers[1]);
       panvk_g2_trace("sbwstat per_s token=%.0f dec=%.0f ondemand=%.0f covered=%.0f cap=%.2f "
-                     "over=%.2f block=%.2f end=%.0f e7=%.1f",
+                     "over=%.2f block=%.2f end=%.0f e7=%.1f promo_copy=%.0f promo_reuse=%.0f",
                      rec[PANVK_G2_REC_SBW_TOKEN] / secs, rec[PANVK_G2_REC_SBW_DEC] / secs,
                      rec[PANVK_G2_REC_SBW_ONDEMAND] / secs, rec[PANVK_G2_REC_SBW_COVERED] / secs,
                      rec[PANVK_G2_REC_SBW_CAP] / secs, rec[PANVK_G2_REC_SBW_OVER] / secs,
                      rec[PANVK_G2_REC_SBW_BLOCK] / secs, rec[PANVK_G2_REC_SBW_END] / secs,
-                     rec[PANVK_G2_REC_SBW_E7] / secs);
+                     rec[PANVK_G2_REC_SBW_E7] / secs, rec[PANVK_G2_REC_PROMO_COPY] / secs,
+                     rec[PANVK_G2_REC_PROMO_REUSE] / secs);
       uint64_t lat[PAN_KMOD_KBASE_LAT_COUNT];
       pan_kmod_kbase_lat_stats(lat);
       panvk_g2_trace("latstat per_s waits=%.0f wait_ms=%.2f hops=%.0f hop_us=%.0f max_hop_us=%.0f "

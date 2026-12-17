@@ -814,6 +814,9 @@ panvk_per_arch(add_cs_deps)(struct panvk_cmd_buffer *cmdbuf,
                             struct panvk_cs_deps *out,
                             bool is_set_event)
 {
+#if PAN_ARCH == 15
+   cmdbuf->state.g2_write_gen++;
+#endif
    bool is_asymmetric_event =
       is_set_event &&
       in->dependencyFlags & VK_DEPENDENCY_ASYMMETRIC_EVENT_BIT_KHR;
@@ -2366,6 +2369,7 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
       return;
 
 #if PAN_ARCH == 15
+   primary->state.g2_write_gen++;
    if (!primary->state.g2_lazy.in_render)
       panvk_per_arch(g2_flush_pending_clear)(primary);
 #endif

@@ -701,6 +701,19 @@ struct panvk_cmd_buffer {
          uint32_t in_barrier;
       } g2_sbw;
 
+      /* PANVK_G2_PROMO_REUSE: bumped by every dependency, so memory a draw's promoted words
+       * come from can only have been written in between if this changed. */
+      uint32_t g2_write_gen;
+      /* The last promoted copy of each stage (0 vertex, 1 fragment): which shader, the
+       * source of each run, and the uniform block it went to. */
+      struct {
+         const void *shader;
+         uint32_t gen;
+         uint64_t fau;
+         uint64_t ptrs[96];
+         uint32_t words[96];
+      } g2_promo_last[2];
+
       /* PANVK_G2_IRD. */
       struct {
          /* A fragment job was recorded in this command buffer. */

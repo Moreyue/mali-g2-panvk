@@ -117,6 +117,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_BARRIER_SKIP_PAIRS` | 0 | **不安全，只测量**。第 i*3+j 位：子队列 i 不再等 j（0 VT、1 FRAG、2 计算）（2.4）。exp203 之前，IRD 延后片元信号的屏障里会连带删掉其他等片元队列的边（2.69 §97） |
 | `PANVK_G2_FINISH_NOFLUSH` | 0（exp203） | 1：kbase 上命令缓冲结束时不再做 L2/LSC clean（提交末尾已有 clean+invalidate）。未测（2.69 §97） |
 | `PANVK_G2_IDVS_STAGE` | 0（exp203） | `RUN_IDVS2.stage` 字段；原厂是 2（Vertex）。未测（2.69 §97） |
+| `PANVK_G2_PROMO_REUSE` | 0（exp203） | 1：push uniform 不脏、shader 和提升字的源都相同、中间没有依赖时，沿用上一个 draw 的 uniform 块，不再重拷提升字。未测（2.69 §97） |
 | `PANVK_G2_SBW_PARTIAL` | 0（exp203） | 位 0：共享 scoreboard 令牌只取到需要的那个，到上限时只取最老的；位 1：新令牌的 defer slot 并上同 entry 本命令缓冲里所有令牌的。未测（2.69 §97） |
 | `PANVK_G2_BARRIER_SB` | **3**（2.62 起） | 屏障的跨队列等待走共享 scoreboard 令牌（entry 2–7），不再读写子队列 sync object。值是一个 entry 里最多留几个未取的令牌；0 关闭，回到 sync object。统计行 `sbwstat`。见 2.62 |
 | `PANVK_G2_BARRIER_SB_MASK` | 0 | 探针：给每个令牌的 defer 掩码再并上这些 slot（掩码为 0 的立即模式 `SHARED_SB_INC` 固件判非法，2.62） |

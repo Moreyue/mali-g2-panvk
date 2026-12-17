@@ -87,6 +87,10 @@ enum panvk_g2_rec_stat {
    /* PANVK_G2_SKIP_CLEAN_SITES: vertex/tiler, compute waits on the fragment subqueue dropped */
    PANVK_G2_REC_CLEAN_DROP,
    PANVK_G2_REC_CLEAN_DROP_CS,
+   /* PANVK_G2_PROMO_REUSE: promoted uniform copies done, and those skipped because the
+    * previous draw of the same shader copied the same words */
+   PANVK_G2_REC_PROMO_COPY,
+   PANVK_G2_REC_PROMO_REUSE,
    PANVK_G2_REC_COUNT,
 };
 
