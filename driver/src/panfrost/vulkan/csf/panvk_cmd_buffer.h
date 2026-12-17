@@ -677,6 +677,9 @@ struct panvk_cmd_buffer {
          bool cfs_w_before, cfs_w_after, cfs_g_before, cfs_g_after;
          /* PANVK_G2_SKIP_CLEAN_SITES: the draw emitting the wait needs it anyway */
          bool keep_clean;
+         /* Diagnostics: a dispatch writing buffers was recorded since the vertex/tiler
+          * subqueue last emitted a wait on the compute subqueue. */
+         bool cs_wbuf;
          /* PANVK_G2_QUIET_SKIP deferred vertex/tiler waits, which a render
           * pass has to emit before it starts. */
          bool vt_any;

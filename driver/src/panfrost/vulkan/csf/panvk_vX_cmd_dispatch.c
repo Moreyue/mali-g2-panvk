@@ -452,6 +452,12 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
       if (cs->info.reads_images && !lazy->cfs_w_before && !lazy->cfs_g_before)
          panvk_g2_rec_stat(PANVK_G2_REC_CSF_TEX_CLEAN);
    }
+   if (panvk_g2_diagnostics)
+      panvk_g2_rec_stat(cs->info.writes_buffers ? PANVK_G2_REC_CS_WBUF
+                        : cs->info.writes_global ? PANVK_G2_REC_CS_WIMG
+                                                 : PANVK_G2_REC_CS_WNONE);
+   if (cs->info.writes_buffers)
+      cmdbuf->state.g2_lazy.cs_wbuf = true;
    /* What can this dispatch write that a promoted load reads? A transfer command says so
     * itself; a compute shader of the application only reaches such a buffer through a
     * storage binding or a device address. */

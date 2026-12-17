@@ -758,6 +758,9 @@ struct pan_shader_info {
    /* panvk v15, diagnostics only: the shader loads, stores or atomically
     * updates global memory (storage buffers, device addresses) */
    bool uses_global;
+   /* panvk v15, diagnostics only: the shader stores to or atomically updates storage
+    * buffers or device addresses (image stores are not counted) */
+   bool writes_buffers;
 
    unsigned sampler_count;
    unsigned texture_count;

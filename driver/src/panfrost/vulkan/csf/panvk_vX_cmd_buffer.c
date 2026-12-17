@@ -1208,6 +1208,13 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
    if (panvk_g2_diagnostics && i == PANVK_SUBQUEUE_VERTEX_TILER &&
        (mask & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)))
       panvk_g2_rec_stat(PANVK_G2_REC_VTF_SITE + MIN2(site, PANVK_G2_LAZY_SITE_OTHER));
+   if (i == PANVK_SUBQUEUE_VERTEX_TILER && (mask & BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE))) {
+      if (panvk_g2_diagnostics)
+         panvk_g2_rec_stat((site == PANVK_G2_LAZY_SITE_BEGIN ? PANVK_G2_REC_VTC_BEGIN_BUF
+                                                             : PANVK_G2_REC_VTC_OTHER_BUF) +
+                           (lazy->cs_wbuf ? 0 : 1));
+      lazy->cs_wbuf = false;
+   }
 
    struct cs_builder *b = &cmdbuf->state.cs[i].builder;
    struct cs_index tmp_regs = cs_scratch_reg_tuple(b, 0, 4);

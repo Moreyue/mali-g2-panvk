@@ -91,6 +91,16 @@ enum panvk_g2_rec_stat {
     * previous draw of the same shader copied the same words */
    PANVK_G2_REC_PROMO_COPY,
    PANVK_G2_REC_PROMO_REUSE,
+   /* dispatches whose compute shader writes buffers / only images / nothing */
+   PANVK_G2_REC_CS_WBUF,
+   PANVK_G2_REC_CS_WIMG,
+   PANVK_G2_REC_CS_WNONE,
+   /* vertex/tiler waits on the compute subqueue emitted at a render pass start / elsewhere,
+    * each split by whether a dispatch writing buffers was recorded since the last such wait */
+   PANVK_G2_REC_VTC_BEGIN_BUF,
+   PANVK_G2_REC_VTC_BEGIN_NOBUF,
+   PANVK_G2_REC_VTC_OTHER_BUF,
+   PANVK_G2_REC_VTC_OTHER_NOBUF,
    PANVK_G2_REC_COUNT,
 };
 
