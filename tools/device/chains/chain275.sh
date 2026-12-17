@@ -76,7 +76,8 @@ for g in dv dc dd dr; do
   : > $EV; chmod 666 $EV
   case $g in dv) x=$SP=2 ;; dc) x=$SP=128 ;; dd) x=$DG=1 ;; dr) x=$PR=1 ;; esac
   one $F $g $BS:$x:$DG=1:$TA=9999
-  grep -a -E "recstat|sbwstat per_s|submitstat" $EV | grep -v memsync | grep -v memmap | sed 's/^PANVK_G2_V1 pid=[0-9]* tid=[0-9]* //' | tail -10 | cut -c1-600 > $C/$g-diag.txt
+  grep -a -E "recstat|sbwstat|submitstat" $EV | grep -a -v -E "memsync|memmap" | sed 's/^PANVK_G2_V1 pid=[0-9]* tid=[0-9]* //' | tail -400 > $C/$g-ev.txt
+  { grep -a "sbwstat" $C/$g-ev.txt | tail -3; grep -a "recstat" $C/$g-ev.txt | tail -6; } | cut -c1-600 > $C/$g-diag.txt
   echo "$g diag:"; cat $C/$g-diag.txt
   rm -f $EV
 done
