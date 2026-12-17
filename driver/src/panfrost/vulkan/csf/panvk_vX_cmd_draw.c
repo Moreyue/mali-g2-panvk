@@ -2900,10 +2900,10 @@ prepare_fs(struct panvk_cmd_buffer *cmdbuf,
 /* Where a promoted run is read from, and how many of its words lie inside what is bound
  * (PAN_G2_UBO_PUSH: the rest reads zero). 0 when nothing can be read. */
 static uint64_t
-g2_promo_run_src(const struct panvk_cmd_buffer *cmdbuf,
-                 const struct panvk_g2_promo_run *run, unsigned *words)
+g2_promo_run_src_ds(const struct panvk_cmd_buffer *cmdbuf,
+                    const struct panvk_descriptor_state *desc_state,
+                    const struct panvk_g2_promo_run *run, unsigned *words)
 {
-   const struct panvk_descriptor_state *desc_state = &cmdbuf->state.gfx.desc_state;
    uint64_t addr = 0, size = 0;
 
    *words = 0;
@@ -2947,10 +2947,18 @@ g2_promo_run_src(const struct panvk_cmd_buffer *cmdbuf,
    return *words ? addr : 0;
 }
 
+static uint64_t
+g2_promo_run_src(const struct panvk_cmd_buffer *cmdbuf,
+                 const struct panvk_g2_promo_run *run, unsigned *words)
+{
+   return g2_promo_run_src_ds(cmdbuf, &cmdbuf->state.gfx.desc_state, run, words);
+}
+
 static void
-g2_copy_promoted_consts(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
-                        const struct panvk_shader_variant *shader,
-                        struct pan_ptr fau, uint32_t repeat_count)
+g2_copy_promoted_consts_ds(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
+                           const struct panvk_descriptor_state *desc_state,
+                           const struct panvk_shader_variant *shader,
+                           struct pan_ptr fau, uint32_t repeat_count)
 {
    const uint32_t nruns = shader->fau.promo_count;
    if (!nruns || !fau.gpu)
@@ -2959,7 +2967,7 @@ g2_copy_promoted_consts(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
    uint64_t ptrs[PANVK_G2_MAX_PROMO_RUNS];
    unsigned words[PANVK_G2_MAX_PROMO_RUNS];
    for (uint32_t i = 0; i < nruns; i++)
-      ptrs[i] = g2_promo_run_src(cmdbuf, &shader->fau.promo[i], &words[i]);
+      ptrs[i] = g2_promo_run_src_ds(cmdbuf, desc_state, &shader->fau.promo[i], &words[i]);
 
    const unsigned data_regs = 40;
    struct cs_index src = cs_scratch_reg64(b, 40);
@@ -3032,6 +3040,26 @@ g2_copy_promoted_consts(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
 
    if (any)
       cs_flush_stores(b);
+}
+
+static void
+g2_copy_promoted_consts(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
+                        const struct panvk_shader_variant *shader,
+                        struct pan_ptr fau, uint32_t repeat_count)
+{
+   g2_copy_promoted_consts_ds(cmdbuf, b, &cmdbuf->state.gfx.desc_state, shader, fau,
+                              repeat_count);
+}
+
+/* PAN_G2_UBO_PUSH bit 4: a compute shader's promoted words, copied by the compute subqueue
+ * itself right before the dispatch, after the waits barriers recorded for it. */
+void
+panvk_per_arch(g2_copy_compute_promoted)(struct panvk_cmd_buffer *cmdbuf,
+                                         struct cs_builder *b,
+                                         const struct panvk_shader_variant *shader,
+                                         struct pan_ptr fau)
+{
+   g2_copy_promoted_consts_ds(cmdbuf, b, &cmdbuf->state.compute.desc_state, shader, fau, 1);
 }
 
 /* PAN_G2_TEX_SIZE_FAU: the words g2_tex_size_hoist() moved out of the shader, computed from

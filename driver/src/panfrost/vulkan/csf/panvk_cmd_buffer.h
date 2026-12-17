@@ -836,6 +836,11 @@ void panvk_per_arch(g2_flush_lazy_waits)(struct panvk_cmd_buffer *cmdbuf,
 /* Emit the waits deferred for subqueue except those on the subqueues in keep, which stay
  * deferred (with the cache flush, redone when they are emitted). site: enum
  * panvk_g2_lazy_site, for diagnostics. */
+struct panvk_shader_variant;
+void panvk_per_arch(g2_copy_compute_promoted)(struct panvk_cmd_buffer *cmdbuf,
+                                              struct cs_builder *b,
+                                              const struct panvk_shader_variant *shader,
+                                              struct pan_ptr fau);
 void panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
                                             uint32_t subqueue, uint32_t keep,
                                             unsigned site);

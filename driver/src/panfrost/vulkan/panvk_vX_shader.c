@@ -1285,8 +1285,10 @@ g2_promote_ubo_consts(nir_shader *nir, struct panvk_shader_variant *shader,
                       const struct panvk_shader_desc_info *desc_info)
 {
    const unsigned mode = pan_g2_ubo_push();
+   /* Bit 4: compute shaders, copied by the compute subqueue at the dispatch. */
    if (!((nir->info.stage == MESA_SHADER_FRAGMENT && (mode & 1)) ||
-         (nir->info.stage == MESA_SHADER_VERTEX && (mode & 2))))
+         (nir->info.stage == MESA_SHADER_VERTEX && (mode & 2)) ||
+         (nir->info.stage == MESA_SHADER_COMPUTE && (mode & 16))))
       return;
 
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);

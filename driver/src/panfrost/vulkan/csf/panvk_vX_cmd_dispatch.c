@@ -521,6 +521,15 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
 
    struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
 
+#if PAN_ARCH == 15
+   /* The promoted words are this dispatch's own copy of the bound uniform buffers; the FAU
+    * pointer has to follow the freshly allocated buffer even when nothing else changed. */
+   if (cs->fau.promo_count) {
+      panvk_per_arch(g2_copy_compute_promoted)(cmdbuf, b, cs, push_uniforms);
+      compute_state_set_dirty(cmdbuf, PUSH_UNIFORMS);
+   }
+#endif
+
    /* Copy the global TLS pointer and size to the per-job TSD. */
    if (cs->info.tls_size) {
       cs_move64_to(b, cs_scratch_reg64(b, 0), cmdbuf->state.tls.desc.gpu);
