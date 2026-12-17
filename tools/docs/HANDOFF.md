@@ -37,11 +37,11 @@ Policy marker: biblioklept
 
 **平板上的驱动**：`drv/exp192`（当前默认值）、`drv/exp193`（另有 `PAN_G2_ISEL` 位 20 = `TEX_DUAL`，默认关）、`drv/exp198`（HEAD 1d3e3cc 的构建，默认值同 exp192，WSL 里留有未剥符号的 `/root/unstripped-exp198.so`，做 simpleperf 符号化用）。HEAD 之后另有 exp199 的内存诊断行（`recstat memalloc / memmap / memsync`）和 exp200 的 `PANVK_KBASE_FRAME_FENCE_DONE`（默认 0），默认行为不变，平板上已删。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：chain276（平板上，b / `SKIP_PAIRS=6` / 130 各两轮加 SP=6 诊断，保留截图）。上一轮 chain275（2.69 §99）：两条片元等待一起去（不安全）每三角形 `GPU_ACTIVE` −10.4%，`SKIP_NOGLOBAL=3`（也不安全，VS 侧和读图像的 dispatch 都没查）−4.2%，单去一条或单开 NG 一位几乎没用。
+**进行中**：无。chain276（2.69 §100）：`SKIP_PAIRS=6`（VT 不等 FRAG 也不等 COMPUTE，不安全）每三角形 `GPU_ACTIVE` −10.1%，等于两条片元等待都去；收益全部来自 VT 与片元重叠。合法版本的目标：让 VT 不经计算队列间接等片元。
 
 ## 2. 下一步
 
-1. 两条片元等待（§98、§99）：先看 chain276。若 `SKIP_PAIRS=6` 接近 −10%，收益来自 VT 与片元重叠，COMPUTE←FRAG 可以保留，要做的是让 VT 对计算队列的令牌不连带片元等待；若只有 −1–2%，计算队列也要和片元重叠，合法空间小。`SKIP_NOGLOBAL=3` 加 VS 侧检查不是合法版本（还漏了读图像的 dispatch），先不做。看 SP=130 轮的截图是否缺画面。
+1. VT 与片元重叠（§98–§100，上限约 10%）：VT←FRAG 已能按 draw 规则延后（`VT_SPLIT=1`），卡在 pass 开始处的 VT←COMPUTE，计算队列的 dispatch 大多真要等片元。下一步加诊断：计算 dispatch 是否写缓冲区（SSBO / 设备地址）还是只写图像，VT 的 draw 是否读到计算队列写过的缓冲区。若 TOTK 的计算只写图像，VT←COMPUTE 只需在 VS 采样图像的 draw（每秒约 57）前发，可以做成合法开关；若写缓冲区，要按地址范围跟踪（存储绑定的范围对 VS 读的顶点 / 索引 / UBO 范围），代价大。
 2. `PROMO_REUSE` 命中只有约 13%（§99），收益在噪声内，不改默认。`FINISH_NOFLUSH` 是可做默认的候选（刷新周期 −26%，`GPU_ACTIVE` 不变）。
 3. 迭代器工作量（§96，tiler 2.08 对原厂 1.47）：`IDVS_STAGE` 无作用（§98）。拆 VT 段：顶点 shader 指令 / UBO 读、IDVS 的 varying 写、tiler 本身；需要在平板上抓原厂 TOTK 顶点 shader 二进制来比。
 4. 编译器：片元 shader 再少发射对 `GPU_ACTIVE` 作用很小（片元阶段只差 2%；位 19 发射 −1.8% 换 −0.8%，位 20 换 0）。但顶点 / 计算 shader 没查过：`COMPUTE_ACTIVE` +18%，tiler 迭代器 +42%，队列串行时它们在关键路径上；回放语料只有 2 个顶点、0 个计算 shader，近来的 ISEL 改动都只对片元生效。下一步先拿 TOTK 的顶点 / 计算 shader（`sgtotk/spv` 有 SPIR-V）和原厂二进制逐个比指令数，再决定。我们的二进制（prof192）：顶点 106 个共 49050 条（`LD_PKA` 1598，`PAN_G2_UBO_PUSH` 位 1 已默认开），计算 34 个共 37743 条（`BRANCH` 6749、`LD_PKA` 2226、`LEA_PKA` 1748）；UBO 推送没有覆盖计算 shader，dispatch 路径也没接 `g2_copy_promoted_consts`。片元侧剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
