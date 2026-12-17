@@ -37,11 +37,11 @@ Policy marker: biblioklept
 
 **平板上的驱动**：`drv/exp192`（当前默认值）、`drv/exp193`（另有 `PAN_G2_ISEL` 位 20 = `TEX_DUAL`，默认关）、`drv/exp198`（HEAD 1d3e3cc 的构建，默认值同 exp192，WSL 里留有未剥符号的 `/root/unstripped-exp198.so`，做 simpleperf 符号化用）。HEAD 之后另有 exp199 的内存诊断行（`recstat memalloc / memmap / memsync`）和 exp200 的 `PANVK_KBASE_FRAME_FENCE_DONE`（默认 0），默认行为不变，平板上已删。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：无。chain275–277 已跑完（2.69 §99–§101）：VT 不等 FRAG 也不等 COMPUTE（`SKIP_PAIRS=6`，不安全）每三角形 `GPU_ACTIVE` −10.1%，收益全部来自 VT 与片元重叠；TOTK 的计算 dispatch 全部写缓冲区。
+**进行中**：无。VT 与片元重叠这条线已关闭（2.69 §98–§102）：去掉 VT 的两条等待（不安全）能到 −10%，但卡住的是顶点 shader 写全局内存的 draw（重编译器模拟游戏的内存写），合法版本只有约 2%（§87）。原厂主要靠 tiler 迭代器工作少。
 
 ## 2. 下一步
 
-1. VT 与片元重叠（§98–§101，上限约 10%）：VT←FRAG 已能按 draw 规则延后（`VT_SPLIT=1`），卡在 VT←COMPUTE，它把计算队列对片元的等待传给 VT。TOTK 的计算 dispatch 全都写缓冲区（§101）。先跑 chain278 补上缺的那格：`SKIP_PAIRS=4`（只去 VT←COMPUTE，VT←FRAG 按默认延后）及加 `VT_SPLIT=1`，它是任何 VT←COMPUTE 规则的上限；若只有 −1.5% 左右，VT←FRAG 自己就会在 signal / 命令缓冲结束处重新串行，目标改为 VT 给计算队列的 signal。若有空间，再看 `g2_quiet_prepare` / `g2_quiet_record` 为什么没丢掉没有新工作的计算队列 signal（§101 的“一半”还含命令缓冲开头的计数偏差，exp205 已拆开）。另一半需要按地址范围跟踪计算写的缓冲区和 VT 读的缓冲区，代价大。
+1. tiler 迭代器（§96：每百万三角形 2.08 对原厂 1.47，约 5% 的 `GPU_ACTIVE`）：拆 VT 段——顶点 shader 指令 / UBO 读、IDVS varying 写、tiler 本身（`IDVS_STAGE` 无作用，§98）。先用已有计数器对比我们和原厂的 tiler 相关计数（同场景每三角形），找出差在哪一块，再决定是 shader 还是 tiler 配置。
 2. `PROMO_REUSE` 命中只有约 13%（§99），收益在噪声内，不改默认。`FINISH_NOFLUSH` 是可做默认的候选（刷新周期 −26%，`GPU_ACTIVE` 不变）。
 3. 迭代器工作量（§96，tiler 2.08 对原厂 1.47）：`IDVS_STAGE` 无作用（§98）。拆 VT 段：顶点 shader 指令 / UBO 读、IDVS 的 varying 写、tiler 本身；需要在平板上抓原厂 TOTK 顶点 shader 二进制来比。
 4. 编译器：片元 shader 再少发射对 `GPU_ACTIVE` 作用很小（片元阶段只差 2%；位 19 发射 −1.8% 换 −0.8%，位 20 换 0）。但顶点 / 计算 shader 没查过：`COMPUTE_ACTIVE` +18%，tiler 迭代器 +42%，队列串行时它们在关键路径上；回放语料只有 2 个顶点、0 个计算 shader，近来的 ISEL 改动都只对片元生效。下一步先拿 TOTK 的顶点 / 计算 shader（`sgtotk/spv` 有 SPIR-V）和原厂二进制逐个比指令数，再决定。我们的二进制（prof192）：顶点 106 个共 49050 条（`LD_PKA` 1598，`PAN_G2_UBO_PUSH` 位 1 已默认开），计算 34 个共 37743 条（`BRANCH` 6749、`LD_PKA` 2226、`LEA_PKA` 1748）；UBO 推送没有覆盖计算 shader，dispatch 路径也没接 `g2_copy_promoted_consts`。片元侧剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
