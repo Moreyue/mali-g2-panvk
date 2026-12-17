@@ -282,3 +282,10 @@ Policy marker: biblioklept
      迭代器分项（b 对原厂）：片元 7.09 对 6.82，tiler 2.08 对 1.47，compute 1.24 对 1.57。
    - 结论：q 到了原厂的水平，所以“原厂同样等却不亏”这个问题成立。b 比原厂多约 1.0：约 0.5 是迭代器工作多（tiler +0.6 最多），约 0.4 是重叠少，约 0.15 在迭代器以外。q 的迭代器之和反而比 b 多 0.6（重叠时各自变慢），靠重叠补回来。
    - 原厂 VT 环的等待位置：95 个 tiling pass 里，`DEC #8` 有 78 个在两个 pass 之间（上一个 `FINISH_TILING` 之后、下一个 `RUN_IDVS2` 之前），3 个在 pass 中间。我们 draw 处的延后等待（每秒约 390 次，§85）发在 pass 中间，但我们的 render 区间从 `begin_render` 算起，而 BEGIN 处的等待在它之前，所以 u_trace 分不出“pass 中途等”和“开头就等”，要看我们自己的命令环。
+97. **离线复核外部建议的三条代码问题，exp203 加两个开关并修 `PANVK_G2_BARRIER_SKIP_PAIRS`，还没上平板测**（离线；代码、原厂环 `tools/work/vsnap271/ring-bcd-head.txt`、c273 的 u_trace 区间文件）。
+   - **`BARRIER_SKIP_PAIRS` 的排空检查漏了 IRD 延后的信号，§96 的 q 不是只去 VT←FRAG。** IRD 位 4 放宽时把片元队列的迭代器等待挪进 `g2_signal_defer_sb[frag]`、清掉 `wait_sb_mask`；跳过逻辑最后一轮（“还有人等的子队列必须先排空”）只看 `wait_sb_mask`，于是这类屏障里所有等片元队列的边都被删掉。`SP=2` 本应只去 VT←FRAG，实际也去掉了这些屏障里的 COMPUTE←FRAG。exp203 改成两个掩码一起看。这个开关默认 0，只影响测量轮。§70、§86、§91、§95、§96 里 VT←FRAG 和 COMPUTE←FRAG 的份额要用 exp203 重测（chain274 的 `SP=2 / 128 / 130`）。
+   - **`RUN_IDVS2.stage`**：原厂 VT 环里 `RUN_IDVS2` 第 6 字节都是 `02`（Vertex），我们一直是 0（Internal）。原厂计算队列的 `RUN_COMPUTE` 也是 0，所以只差 IDVS。新开关 `PANVK_G2_IDVS_STAGE`（默认 0）写进 `cs_builder_conf`，`cs_run_idvs2` 用它。效果未知：可能只是计数器归类，也可能影响调度，tiler 迭代器（§96 多 0.6 / 百万三角形）是要看的指标。原厂 `flags_override` 是 0x30208 / 0x70208（draw mode、index type、深度剔除、Secondary Shader），只是覆盖图元标志，没动。
+   - **命令缓冲结束的缓存 clean**：t2（开追踪）10 s 里每帧约 19.5 个命令缓冲；每个子队列约一半的命令缓冲没有任何 render / dispatch / meta，`finish_cs` 照样做一次 L2+LSC clean。这次 clean 的区间平均 16–19 µs，三个队列合计每帧约 1.0 ms（其中空队列约 0.53 ms）。kbase 每次提交在三个子队列末尾都做 L2/LSC clean+invalidate 之后才 signal，命令池内存只在这之后才回收，所以 kbase 上这次 clean 是重复的。新开关 `PANVK_G2_FINISH_NOFLUSH=1` 在 kbase 上跳过它（panthor 不变），保留 `cs_wait_slots` 和错误码读取。区间数字来自开追踪的轮，绝对值偏大（§96）。
+   - **静默判断 `pos0=1`**：代码里确实是命令缓冲开头 `q->pos` 为 0，所以第一个屏障不会把空队列判成静默。但这个队列可能还在跑上一个命令缓冲的工作，Vulkan 屏障要等它，所以这不是误判，不改。
+   - **计算 shader 的 UBO 推送**：§96 按三角形算，计算迭代器我们 1.24、原厂 1.57，计算不是差距所在，先不做。
+   - exp203 已编译（`tools/work/builds/exp203/`）；chain274（`tools/device/chains/chain274.sh`）先在 8 进程负载下跑 `vulkan_unatt` 和 regress（`IDVS_STAGE=2`、`FINISH_NOFLUSH=1` 一起开），再在 238.74 MHz 下跑 TOTK：w0 b1 s1 f1 pv pc pa b2 s2 f2。

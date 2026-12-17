@@ -116,6 +116,9 @@ struct cs_builder_conf {
 
    /* SB slot used for load/store instructions. */
    uint8_t ls_sb_slot;
+
+   /* RUN_IDVS2.stage. */
+   uint8_t idvs_stage;
 };
 
 /* The CS is formed of one or more CS chunks linked with JUMP instructions.
@@ -1569,6 +1572,7 @@ cs_run_idvs2(struct cs_builder *b, uint32_t flags_override, bool malloc_enable,
       I.flags_override = flags_override;
       I.malloc_enable = malloc_enable;
       I.vertex_shading_mode = vertex_shading_mode;
+      I.stage = b->conf.idvs_stage;
 
       if (draw_id.type == CS_INDEX_UNDEF) {
          I.draw_id_register_enable = false;

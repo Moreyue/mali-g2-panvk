@@ -16,6 +16,7 @@
 
 #include "panvk_buffer.h"
 #include "panvk_cmd_alloc.h"
+#include "kmod/kbase_kmod.h"
 #include "panvk_cmd_buffer.h"
 #include "panvk_cmd_desc_state.h"
 #include "panvk_cmd_pool.h"
@@ -134,6 +135,13 @@ flush_sync_points(struct panvk_cmd_buffer *cmdbuf)
 #endif
 }
 
+#if PAN_ARCH == 15
+/* 1: no clean at the end of a command buffer on kbase. Every kbase submission ends with an L2/LSC
+ * clean+invalidate on all subqueues before it signals, and pool memory is only recycled after
+ * that signal. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_finish_noflush, "PANVK_G2_FINISH_NOFLUSH", 0)
+#endif
+
 static void
 finish_cs(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue)
 {
@@ -167,6 +175,10 @@ finish_cs(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue)
     * pushed back to main memory after the CPU has written new stuff there. */
    struct cs_index flush_id = cs_scratch_reg32(b, 0);
 
+#if PAN_ARCH == 15
+   if (debug_get_option_g2_finish_noflush() && pan_kmod_kbase_is_csf(dev->kmod.dev))
+      goto skip_flush;
+#endif
    panvk_per_arch(panvk_instr_begin_work)(subqueue, cmdbuf,
                                           PANVK_INSTR_WORK_TYPE_FLUSH_CACHE);
    cs_move32_to(b, flush_id, 0);
@@ -182,6 +194,9 @@ finish_cs(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue)
       }};
    panvk_per_arch(panvk_instr_end_work)(
       subqueue, cmdbuf, PANVK_INSTR_WORK_TYPE_FLUSH_CACHE, &instr_info_flush);
+#if PAN_ARCH == 15
+skip_flush:
+#endif
 
    /* If this is a secondary command buffer, we don't poison the reg file to
     * preserve the render pass context. We also don't poison the reg file if the
@@ -350,6 +365,7 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_barrier_skip_pairs, "PANVK_G2_BARRIER_SKIP_PAIRS", 
  * fragment subqueue when no fragment shader recorded since that wait was last deferred
  * touched global memory. Sizes what tracking buffer accesses could save (2.69 §86). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_noglobal, "PANVK_G2_SKIP_NOGLOBAL", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_idvs_stage, "PANVK_G2_IDVS_STAGE", 0)
 /* Measurement only, not safe: a deferred vertex/tiler (bit = site) or compute (bit = 8 + site)
  * wait on the fragment subqueue is dropped instead of emitted at the sites set here
  * (enum panvk_g2_lazy_site) when no fragment shader recorded before it touched global memory.
@@ -1951,7 +1967,8 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
       /* A subqueue someone still waits on has to drain before signalling. */
       for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
          u_foreach_bit(j, deps.dst[i].wait_subqueue_mask) {
-            if (!(deps.src[j].wait_sb_mask & dev->csf.sb.all_iters_mask))
+            if (!((deps.src[j].wait_sb_mask | deps.g2_signal_defer_sb[j]) &
+                  dev->csf.sb.all_iters_mask))
                deps.dst[i].wait_subqueue_mask &= ~BITFIELD_BIT(j);
          }
       }
@@ -2069,6 +2086,9 @@ init_cs_builders(struct panvk_cmd_buffer *cmdbuf)
          .cookie = cmdbuf,
          .ls_sb_slot = SB_ID(LS),
       };
+#if PAN_ARCH == 15
+      conf.idvs_stage = debug_get_option_g2_idvs_stage();
+#endif
 
       if (PANVK_DEBUG(CS)) {
          cmdbuf->state.cs[i].reg_access.upd_ctx_stack = NULL;
