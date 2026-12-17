@@ -287,7 +287,29 @@ Policy marker: biblioklept
    - **`RUN_IDVS2.stage`**：原厂 VT 环里 `RUN_IDVS2` 第 6 字节都是 `02`（Vertex），我们一直是 0（Internal）。原厂计算队列的 `RUN_COMPUTE` 也是 0，所以只差 IDVS。新开关 `PANVK_G2_IDVS_STAGE`（默认 0）写进 `cs_builder_conf`，`cs_run_idvs2` 用它。效果未知：可能只是计数器归类，也可能影响调度，tiler 迭代器（§96 多 0.6 / 百万三角形）是要看的指标。原厂 `flags_override` 是 0x30208 / 0x70208（draw mode、index type、深度剔除、Secondary Shader），只是覆盖图元标志，没动。
    - **命令缓冲结束的缓存 clean**：t2（开追踪）10 s 里每帧约 19.5 个命令缓冲；每个子队列约一半的命令缓冲没有任何 render / dispatch / meta，`finish_cs` 照样做一次 L2+LSC clean。这次 clean 的区间平均 16–19 µs，占所有缓存刷新区间的约 29%（每帧 0.97 / 3.3 ms，开追踪）。按这个比例折到不开追踪的 `CACHE_FLUSH_CYCLES`（每帧约 238k），这次 clean 约 70k 周期 / 帧，不到 `GPU_ACTIVE` 的 1%；原厂是 145k，它大约能补上计数器差距的大部分，但对帧时间作用很小，看 `f` 轮要看每帧 `CACHE_FLUSH_CYCLES`，不能只看 fps。kbase 每次提交在三个子队列末尾都做 L2/LSC clean+invalidate 之后才 signal，命令池内存只在这之后才回收，所以 kbase 上这次 clean 是重复的。新开关 `PANVK_G2_FINISH_NOFLUSH=1` 在 kbase 上跳过它（panthor 不变），保留 `cs_wait_slots` 和错误码读取。   - **静默判断 `pos0=1`**：c219 的诊断里 10398 条 `quietmiss`，`pos0=1` 的分两类：4260 条（41%）是命令缓冲开头、三个队列都还没录任何东西时的第一个屏障（`pos=1 d=0`）。这时队列可能还在跑上一个命令缓冲的工作，Vulkan 屏障要等它；2840 条是上次记录后队列录了新工作、没有 signal 过，本来就不静默。两类都不是误判，不改。
    - **计算 shader 的 UBO 推送**：§96 按三角形算计算迭代器我们 1.24、原厂 1.57，但这不能说明计算不慢：原厂 VT 环每个 tiling pass 有一个 `RUN_COMPUTE` 辅助任务算在计算迭代器里，重叠多时各迭代器也会变慢（§96）。收益没量出来，先放着。
-   - **共享 scoreboard 令牌上限**：c219 `sbwstat` 每秒 160–500 次 `cap`。到上限时 `g2_sbw_give` 让等待方把这个 entry 里的令牌全部取走，等于等到源队列最新的点；等待处（`g2_sbw_wait`）也是一次取完，可能多等比需要更新的点。原厂环里同一 entry 在不等任何东西的情况下连发 INC 最多 74 次（计算环 #2）、39 次（VT 环 #1），说明它不在生产方限数。新开关 `PANVK_G2_SBW_PARTIAL`：位 0 用一个 16 项队列记每个令牌的点，只取到需要的那个，到上限时只取最老的；位 1 另外把同一 entry 在本命令缓冲里所有令牌的 defer slot 并到新令牌上，保证 INC 按顺序落地。位 0 和现在的一次取完一样，依赖延后的 INC 按录制顺序执行；这一点没有文档证实，默认路径同样依赖它。
+   - **共享 scoreboard 令牌上限**：c219 `sbwstat` 每秒 160–500 次 `cap`。到上限时 `g2_sbw_give` 让等待方把这个 entry 里的令牌全部取走，等于等到源队列最新的点；等待处（`g2_sbw_wait`）也是一次取完，可能多等比需要更新的点。原厂环里同一 entry 在不等任何东西的情况下连发 INC 最多 74 次（计算环 #2）、39 次（VT 环 #1），说明它不在生产方限数。新开关 `PANVK_G2_SBW_PARTIAL`：位 0 用一个 16 项队列记每个令牌的点，只取到需要的那个，到上限时只取最老的；位 1 另外把同一 entry 在本命令缓冲里所有令牌的 defer slot 并到新令牌上，保证 INC 按顺序落地。位 0 依赖延后的 INC 按录制顺序执行，这一点没有文档证实；一次取完不依赖顺序（全部 DEC 完就等于全部 INC 都落地了），所以位 0 单开并不和默认等价，位 1 才补上顺序。
    - **提升到 FAU 的 UBO 字逐 draw 重拷**：`prepare_push_uniforms` 只要 shader 有提升的字，每个 draw 都重新分配 push uniform 块，并在 VT 队列上用命令流 load / store 再拷一遍。新开关 `PANVK_G2_PROMO_REUSE=1`：push uniform 不脏、shader 相同、每段提升字的源地址和字数都相同、中间没录过任何依赖（屏障、事件等待、执行二级命令缓冲都会让计数器加一）时，沿用上一个 draw 的块。GPU 写 UBO 内存后要让后面的 draw 看见，Vulkan 要求中间有依赖，所以计数器没变就说明源数据没变。片元 shader 有 pilot 或贴图尺寸字时不沿用。命中率不知道，`sbwstat` 末尾加了 `promo_copy` / `promo_reuse` 每秒次数。
    - **ADPF（不锁频路线）**：`PANVK_G2_ADPF` / `ADPF_THREADS` 早就有，LOR 不锁频 19.7 → 36.5 fps（2.20），但 TOTK 上测过没用（chain146，2.52–2.68 第 9 条：会话建成了，fps 没变；TOTK 自己有 hint 会话）。外部建议的“按 CPU / GPU 分开上报（`reportActualWorkDuration2`）”没试过，要不锁频在平板上测，这次没做。
    - exp203 已编译（`tools/work/builds/exp203/`）；chain274（`tools/device/chains/chain274.sh`）先在 8 进程负载下跑 `vulkan_unatt` 和 regress（`IDVS_STAGE=2`、`FINISH_NOFLUSH=1`、`SBW_PARTIAL=1`、`PROMO_REUSE=1` 一起开），再在 238.74 MHz 下跑 TOTK：w0 b1 s1 f1 t1 r1 pv pc pa b2 s2 f2 t2 r2 qv qc qa（`SP` 三种各两轮，因为要分的份额只有几个百分点，和 b 轮之间的波动同量级），最后一轮开诊断数 `PROMO_REUSE` 的命中率。
+98. **chain274（exp203，238.74 MHz，DDR 2750）：同时去掉 VT←FRAG 和 COMPUTE←FRAG 每三角形 `GPU_ACTIVE` −10%，低于原厂；只去其中一个各约 −1–2%。新的四个开关都没有可测的 `GPU_ACTIVE` 收益**（`tools/device/chains/chain274.sh`，`sgtotk/c274/*-cnt*.json`）。
+   - 第一次启动时平板的通知栏盖在游戏上（截图是锁屏通知界面），w0 / b1 只有 4.5 fps，作废。chain274 改成每轮前唤醒、收起通知栏，60 s 时记前台窗口，不是游戏就停；`skip1` 参数跳过已经过了的第 1 段。重跑的 17 轮前台都是游戏。
+   - 第 1 段（四个开关一起开）：负载下 `vulkan_unatt` 模式 0–8 各 0/4 失败，regress 36/0，dmesg 0。
+   - 每帧 pass 数各轮都是 324–328，所以每帧工作量不变；但计数器窗口和日志 fps 窗口对不齐（三角形 / 帧从 357k 漂到 343k），下面用同一窗口的“每百万三角形 `GPU_ACTIVE`”（占时钟 % ÷ 三角形 M/s）。
+
+     | 轮 | fps | `GPU_ACTIVE` / 百万三角形 |
+     | --- | --- | --- |
+     | b1 / b2 | 17.73 / 17.51 | 11.85 / 11.84 |
+     | s（`IDVS_STAGE=2`） | 17.67 / 17.36 | 11.83 / 11.97 |
+     | f（`FINISH_NOFLUSH=1`） | 18.18 / 18.00 | 11.92 / 11.81 |
+     | t（`SBW_PARTIAL=1`） | 18.02 / 17.36 | 11.87 / 11.88 |
+     | r（`PROMO_REUSE=1`） | 18.27 / 17.91 | 11.83 / 11.76 |
+     | pv / qv（`SKIP_PAIRS=2`，只去 VT←FRAG） | 18.10 / 18.80 | 11.72 / 11.62 |
+     | pc / qc（`=128`，只去 COMPUTE←FRAG） | 18.25 / 18.03 | 11.76 / 11.78 |
+     | pa / qa（`=130`，两个都去） | 21.20 / 21.34 | 10.59 / 10.65 |
+
+   - **两条等待要一起去才有用**，合起来 −10%，到了原厂（10.8）以下；单去一条只有 −1–2%。猜测是传递等待：只去 VT←FRAG 时 VT 还等计算队列，计算队列等片元队列；只去 COMPUTE←FRAG 时 VT 仍直接等片元。还没验证（要看单去一条时剩下的等待发在哪、有多少按需令牌）。§96 的 q 轮（修复前的 `SP=2`）实际去掉了一部分 COMPUTE←FRAG，所以接近了原厂。`SKIP_NOGLOBAL` 走同一个排空检查，§86 的 −4.7% / −5.1% 同样被污染，要用 exp203 重测。“把 draw 处等待挪到 pass 开头”只针对 VT←FRAG，单独只值 −1.5%，优先级降低。
+   - `IDVS_STAGE=2`：tiler 迭代器每三角形 2.07 对 2.06，没作用，关掉这条线。
+   - `FINISH_NOFLUSH=1`：每帧 `CACHE_FLUSH_CYCLES` 240k → 174–178k，和 §97 的估计一致；`GPU_ACTIVE` 不变。可以做默认的候选，但没有可测收益。
+   - `SBW_PARTIAL=1`：没作用，搁置。
+   - `PROMO_REUSE=1`：每帧 `LSU_ACTIVE` 764k → 685k（−10%），fps 两轮都高约 2%，但每三角形 `GPU_ACTIVE` 只低 0.4%，在噪声内。诊断轮的 grep 抓错了行（`recstat memsync`），命中率没拿到。改默认前要：拿命中率、确认回归里真的走到沿用路径、再查一遍依赖计数器之外有没有能改提升字来源的路径。
+   - 收尾：库已还原，属性清空，dmesg 0。GPU 最低频率还原成链开始时读到的 119.37 MHz（第一次启动时读到的是 748.8 MHz，系统自己会改）。

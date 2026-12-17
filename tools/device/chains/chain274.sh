@@ -15,7 +15,7 @@
 #   (2) TOTK: w0 b1 s1 f1 t1 r1 pv pc pa b2 s2 f2 t2 r2 qv qc qa
 #       (s = VS=2, f = FF=1, t = PT=1, r = PR=1, pv/pc/pa and qv/qc/qa = SP 2/128/130)
 #   (3) diagnostics with PR=1: promo_copy / promo_reuse a second
-# usage: sh chain274.sh exp203
+# usage: sh chain274.sh exp203 [skip1]   (skip1: leave out stage 1)
 VS=debug.mesa.panvk.g2.idvs.stage; FF=debug.mesa.panvk.g2.finish.noflush; SP=debug.mesa.panvk.g2.barrier.skip.pairs; PT=debug.mesa.panvk.g2.sbw.partial; PR=debug.mesa.panvk.g2.promo.reuse
 R=/data/local/tmp/mali-g2; W=$R/sgtotk; T=/storage/emulated/0/Download/panvk-totk; C=$W/c274
 DD=/sys/class/devfreq/ddr_devfreq; G=/sys/class/devfreq/gpufreq_core; DL=/storage/emulated/0/Download
@@ -56,6 +56,7 @@ trap restore EXIT
 trap 'exit 4' INT TERM HUP
 f0=$(faults); echo "faults before $f0"
 mkdir -p $C
+if [ "$2" != skip1 ]; then
 echo "== 1 load test with VS=2 FF=1 PT=1 PR=1"
 ( export LD_LIBRARY_PATH=/vendor/lib64:/vendor/lib64/egl:/system/lib64
   for i in 1 2 3 4 5 6 7 8; do UNATT_BENCH=1 $R/bin/vulkan_unatt $N 1024 1024 100000000 0 > /dev/null 2>&1 & done )
@@ -78,8 +79,12 @@ cp $D/$tag.txt $C/regress-sf.txt
 echo "regress sf $(grep -c ' PASS' $D/$tag.txt) pass $(grep -c -v ' PASS' $D/$tag.txt) other; faults $(faults)"
 grep -v ' PASS' $D/$tag.txt | head -10
 [ "$(faults)" = "$f0" ] || { echo "fault in regress, stop"; exit 5; }
+fi
 echo "== 2 TOTK 238.74 MHz, DDR held at $DDRSTEP"
 one() { # hz label spec
+  # chain274 first try: the notification shade came down over the game and it ran at 4.5 fps
+  input keyevent KEYCODE_WAKEUP; cmd statusbar collapse
+  ( sleep 60; dumpsys window | grep -m1 'mCurrentFocus=' > $C/$2-focus.txt ) &
   sh $R/pinfreq.sh $DDRSTEP 112 0 $DD > /dev/null 2>&1 &
   sh totkab2.sh $1 $2:$3 2>&1 | grep -E "fps_mean|skipped" | cut -c1-110
   lf=$(ls -t $T/*-*.log 2>/dev/null | head -1)
@@ -92,6 +97,7 @@ one() { # hz label spec
   for p in $ALL; do setprop $p ""; done
   wait
   [ "$(faults)" = "$f0" ] || { echo "fault in $2, stop"; exit 5; }
+  grep -q totkrecomp $C/$2-focus.txt || { echo "$2: game not in front at 60 s ($(cat $C/$2-focus.txt)), stop"; exit 6; }
   if pidof $P > /dev/null; then echo "LOR running, stop"; exit 3; fi
 }
 timeout 30 am force-stop com.totkrecompandroid
