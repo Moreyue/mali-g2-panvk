@@ -37,12 +37,12 @@ Policy marker: biblioklept
 
 **平板上的驱动**：`drv/exp192`（当前默认值）、`drv/exp193`（另有 `PAN_G2_ISEL` 位 20 = `TEX_DUAL`，默认关）、`drv/exp198`（HEAD 1d3e3cc 的构建，默认值同 exp192，WSL 里留有未剥符号的 `/root/unstripped-exp198.so`，做 simpleperf 符号化用）。HEAD 之后另有 exp199 的内存诊断行（`recstat memalloc / memmap / memsync`）和 exp200 的 `PANVK_KBASE_FRAME_FENCE_DONE`（默认 0），默认行为不变，平板上已删。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：无，chain274 已跑完（2.69 §98）。结论：VT←FRAG 和 COMPUTE←FRAG 两条等待一起去掉（不安全的测量开关）每百万三角形 `GPU_ACTIVE` 11.85 → 10.6，低于原厂 10.8；单去一条只有 −1–2%。exp203 的四个新开关（`IDVS_STAGE`、`FINISH_NOFLUSH`、`SBW_PARTIAL`、`PROMO_REUSE`）都没有可测的 `GPU_ACTIVE` 收益。
+**进行中**：无，chain275 已跑完（2.69 §99）。两条片元等待一起去（不安全）每三角形 `GPU_ACTIVE` −10.4%，`SKIP_NOGLOBAL=3`（也不安全，缺 VS 侧检查）−4.2%，单去一条或单开 NG 一位几乎没用：VT 会通过计算队列间接等片元（§99 诊断轮证实）。
 
 ## 2. 下一步
 
-1. 两条片元等待（§98，约 10% / 11.85）：先验证“传递等待”：单去 VT←FRAG（`SKIP_PAIRS=2`）和单去 COMPUTE←FRAG（`=128`）各开诊断跑一轮，看剩下的等待在哪些 site、按需令牌（`sbwstat ondemand`）有多少。再用 exp203 重测 `SKIP_NOGLOBAL`（§86 被同一个 bug 污染）：b、NG=1、NG=2、NG=3、SP=130 各两轮，NG=3 能拿到 21% 里的多少，就是“按缓冲区跟踪写入”这类合法规则的上限。原厂两种等待都有（#8、#6 / #3），所以要找的是等待的时机和目标点，不是去掉等待。两条等待全部来自游戏每个 pass 后的 ALL→ALL 屏障，按依赖链规则是传递的（§98 离线补充），合法做法要加 VS 侧检查：VS 不采样图像、不做全局写，且片元没有全局写，才能不等。
-2. `PROMO_REUSE`（§98，`LSU_ACTIVE` −10%，`GPU_ACTIVE` 在噪声内）：改默认前拿命中率（诊断轮只 grep `sbwstat per_s`）、确认回归走到了沿用路径，并对照 `panvk_vX_cmd_draw.c` 里用 `g2_fau_cpu` 的代码再查一遍。`FINISH_NOFLUSH` 是可做默认的候选（刷新周期 −26%，`GPU_ACTIVE` 不变）。
+1. 两条片元等待（§98、§99）：合法版本先做 `SKIP_NOGLOBAL=3` 加 VS 侧检查（VS 采样图像或全局写的 draw 前照常发等待；这类 draw 每秒约 340），上限约 −4%；做成新开关在 8 进程负载和 regress 下验证再测 TOTK。剩下的约 6% 要能证明片元 shader 的全局访问和后面的 VT / 计算不冲突（按缓冲区跟踪），代价大，先不做。
+2. `PROMO_REUSE` 命中只有约 13%（§99），收益在噪声内，不改默认。`FINISH_NOFLUSH` 是可做默认的候选（刷新周期 −26%，`GPU_ACTIVE` 不变）。
 3. 迭代器工作量（§96，tiler 2.08 对原厂 1.47）：`IDVS_STAGE` 无作用（§98）。拆 VT 段：顶点 shader 指令 / UBO 读、IDVS 的 varying 写、tiler 本身；需要在平板上抓原厂 TOTK 顶点 shader 二进制来比。
 4. 编译器：片元 shader 再少发射对 `GPU_ACTIVE` 作用很小（片元阶段只差 2%；位 19 发射 −1.8% 换 −0.8%，位 20 换 0）。但顶点 / 计算 shader 没查过：`COMPUTE_ACTIVE` +18%，tiler 迭代器 +42%，队列串行时它们在关键路径上；回放语料只有 2 个顶点、0 个计算 shader，近来的 ISEL 改动都只对片元生效。下一步先拿 TOTK 的顶点 / 计算 shader（`sgtotk/spv` 有 SPIR-V）和原厂二进制逐个比指令数，再决定。我们的二进制（prof192）：顶点 106 个共 49050 条（`LD_PKA` 1598，`PAN_G2_UBO_PUSH` 位 1 已默认开），计算 34 个共 37743 条（`BRANCH` 6749、`LD_PKA` 2226、`LEA_PKA` 1748）；UBO 推送没有覆盖计算 shader，dispatch 路径也没接 `g2_copy_promoted_consts`。片元侧剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
 

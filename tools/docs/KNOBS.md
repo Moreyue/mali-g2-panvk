@@ -117,7 +117,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_BARRIER_SKIP_PAIRS` | 0 | **不安全，只测量**。第 i*3+j 位：子队列 i 不再等 j（0 VT、1 FRAG、2 计算）（2.4）。exp203 之前，IRD 延后片元信号的屏障里会连带删掉其他等片元队列的边（2.69 §97）。130（两条一起去）TOTK 每三角形 `GPU_ACTIVE` −10%，2 或 128 单去各 −1–2%（§98） |
 | `PANVK_G2_FINISH_NOFLUSH` | 0（exp203） | 1：kbase 上命令缓冲结束时不再做 L2/LSC clean（提交末尾已有 clean+invalidate）。TOTK 每帧 `CACHE_FLUSH_CYCLES` 240k → 176k，`GPU_ACTIVE` 不变（2.69 §98） |
 | `PANVK_G2_IDVS_STAGE` | 0（exp203） | `RUN_IDVS2.stage` 字段；原厂是 2（Vertex）。TOTK 无作用（2.69 §98） |
-| `PANVK_G2_PROMO_REUSE` | 0（exp203） | 1：push uniform 不脏、shader 和提升字的源都相同、中间没有依赖时，沿用上一个 draw 的 uniform 块，不再重拷提升字。TOTK `LSU_ACTIVE` −10%，`GPU_ACTIVE` 在噪声内；命中率未知（2.69 §98） |
+| `PANVK_G2_PROMO_REUSE` | 0（exp203） | 1：push uniform 不脏、shader 和提升字的源都相同、中间没有依赖时，沿用上一个 draw 的 uniform 块，不再重拷提升字。TOTK `LSU_ACTIVE` −10%，`GPU_ACTIVE` 在噪声内；命中约 13%（2.69 §98、§99） |
 | `PANVK_G2_SBW_PARTIAL` | 0（exp203） | 位 0：共享 scoreboard 令牌只取到需要的那个，到上限时只取最老的；位 1：新令牌的 defer slot 并上同 entry 本命令缓冲里所有令牌的。位 1 = 1 时 TOTK 无作用（2.69 §98） |
 | `PANVK_G2_BARRIER_SB` | **3**（2.62 起） | 屏障的跨队列等待走共享 scoreboard 令牌（entry 2–7），不再读写子队列 sync object。值是一个 entry 里最多留几个未取的令牌；0 关闭，回到 sync object。统计行 `sbwstat`。见 2.62 |
 | `PANVK_G2_BARRIER_SB_MASK` | 0 | 探针：给每个令牌的 defer 掩码再并上这些 slot（掩码为 0 的立即模式 `SHARED_SB_INC` 固件判非法，2.62） |
@@ -164,7 +164,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_BDA_WIDEN_TRACK` | **1**（2.63 起，`ea91cc8`） | 屏障加宽只在源可能写到被预载 buffer 时做：设备记粘性标志 `g2_ubo_storage_seen`，transfer 按目标用途（`g2_xfer_dst`）判断，compute 和写内存的片元 shader 同理。`bufwstat` 行有 `ubobufs=`。属性 `debug.mesa.panvk.g2.bda.widen.track`，回退设 0（2.63 §2、§14） |
 | `PANVK_G2_BDA_WIDEN_ALWAYS` | 0 | 1 = 屏障加宽对所有设备生效（2.58 之前的行为），只用于对照 |
 | `PANVK_G2_SKIP_CLEAN_SITES` | 0（exp197 起，只用于测量，**不安全**） | 延后的 VT←FRAG（位 = 发出点：0 signal、1 builder、2 pass 开始、3 draw、4 命令缓冲结束）/ COMPUTE←FRAG（位 8 + 发出点）在被等片元工作没碰全局内存时取消。全开约 −2.6%（2.69 §87） |
-| `PANVK_G2_SKIP_NOGLOBAL` | 0（exp196 起，只用于测量，**不安全**） | 位 0：上次延后 VT←FRAG 以来录的片元 shader 都没碰全局内存时，屏障处丢掉这条等待；位 1：COMPUTE←FRAG 同理。238.74 MHz 下各 −4.7% / −5.1% `GPU_ACTIVE`（2.69 §86） |
+| `PANVK_G2_SKIP_NOGLOBAL` | 0（exp196 起，只用于测量，**不安全**） | 位 0：上次延后 VT←FRAG 以来录的片元 shader 都没碰全局内存时，屏障处丢掉这条等待；位 1：COMPUTE←FRAG 同理。§86 的 −4.7% / −5.1% 受 drain bug 污染；exp203 重测：1、2 单开各 −0.5% / −1%，3 为 −4.2%，每三角形 `GPU_ACTIVE`（2.69 §99） |
 | `PAN_G2_UBO_PUSH` | **7**（2.69 起，之前 1） | 句柄和偏移都是常量的 32 位 `load_ubo` 改成 FAU 提升字，每个 draw 由命令流从绑定的 buffer 拷贝。位 0 片元、位 1 顶点、位 2 写内存的 shader 也做（UBO 对 shader 只读，同一 draw 里写同一块内存是数据竞争）。2.60 记的旧位 2 是另一个含义，已撤 |
 | `PAN_G2_LINK_VARY` | 0 | 1：VS 和 FS 一起编译时删掉 FS 不读的 VS 输出（进编译器缓存 key）。LOR 上帧时间不变（2.22） |
 | `PAN_G2_GCM_VN` | **4**（2.55 起） | 位 0 片元、位 1 其它阶段：`bi_optimize_late` 里的 `nir_opt_gcm` 打开值编号，兄弟块里相同的值合并到最近的公共支配块（进编译器缓存 key）。LOR 每帧 GPU_ACTIVE −8.3%，TOTK 未测（2.25） |
