@@ -41,7 +41,7 @@ Policy marker: biblioklept
 
 ## 2. 下一步
 
-1. tiler 迭代器（§96：每百万三角形 2.08 对原厂 1.47，约 5% 的 `GPU_ACTIVE`）：拆 VT 段——顶点 shader 指令 / UBO 读、IDVS varying 写、tiler 本身（`IDVS_STAGE` 无作用，§98）。先用已有计数器对比我们和原厂的 tiler 相关计数（同场景每三角形），找出差在哪一块，再决定是 shader 还是 tiler 配置。
+1. VT 段（顶点 / 计算 shader，VT 与片元串行时在关键路径上）：同场景每帧我们对原厂 `ITER_TILER_ACTIVE` 1.72M 对 1.21M，但加上计算迭代器只多约 10%（§58、§26 的归因差别）；`PRIMASSY_POS_SHADER_WAIT` 860k 对 705k（+21%），`EXEC_MSG_STALLED_VARY` +40%，`VARY_SLOT_32` +10%，`ATTR_ISSUE` 2.6M 对 1.0M（c278 对 c255）。最热顶点 shader `6d3dd850`（`sgtotk/c214/vs-4-6d3dd850.nir`，回放 378 条，86 个块、50 个分支）大部分是重编译器模拟内存写的地址查找，运行时多半不走；静态计数看不出热路径。下一步：给顶点 shader 做运行时剖析（参照 `PANVK_G2_FS_PROFILE`），或先比较 position / varying 部分和原厂的 varying 格式（`VARY_SLOT_32` 多 10%：是否有 varying 能用 16 位）。`replay_nir` 已兼容 exp204 前的转储（`3b5910e`）。
 2. `PROMO_REUSE` 命中只有约 13%（§99），收益在噪声内，不改默认。`FINISH_NOFLUSH` 是可做默认的候选（刷新周期 −26%，`GPU_ACTIVE` 不变）。
 3. 迭代器工作量（§96，tiler 2.08 对原厂 1.47）：`IDVS_STAGE` 无作用（§98）。拆 VT 段：顶点 shader 指令 / UBO 读、IDVS 的 varying 写、tiler 本身；需要在平板上抓原厂 TOTK 顶点 shader 二进制来比。
 4. 编译器：片元 shader 再少发射对 `GPU_ACTIVE` 作用很小（片元阶段只差 2%；位 19 发射 −1.8% 换 −0.8%，位 20 换 0）。但顶点 / 计算 shader 没查过：`COMPUTE_ACTIVE` +18%，tiler 迭代器 +42%，队列串行时它们在关键路径上；回放语料只有 2 个顶点、0 个计算 shader，近来的 ISEL 改动都只对片元生效。下一步先拿 TOTK 的顶点 / 计算 shader（`sgtotk/spv` 有 SPIR-V）和原厂二进制逐个比指令数，再决定。我们的二进制（prof192）：顶点 106 个共 49050 条（`LD_PKA` 1598，`PAN_G2_UBO_PUSH` 位 1 已默认开），计算 34 个共 37743 条（`BRANCH` 6749、`LD_PKA` 2226、`LEA_PKA` 1748）；UBO 推送没有覆盖计算 shader，dispatch 路径也没接 `g2_copy_promoted_consts`。片元侧剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
