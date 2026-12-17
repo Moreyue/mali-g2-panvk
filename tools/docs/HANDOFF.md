@@ -41,7 +41,7 @@ Policy marker: biblioklept
 
 ## 2. 下一步
 
-1. VT 与片元重叠（§98–§101，上限约 10%）：VT←FRAG 已能按 draw 规则延后（`VT_SPLIT=1`），卡在 VT←COMPUTE，它把计算队列对片元的等待传给 VT。TOTK 的计算 dispatch 全都写缓冲区（§101）。可做的合法开关：VT 等计算队列时，若自上次等计算队列以来没有录过 dispatch，且 VT 自己延后的片元等待覆盖计算队列等的片元点，就不发这条（约一半的 VT←COMPUTE）；要和 `VT_SPLIT=1` 一起测。另一半需要按地址范围跟踪计算写的缓冲区和 VT 读的缓冲区，代价大。
+1. VT 与片元重叠（§98–§101，上限约 10%）：VT←FRAG 已能按 draw 规则延后（`VT_SPLIT=1`），卡在 VT←COMPUTE，它把计算队列对片元的等待传给 VT。TOTK 的计算 dispatch 全都写缓冲区（§101）。先跑 chain278 补上缺的那格：`SKIP_PAIRS=4`（只去 VT←COMPUTE，VT←FRAG 按默认延后）及加 `VT_SPLIT=1`，它是任何 VT←COMPUTE 规则的上限；若只有 −1.5% 左右，VT←FRAG 自己就会在 signal / 命令缓冲结束处重新串行，目标改为 VT 给计算队列的 signal。若有空间，再看 `g2_quiet_prepare` / `g2_quiet_record` 为什么没丢掉没有新工作的计算队列 signal（§101 的“一半”还含命令缓冲开头的计数偏差，exp205 已拆开）。另一半需要按地址范围跟踪计算写的缓冲区和 VT 读的缓冲区，代价大。
 2. `PROMO_REUSE` 命中只有约 13%（§99），收益在噪声内，不改默认。`FINISH_NOFLUSH` 是可做默认的候选（刷新周期 −26%，`GPU_ACTIVE` 不变）。
 3. 迭代器工作量（§96，tiler 2.08 对原厂 1.47）：`IDVS_STAGE` 无作用（§98）。拆 VT 段：顶点 shader 指令 / UBO 读、IDVS 的 varying 写、tiler 本身；需要在平板上抓原厂 TOTK 顶点 shader 二进制来比。
 4. 编译器：片元 shader 再少发射对 `GPU_ACTIVE` 作用很小（片元阶段只差 2%；位 19 发射 −1.8% 换 −0.8%，位 20 换 0）。但顶点 / 计算 shader 没查过：`COMPUTE_ACTIVE` +18%，tiler 迭代器 +42%，队列串行时它们在关键路径上；回放语料只有 2 个顶点、0 个计算 shader，近来的 ISEL 改动都只对片元生效。下一步先拿 TOTK 的顶点 / 计算 shader（`sgtotk/spv` 有 SPIR-V）和原厂二进制逐个比指令数，再决定。我们的二进制（prof192）：顶点 106 个共 49050 条（`LD_PKA` 1598，`PAN_G2_UBO_PUSH` 位 1 已默认开），计算 34 个共 37743 条（`BRANCH` 6749、`LD_PKA` 2226、`LEA_PKA` 1748）；UBO 推送没有覆盖计算 shader，dispatch 路径也没接 `g2_copy_promoted_consts`。片元侧剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。

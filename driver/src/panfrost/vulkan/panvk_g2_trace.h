@@ -101,6 +101,8 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_VTC_BEGIN_NOBUF,
    PANVK_G2_REC_VTC_OTHER_BUF,
    PANVK_G2_REC_VTC_OTHER_NOBUF,
+   /* the first such wait of a command buffer, not counted above */
+   PANVK_G2_REC_VTC_FIRST,
    PANVK_G2_REC_COUNT,
 };
 

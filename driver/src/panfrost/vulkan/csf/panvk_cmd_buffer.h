@@ -680,6 +680,9 @@ struct panvk_cmd_buffer {
          /* Diagnostics: a dispatch writing buffers was recorded since the vertex/tiler
           * subqueue last emitted a wait on the compute subqueue. */
          bool cs_wbuf;
+         /* Diagnostics: the vertex/tiler subqueue emitted a wait on the compute subqueue
+          * in this command buffer already. */
+         bool vtc_seen;
          /* PANVK_G2_QUIET_SKIP deferred vertex/tiler waits, which a render
           * pass has to emit before it starts. */
          bool vt_any;

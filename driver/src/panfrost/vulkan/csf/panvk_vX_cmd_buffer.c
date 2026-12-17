@@ -1209,11 +1209,14 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
        (mask & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)))
       panvk_g2_rec_stat(PANVK_G2_REC_VTF_SITE + MIN2(site, PANVK_G2_LAZY_SITE_OTHER));
    if (i == PANVK_SUBQUEUE_VERTEX_TILER && (mask & BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE))) {
-      if (panvk_g2_diagnostics)
+      if (panvk_g2_diagnostics && !lazy->vtc_seen)
+         panvk_g2_rec_stat(PANVK_G2_REC_VTC_FIRST);
+      else if (panvk_g2_diagnostics)
          panvk_g2_rec_stat((site == PANVK_G2_LAZY_SITE_BEGIN ? PANVK_G2_REC_VTC_BEGIN_BUF
                                                              : PANVK_G2_REC_VTC_OTHER_BUF) +
                            (lazy->cs_wbuf ? 0 : 1));
       lazy->cs_wbuf = false;
+      lazy->vtc_seen = true;
    }
 
    struct cs_builder *b = &cmdbuf->state.cs[i].builder;
@@ -2544,6 +2547,7 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
    primary->state.g2_lazy.fs_storage_after = true;
    primary->state.g2_lazy.fs_global_after = true;
    primary->state.g2_lazy.cfs_w_after = primary->state.g2_lazy.cfs_g_after = true;
+   primary->state.g2_lazy.cs_wbuf = true;
    primary->state.g2_ird.need_drain = true;
 #endif
 }
