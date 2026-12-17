@@ -910,22 +910,50 @@ g2_sbw_entry(uint32_t src, uint32_t dst)
    return e == 7 ? debug_get_option_g2_barrier_sb_e7() : e;
 }
 
-/* dst takes every token src has put there for it. */
+/* PANVK_G2_SBW_PARTIAL bit 0: a waiter takes only the tokens up to the one it needs, and the
+ * cap takes only the oldest ones. n decrements then stand for the n oldest tokens only if the
+ * increments land in the order they were recorded, which taking every token also relies on.
+ * Bit 1: defer each increment on the slots of every earlier token in the same entry in this
+ * command buffer as well, so they land in order whatever the hardware does. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_sbw_partial, "PANVK_G2_SBW_PARTIAL", 0)
+
+/* dst takes the n oldest tokens src has put there for it. */
 static void
-g2_sbw_take(struct panvk_cmd_buffer *cmdbuf, uint32_t dst, uint32_t src)
+g2_sbw_take_n(struct panvk_cmd_buffer *cmdbuf, uint32_t dst, uint32_t src, uint32_t n)
 {
    __typeof__(cmdbuf->state.g2_sbw) *sbw = &cmdbuf->state.g2_sbw;
    struct cs_builder *b = &cmdbuf->state.cs[dst].builder;
 
-   if (sbw->out[src][dst] && cs_cur_block(b) != NULL)
+   /* Past 16 tokens the points are not all kept: take them all. */
+   n = sbw->out[src][dst] > 16 ? sbw->out[src][dst] : MIN2(n, sbw->out[src][dst]);
+   if (n && cs_cur_block(b) != NULL)
       panvk_g2_rec_stat(PANVK_G2_REC_SBW_BLOCK);
-   for (uint32_t n = 0; n < sbw->out[src][dst]; n++) {
+   for (uint32_t k = 0; k < n; k++) {
       cs_emit(b, SHARED_SB_DEC, I)
          I.shared_entry = g2_sbw_entry(src, dst);
       panvk_g2_rec_stat(PANVK_G2_REC_SBW_DEC);
    }
-   sbw->out[src][dst] = 0;
-   sbw->covered[dst][src] = MAX2(sbw->covered[dst][src], sbw->tok_point[src][dst]);
+   if (!n)
+      return;
+
+   int32_t point = sbw->tok_point[src][dst];
+   if (n < sbw->out[src][dst]) {
+      uint8_t *h = &sbw->head[src][dst];
+
+      point = sbw->fifo[src][dst][(*h + n - 1) % 16];
+      *h = (*h + n) % 16;
+   } else {
+      sbw->head[src][dst] = 0;
+   }
+   sbw->out[src][dst] -= n;
+   sbw->covered[dst][src] = MAX2(sbw->covered[dst][src], point);
+}
+
+/* dst takes every token src has put there for it. */
+static void
+g2_sbw_take(struct panvk_cmd_buffer *cmdbuf, uint32_t dst, uint32_t src)
+{
+   g2_sbw_take_n(cmdbuf, dst, src, cmdbuf->state.g2_sbw.out[src][dst]);
 }
 
 /* src puts a token there for dst, once its scoreboard slots in defer_mask are idle. The token
@@ -936,11 +964,17 @@ g2_sbw_give(struct panvk_cmd_buffer *cmdbuf, uint32_t src, uint32_t dst, uint16_
    __typeof__(cmdbuf->state.g2_sbw) *sbw = &cmdbuf->state.g2_sbw;
    struct cs_builder *b = &cmdbuf->state.cs[src].builder;
 
+   const bool partial = debug_get_option_g2_sbw_partial() & 1;
+
    if (sbw->out[src][dst] >= debug_get_option_g2_barrier_sb()) {
       /* dst left its waits for later: it waits for the older ones now. */
       if (cs_cur_block(&cmdbuf->state.cs[dst].builder) == NULL &&
           (dst != PANVK_SUBQUEUE_VERTEX_TILER || !cmdbuf->state.g2_lazy.in_render)) {
-         g2_sbw_take(cmdbuf, dst, src);
+         if (partial)
+            g2_sbw_take_n(cmdbuf, dst, src,
+                          sbw->out[src][dst] + 1 - debug_get_option_g2_barrier_sb());
+         else
+            g2_sbw_take(cmdbuf, dst, src);
          panvk_g2_rec_stat(PANVK_G2_REC_SBW_CAP);
       } else {
          panvk_g2_rec_stat(PANVK_G2_REC_SBW_OVER);
@@ -954,6 +988,8 @@ g2_sbw_give(struct panvk_cmd_buffer *cmdbuf, uint32_t src, uint32_t dst, uint16_
    defer_mask |= debug_get_option_g2_barrier_sb_mask();
    if (!defer_mask)
       defer_mask = SB_MASK(LS);
+   if (debug_get_option_g2_sbw_partial() & 2)
+      defer_mask |= sbw->slots[src][dst];
    if (src == PANVK_SUBQUEUE_COMPUTE && dst == PANVK_SUBQUEUE_FRAGMENT)
       panvk_g2_rec_stat(PANVK_G2_REC_SBW_E7);
    cs_emit(b, SHARED_SB_INC, I) {
@@ -973,6 +1009,12 @@ g2_sbw_give(struct panvk_cmd_buffer *cmdbuf, uint32_t src, uint32_t dst, uint16_
       if (src == PANVK_SUBQUEUE_COMPUTE && cmdbuf->state.g2_lazy.compute_pos == before)
          cmdbuf->state.g2_lazy.compute_pos = after;
    }
+   if (sbw->out[src][dst] < 16) {
+      const uint32_t t = (sbw->head[src][dst] + sbw->out[src][dst]) % 16;
+
+      sbw->fifo[src][dst][t] = cmdbuf->state.cs[src].relative_sync_point;
+   }
+   sbw->slots[src][dst] |= defer_mask;
    sbw->out[src][dst]++;
    sbw->tok_point[src][dst] = cmdbuf->state.cs[src].relative_sync_point;
    panvk_g2_rec_stat(PANVK_G2_REC_SBW_TOKEN);
@@ -1000,7 +1042,17 @@ panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
       g2_sbw_give(cmdbuf, src, dst, dev->csf.sb.all_iters_mask);
       panvk_g2_rec_stat(PANVK_G2_REC_SBW_ONDEMAND);
    }
-   g2_sbw_take(cmdbuf, dst, src);
+   if (debug_get_option_g2_sbw_partial() & 1) {
+      /* Up to the oldest token that stands for point or later. */
+      uint32_t n = 0;
+
+      while (n < sbw->out[src][dst] &&
+             sbw->fifo[src][dst][(sbw->head[src][dst] + n) % 16] < point)
+         n++;
+      g2_sbw_take_n(cmdbuf, dst, src, n + 1);
+   } else {
+      g2_sbw_take(cmdbuf, dst, src);
+   }
    return true;
 }
 

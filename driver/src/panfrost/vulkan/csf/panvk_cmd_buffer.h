@@ -692,6 +692,11 @@ struct panvk_cmd_buffer {
          uint16_t out[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT];
          int32_t tok_point[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT];
          int32_t covered[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT];
+         /* PANVK_G2_SBW_PARTIAL: the point of each token not taken yet, oldest at head, and
+          * the defer slots of every token put in the entry in this command buffer. */
+         int32_t fifo[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT][16];
+         uint8_t head[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT];
+         uint16_t slots[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT];
          /* inside emit_barrier_csf(), which records builder positions itself */
          uint32_t in_barrier;
       } g2_sbw;
