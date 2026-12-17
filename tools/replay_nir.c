@@ -153,26 +153,68 @@ static int replay_one(const char *path, const char *output_path)
     struct pan_compile_inputs inputs;
     struct pan_shader_info info;
     struct pan_varying_layout layout;
-    /* Dumps made while PAN_MAX_PUSH was 128 have a smaller pan_fau_layout inside the info:
-     * 128 words and a 128-bit bitset; everything else is laid out the same. */
+    /* Older dumps differ in two places: made while PAN_MAX_PUSH was 128 they have a smaller
+     * pan_fau_layout inside the info (128 words and a 128-bit bitset), and made before
+     * exp204 they lack writes_buffers (the bool and the padding up to sampler_count). */
     const size_t old_words = 128 * sizeof(union pan_fau_entry), old_bits = 128 / 8;
     const size_t grow = sizeof(info.fau.words) - old_words + sizeof(info.fau.is_const) - old_bits;
+    const size_t wb_off = offsetof(struct pan_shader_info, writes_buffers);
+    const size_t wb_gap = offsetof(struct pan_shader_info, sampler_count) - wb_off;
+    const size_t fau_off = offsetof(struct pan_shader_info, fau);
+    /* The info is 8-byte aligned, so a removed field can also take tail padding with it. */
+    const size_t align = _Alignof(struct pan_shader_info);
+    bool old_fau = false, no_wb = false, found = false;
+    for (int c = 0; c < 4 && !found; c++) {
+        size_t n = info_size + ((c & 1) ? grow : 0) + ((c & 2) ? wb_gap : 0);
+        if ((n + align - 1) / align * align == sizeof(info)) {
+            old_fau = c & 1;
+            no_wb = c & 2;
+            found = true;
+        }
+    }
+    if (!found) {
+        fprintf(stderr, "replay_nir: info size %u, expected %zu (fau +%zu, writes_buffers +%zu)\n",
+                info_size, sizeof(info), grow, wb_gap);
+        return 1;
+    }
     if (inputs_size != sizeof(inputs) ||
-        (info_size != sizeof(info) && info_size + grow != sizeof(info)) ||
         (layout_size && layout_size != sizeof(layout)) || stage >= MESA_SHADER_STAGES)
         return 1;
     blob_copy_bytes(&reader, &inputs, sizeof(inputs));
-    if (info_size == sizeof(info)) {
-        blob_copy_bytes(&reader, &info, sizeof(info));
-    } else {
-        uint8_t *dst = (uint8_t *)&info;
-        const size_t fau = offsetof(struct pan_shader_info, fau);
+    {
+        /* Rebuild the current layout field range by field range. Ranges in the new layout:
+         * [0, a) [a, b) ... with the inserted pieces zeroed. */
+        uint8_t raw[sizeof(info)], *dst = (uint8_t *)&info;
         const size_t rest = offsetof(struct pan_fau_layout, is_const) + sizeof(info.fau.is_const);
+        size_t r = 0, w = 0;
         memset(&info, 0, sizeof(info));
-        blob_copy_bytes(&reader, dst, fau);
-        blob_copy_bytes(&reader, info.fau.words, old_words);
-        blob_copy_bytes(&reader, info.fau.is_const, old_bits);
-        blob_copy_bytes(&reader, dst + fau + rest, sizeof(info) - fau - rest);
+        blob_copy_bytes(&reader, raw, info_size);
+        /* walk the two change points in ascending order of their new offset */
+        size_t pts[2] = {fau_off, wb_off};
+        if (pts[0] > pts[1]) { size_t t = pts[0]; pts[0] = pts[1]; pts[1] = t; }
+        for (int k = 0; k < 2; k++) {
+            memcpy(dst + w, raw + r, pts[k] - w);
+            r += pts[k] - w;
+            w = pts[k];
+            if (pts[k] == fau_off) {
+                if (old_fau) {
+                    memcpy(info.fau.words, raw + r, old_words);
+                    r += old_words;
+                    memcpy(info.fau.is_const, raw + r, old_bits);
+                    r += old_bits;
+                    const size_t tail = sizeof(info.fau) - rest;
+                    memcpy(dst + w + rest, raw + r, tail);
+                    r += tail;
+                } else {
+                    memcpy(dst + w, raw + r, sizeof(info.fau));
+                    r += sizeof(info.fau);
+                }
+                w += sizeof(info.fau);
+            } else if (no_wb) {
+                w += wb_gap;
+            }
+        }
+        memcpy(dst + w, raw + r, MIN2(sizeof(info) - w, info_size - r));
     }
     if (layout_size)
         blob_copy_bytes(&reader, &layout, sizeof(layout));
