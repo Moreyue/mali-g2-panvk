@@ -325,8 +325,8 @@ Policy marker: biblioklept
      目标阶段只有片元的屏障不会产生 VT←FRAG 或 COMPUTE←FRAG，所以这两条等待全部来自 ALL→ALL 那 6133 个。顺序上几乎每个 pass 是“附件屏障、pass、采样屏障、ALL→ALL”：ALL→ALL 之后到下一个 ALL→ALL 之间，3071 段有 pass，1028 段有 dispatch，2034 段是空的（连着的 ALL→ALL）。也就是游戏每个 pass 后都打一个全量屏障，下一个 pass 的 VT 因此要等上一个 pass 的片元做完，pass 之间没有重叠。
    - 按 Vulkan 的依赖链规则，连续两个 ALL→ALL 屏障是传递的：第二个屏障之后的 VT 本来就要等第一个屏障之前的片元，所以“计算队列先 signal、再结清欠的片元等待”不合法，只去一条等待收益小是规范要求的结果，不是实现缺陷。合法地拿回这 10% 只能靠数据流证明：下一个 pass 的 VT 不读上一个 pass 片元写的东西（VS 不采样图像、片元没有全局写），也不写片元还在读的东西（VS 没有全局写）。剩下的风险是内存别名（同一块内存既是附件又是顶点缓冲），这一点驱动看不到。`SKIP_NOGLOBAL` 只查了片元侧，还缺 VS 侧的图像读取检查。COMPUTE←FRAG 大多真有依赖（后处理 dispatch 读刚渲染的图），只能挪到读图像的 dispatch 前。
    - 收尾：库已还原，属性清空，dmesg 0。GPU 最低频率还原成链开始时读到的 119.37 MHz（第一次启动时读到的是 748.8 MHz，系统自己会改）。
-99. **chain275（exp203，238.74 MHz，DDR 2750）：去掉了 drain bug 后，`SKIP_NOGLOBAL=3` 每三角形 `GPU_ACTIVE` −4.2%，`=1`、`=2` 单开各 −0.5% / −1%；两条等待都去（`SKIP_PAIRS=130`）−10.4%。诊断轮证实了传递等待。`PROMO_REUSE` 命中约 13%**（`tools/device/chains/chain275.sh`，`sgtotk/c275/`）。
-   - 我在用户没回复时自己决定上平板跑：它是已批准的 chain274 的直接后续，同一个驱动；链本身遇到游戏在跑会退出。17 轮前台都是游戏，收尾库已还原，属性清空，dmesg 0。
+99. **chain275（exp203，238.74 MHz，DDR 2750）：去掉了 drain bug 后，`SKIP_NOGLOBAL=3` 每三角形 `GPU_ACTIVE` −4.2%，`=1`、`=2` 单开各 −0.5% / −1%；两条等待都去（`SKIP_PAIRS=130`）−10.4%。诊断轮的计数和传递等待相符（还没直接检验）。`PROMO_REUSE` 命中约 13%**（`tools/device/chains/chain275.sh`，`sgtotk/c275/`）。
+   - 我在用户没回复时自己决定上平板跑：它是已批准的 chain274 的直接后续，同一个驱动；链本身遇到游戏在跑会退出。15 轮的前台检查都没触发，收尾库已还原，属性清空，dmesg 0。
    - 每百万三角形 `GPU_ACTIVE`（两轮）：
 
      | 轮 | 开关 | fps | `GPU_ACTIVE` / 百万三角形 |
@@ -337,7 +337,7 @@ Policy marker: biblioklept
      | o | `=3` | 18.95 / 19.09 | 11.37 / 11.35 |
      | a | `SKIP_PAIRS=130` | 20.98 / 20.83 | 10.57 / 10.69 |
 
-     §86 的 −4.7% / −5.1% 是 bug 造成的；修好后单开几乎没用，两位一起开才有 −4.2%，约为上限 10.4% 的四成。`=3` 仍然不安全：它没查 VS 侧（VS 采样图像、VS 全局写）。
+     §86 的 −4.7% / −5.1% 是 bug 造成的；修好后单开几乎没用，两位一起开才有 −4.2%，约为上限 10.4% 的四成。`=3` 仍然不安全，而且不只缺 VS 侧检查：它在屏障处直接删边，计算队列的 dispatch 路径不会因为 `reads_images` 补发等片元的等待（`panvk_vX_cmd_dispatch.c` 里那段只记统计），读图像的 dispatch（每秒约 150）也丢了等待。所以 −4.2% 只是这类规则的上限的上界，合法版本会更少；单条边的合法变体（`VT_SPLIT=1`，§71；`OWED_COMPUTE`）以前都没收益。
    - 诊断轮（每秒，三个 5 秒窗口的中间一个；下标 0 = VT、1 = FRAG、2 = COMPUTE，`xIJ` 是 I 等 J）：
 
      | 轮 | `x01` VT←FRAG | `x02` VT←COMPUTE | `x21` COMPUTE←FRAG | VT 发出的等待 |
@@ -346,7 +346,8 @@ Policy marker: biblioklept
      | dv `SKIP_PAIRS=2` | 0 | 701 | 1619 | 1465 |
      | dc `SKIP_PAIRS=128` | 1295 | 716 | 360 | 1894 |
 
-     只去 VT←FRAG 时，VT←COMPUTE 一条不少（701），而计算队列每次都在等片元，VT 通过计算队列间接等片元，所以收益小；只去 COMPUTE←FRAG 时 VT 还是直接等片元。这和 §98 的依赖链分析一致。
-   - 默认下 VT 延后的片元等待在哪里发出（dd，每秒）：pass 开始 390、draw 399、命令缓冲结束 261、signal 246。draw 处的原因：VS 有全局写 280、FS 写过存储 62、VS 采样图像 57。VS 采样图像的 draw 很少，所以给 `SKIP_NOGLOBAL=3` 补上 VS 侧检查的代价不大；但 VS 全局写每秒 280 个 draw，这些等待去不掉。另外每秒约 800 个 draw 的片元 shader 碰全局内存（`draw_fsglobal`），这是 `=1` 单开几乎没效果的原因。
+     只去 VT←FRAG 时，VT←COMPUTE 一条不少（701），而计算队列每次都在等片元，VT 通过计算队列间接等片元，所以收益小；只去 COMPUTE←FRAG 时 VT 还是直接等片元。这和 §98 的依赖链分析相符，但计数相等只说明两者出现在同一批屏障里，不是直接检验；直接检验是 `SKIP_PAIRS=6`（VT 不等 FRAG 也不等 COMPUTE，保留 COMPUTE←FRAG），见 chain276。
+   - 默认下 VT 延后的片元等待在哪里发出（dd，每秒）：pass 开始 390、draw 399、命令缓冲结束 261、signal 246。draw 处的原因：VS 有全局写 280、FS 写过存储 62、VS 采样图像 57。VS 采样图像的 draw 很少；但 VS 全局写每秒 280 个 draw，这些等待去不掉。另外每秒约 800 个 draw 的片元 shader 碰全局内存（`draw_fsglobal`），这是 `=1` 单开几乎没效果的原因。
    - `PROMO_REUSE=1`（dr）：每秒 copy 约 8230、reuse 约 1190，命中约 13%，所以 §98 只看到 `LSU_ACTIVE` −10%、`GPU_ACTIVE` 在噪声内。
+   - 截图：chain274 / 275 里 `SKIP_PAIRS=130` 各轮的 PNG 明显小（6.3、4.6、6.2、6.8 MB，其他轮 7.5–8.3 MB），画面可能有缺失；链会删掉正常截图，没留下。chain276 改为每轮都保留。
 
