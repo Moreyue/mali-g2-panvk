@@ -188,7 +188,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PAN_G2_EMPTY_IF` | **1**（exp185 起，2.69 §63） | GCM 值编号把 uniform if 各分支的相同计算合并后，分支变空的 if 直接删掉（2.69 §55） |
 | `PAN_G2_FAU_SLOTS` | 64 | 64–128：FAU 槽上限。**128 在 TOTK 里 GPU 缺页，游戏里不要超过 64**（2.69 §59、§60） |
 | `PAN_G2_CBUF_ADDR` | 0 | TOTK 顶点 shader 按字读常量缓冲的地址算式折叠后再做 UBO 向量化。回放 −4%，游戏里无变化（2.69 §59、§60） |
-| `PAN_G2_SELECT_LIMIT` | 0 | `nir_opt_peephole_select` 的上限，0 沿用 64。位 0–7 片元 shader，与 `UNIFORM_IF=8` 是同一件事（2.26、2.27）；位 8–15 顶点 / 计算 shader（exp212，2048 = 上限 8）。基准里分支体长或条件一致时快，短分支体且条件发散时慢约 4 倍（2.69 §116） |
+| `PAN_G2_SELECT_LIMIT` | 0 | `nir_opt_peephole_select` 的上限，0 沿用 64。位 0–7 片元 shader，与 `UNIFORM_IF=8` 是同一件事（2.26、2.27）；位 8–15 顶点 / 计算 shader（exp212，2048 = 上限 8）。基准里分支体长或条件一致时快，短分支体且条件发散时慢约 4 倍（2.69 §116）。TOTK 里 2048 和 2056 都没有收益（§117） |
 | `PAN_G2_TEX_INTERLEAVE` | 0 | 1：AFBC 采样描述符不设 texel interleave，读拍数不变（2.44） |
 | `PANVK_G2_HIER_MASK` | 0 | 通用选择为 0 时写的 tiler hierarchy mask；原厂 TOTK 写 0xAC（172），设 172 无收益（2.69 §59、§60） |
 | `PANVK_G2_VT_SPLIT` | 0 | 位 0：render pass 开始处 VT 只发等 COMPUTE 的等待，等 FRAG 的照 draw 规则延后。无收益（2.69 §70、§71） |

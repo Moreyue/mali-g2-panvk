@@ -38,13 +38,13 @@ Policy marker: biblioklept
 
 **平板上的驱动**：`drv/` 下有 exp120、128、177、178、192、193、198、202–213 和 `vsnap`（`vsnapdrv`），每个 18 MB；当前默认值是 `drv/exp209`。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：chain292（exp212，`PAN_G2_SELECT_LIMIT` 的顶点 / 计算 shader 部分，TOTK 锁频 b / s / t 各 3 轮，§116）。LOR 已和原厂持平（§113），剩下的差距只在 TOTK。VT 与片元重叠这条线已关闭（2.69 §98–§102），合法版本只有约 2%（§87）。`LD/ST_CHECKED` 这条线也已关闭（§115）。
+**进行中**：chain293（exp213，`PANVK_KBASE_QUEUE_PRIO`，TOTK 锁频 b / s / t 各 3 轮），之后 chain294（导出 `PAN_G2_SELECT_LIMIT` 两种设置下的二进制）。LOR 已和原厂持平（§113），剩下的差距只在 TOTK。VT 与片元重叠这条线已关闭（2.69 §98–§102），合法版本只有约 2%（§87）。`LD/ST_CHECKED`（§115）和 if 摊平上限（§117）也已关闭。
 
 ## 2. 下一步
 
 剩余差距每千三角形约 2,670 周期（§114），分法见 `gapsplit.py`。
 
-1. **chain292**：s（`PAN_G2_SELECT_LIMIT=2048`，顶点 / 计算 shader 的 if 摊平上限 8）和 t（2056，片元也是 8）对默认，看每三角形 `GPU_ACTIVE`、`ITER_TILER_ACTIVE`、`COMPUTE_ACTIVE`、`EXEC_INSTR_DIVERGED`。基准里长分支体快、短而发散的分支慢约 4 倍（§116），结果可能两头抵消；如果是这样，上限要按分支体大小和条件是否发散分开定。
+1. 编译器里 if 摊平上限（§117）、分支 reconverge（§116）、带检查的访问（§115）都试过，没有收益；不要再从静态差别出发挑编译器改动，先用运行时计数确认它在热路径上。
 2. **顶点和片元抢核心**（§115）：tiler 迭代器里 tiler 没在干活的时间随片元重叠增加。四个 kbase 队列的组内优先级我们都是 1，原厂都是 8，没有先后之分。exp213 加了 `PANVK_KBASE_QUEUE_PRIO`，chain293 测顶点队列优先（31）和顶点加计算优先（3871）。属性读取提前没有意义（§115 b）。
 3. 每帧 `LS_MEM_WRITE_SHORT` 我们约 400k 对原厂 228k，多出的约等于 4 × 位置 warp 数（42k），原因不明。
 4. 原厂 shader 二进制在 `tools/work/vsnap290`（chain290，本地、不进 git），用 `vshader.py` 看；小用例可以用 `BUFBENCH_DUMP` 加 `mbs.py` 直接对比两边对同一个 shader 的编译结果。
