@@ -36,16 +36,19 @@ Policy marker: biblioklept
 
 **驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78），exp209 的五项（`FINISH_NOFLUSH`、`PROMO_REUSE`、`IDVS_STORE_POS`、`UBO_PUSH=23`、`PAN_G2_ISEL=3899647`，§108、§109，每三角形 `GPU_ACTIVE` −1.5 到 −1.9%）。
 
-**平板上的驱动**：`drv/` 下有 exp120、128、177、178、192、193、198、202–209 和 `vsnap`（`vsnapdrv`），每个 18 MB；当前默认值是 `drv/exp209`。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
+**平板上的驱动**：`drv/` 下有 exp120、128、177、178、192、193、198、202–212 和 `vsnap`（`vsnapdrv`），每个 18 MB；当前默认值是 `drv/exp209`。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：chain290（抓原厂 shader）。LOR 已和原厂持平（§113），剩下的差距只在 TOTK。VT 与片元重叠这条线已关闭（2.69 §98–§102），合法版本只有约 2%（§87）。
+**进行中**：chain292（exp212，`PAN_G2_SELECT_LIMIT` 的顶点 / 计算 shader 部分，TOTK 锁频 b / s / t 各 3 轮，§116）。LOR 已和原厂持平（§113），剩下的差距只在 TOTK。VT 与片元重叠这条线已关闭（2.69 §98–§102），合法版本只有约 2%（§87）。`LD/ST_CHECKED` 这条线也已关闭（§115）。
 
 ## 2. 下一步
 
-1. VT 段（顶点 / 计算 shader，VT 与片元串行时在关键路径上）：同场景每帧我们对原厂 `ITER_TILER_ACTIVE` 1.72M 对 1.21M，但加上计算迭代器只多约 10%（§58、§26 的归因差别）；`PRIMASSY_POS_SHADER_WAIT` 860k 对 705k（+21%），`EXEC_MSG_STALLED_VARY` +40%，`VARY_SLOT_32` +10%，`ATTR_ISSUE` 2.6M 对 1.0M（c278 对 c255）。最热顶点 shader `6d3dd850`（`sgtotk/c214/vs-4-6d3dd850.nir`，回放 378 条，86 个块、50 个分支）大部分是重编译器模拟内存写的地址查找，运行时多半不走；静态计数看不出热路径。下一步：给顶点 shader 做运行时剖析（参照 `PANVK_G2_FS_PROFILE`），或先比较 position / varying 部分和原厂的 varying 格式（`VARY_SLOT_32` 多 10%：是否有 varying 能用 16 位）。计算 shader 的常量 UBO 读进 FAU（`UBO_PUSH` 位 4，exp206）实测无变化（§103），多出的 `ATTR_ISSUE` 不在片元和计算 shader 的常量读，IDVS 副本重复的内存写去掉后（`IDVS_STORE_POS`，exp207）计数器也不变（§104），shader 侧找 `ATTR_ISSUE` 到此为止。`replay_nir` 已兼容 exp204 前的转储（`3b5910e`）。
-2. 原厂在 TOTK 里编出的 shader 二进制还没拿到过：chain290 用 `vsnapdrv` 抓可执行内存（gpu_va `0x8000_xxxx_xxxx`，约 1.5 MB，写一次不复用）。拿到后先看顶点 / 计算 shader 怎么读 UBO，以及有没有每个 draw 跑一次的 pilot 程序（原厂 compute 迭代器多、`ATTR_ISSUE` 和 LS 读少，都和它相符，未证实）。
-3. 迭代器工作量（§96，tiler 2.08 对原厂 1.47）：`IDVS_STAGE` 无作用（§98）。拆 VT 段：顶点 shader 指令 / UBO 读、IDVS 的 varying 写、tiler 本身；需要在平板上抓原厂 TOTK 顶点 shader 二进制来比。
-4. 编译器：片元 shader 再少发射对 `GPU_ACTIVE` 作用很小（片元阶段只差 2%；位 19 发射 −1.8% 换 −0.8%，位 20 换 0）。但顶点 / 计算 shader 没查过：`COMPUTE_ACTIVE` +18%，tiler 迭代器 +42%，队列串行时它们在关键路径上；回放语料只有 2 个顶点、0 个计算 shader，近来的 ISEL 改动都只对片元生效。下一步先拿 TOTK 的顶点 / 计算 shader（`sgtotk/spv` 有 SPIR-V）和原厂二进制逐个比指令数，再决定。我们的二进制（prof192）：顶点 106 个共 49050 条（`LD_PKA` 1598，`PAN_G2_UBO_PUSH` 位 1 已默认开），计算 34 个共 37743 条（`BRANCH` 6749、`LD_PKA` 2226、`LEA_PKA` 1748）；UBO 推送没有覆盖计算 shader，dispatch 路径也没接 `g2_copy_promoted_consts`。片元侧剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。静态加权构成不能用来排优先级（§107）。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
+剩余差距每千三角形约 2,670 周期（§114），分法见 `gapsplit.py`。
+
+1. **chain292**：s（`PAN_G2_SELECT_LIMIT=2048`，顶点 / 计算 shader 的 if 摊平上限 8）和 t（2056，片元也是 8）对默认，看每三角形 `GPU_ACTIVE`、`ITER_TILER_ACTIVE`、`COMPUTE_ACTIVE`、`EXEC_INSTR_DIVERGED`。基准里长分支体快、短而发散的分支慢约 4 倍（§116），结果可能两头抵消；如果是这样，上限要按分支体大小和条件是否发散分开定。
+2. **顶点 shader 的延迟**（§115）：tiler 迭代器里 tiler 本身没在干活的时间，每千三角形约 1,090 对原厂 160，约是总差距的 35%（和片元有重叠）。合成的 `vulkan_tiles` 复现不出来，和 TOTK 的顶点 shader 有关。已知的结构差别：我们 117 个顶点 shader 里 86 个在写完位置之后再读一遍属性，平均 59% 的代码在位置写之后；原厂在开头读一次，位置最后写。可以试：属性读取提到两半共用的开头。
+3. 每帧 `LS_MEM_WRITE_SHORT` 我们约 400k 对原厂 228k，多出的约等于 4 × 位置 warp 数（42k），原因不明。
+4. 原厂 shader 二进制在 `tools/work/vsnap290`（chain290，本地、不进 git），用 `vshader.py` 看；小用例可以用 `BUFBENCH_DUMP` 加 `mbs.py` 直接对比两边对同一个 shader 的编译结果。
+5. 片元 shader 再少发射作用很小（片元阶段只差 2%）。剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。静态加权构成不能用来排优先级（§107）。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
 
 ## 3. 工作约束（用户明确要求）
 
@@ -64,7 +67,7 @@ Policy marker: biblioklept
 
 下面这些已经有结论，重做前先看对应的节。
 
-- 238.74 MHz（2.69）：`PANVK_G2_VT_SPLIT`（§71）、`PANVK_G2_LAZY_WAITS`（§69，更慢）、`PANVK_G2_HOST_BY_STAGE`（§70）、`PANVK_G2_BDA_WIDEN_NEVER` 只测量（§67）、`PANVK_KBASE_INFLIGHT_FRAMES=2 / 4`（§64）、`PANVK_G2_HIER_MASK=172`、`PAN_G2_CBUF_ADDR`、`PAN_G2_FAU_SLOTS=128`（缺页，§60）、`PAN_G2_KBITS=3` 和 `PAN_G2_ISEL=262143`（§75）、LCRA 先放向量（§76）。
+- 238.74 MHz（2.69）：`PAN_G2_UBO_PUSH` 位 4 / 5（§103、§115）、`PAN_G2_ISEL` 位 22（分支基准，§116）、`PANVK_G2_VT_SPLIT`（§71）、`PANVK_G2_LAZY_WAITS`（§69，更慢）、`PANVK_G2_HOST_BY_STAGE`（§70）、`PANVK_G2_BDA_WIDEN_NEVER` 只测量（§67）、`PANVK_KBASE_INFLIGHT_FRAMES=2 / 4`（§64）、`PANVK_G2_HIER_MASK=172`、`PAN_G2_CBUF_ADDR`、`PAN_G2_FAU_SLOTS=128`（缺页，§60）、`PAN_G2_KBITS=3` 和 `PAN_G2_ISEL=262143`（§75）、LCRA 先放向量（§76）。
 - 412.8 MHz 下测的编译器 A/B：GPU 没满载，结论不能用于 GPU 受限的情况（§74）。
 - 深度预载 `PANVK_G2_ZS_PRELOAD` 的 1/2 模式（2.12）。“只预载有图元的 tile”是从计数器推出来的，不要再推一遍。
 - LOR 上的编译器开关：`PAN_G2_HOIST`、`PAN_G2_PRELOAD_DIRECT`、`PAN_G2_FUSE_CSEL`（2.15、2.20、2.22）。计数器会变，帧率不变。这些都是 DDR 不锁时测的，小于 3% 的差别当时看不出来；`PAN_G2_UNIFORM_IF` 锁 DDR 重测后有 −4.4%（2.26）。

@@ -67,6 +67,8 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - `tools/device/regress.sh <标签>...`：合成回归（MSAA 的清屏、采样、解析，3 种格式 × 2–16 采样 × 单层 / 数组；`vulkan_tiles` 的颜色、深度、模板；默认 36 例，`REGRESS_SUITES` 可加 `depthrb`），`vendor` 表示原厂驱动，结果在 `Download/panvk-regress/<标签>.txt`。每个新驱动先过这一步。
 - 屏障和写回相关的开关：在 8 个进程的负载下跑 `vulkan_unatt` 各模式，单跑回归看不出问题。
 - 单个 shader：`vulkan_fsrun <驱动> <spv> <宽> <高> <帧数> [格式]`，`FSRUN_PASSES`、`FSRUN_DUMP` 等见源码开头。数值检查的例子：`fixtures/fsrun_logexp.frag` 加 `fsrun_logexp.py`。原厂驱动不要跑用到 set 1 资源的 TOTK shader（GPU 缺页）。
+- 缓冲越界：`vulkan_robust <驱动> [范围字节] [dynamic 0|1]`，`miss` 和 `spill` 必须是 0；`tools/device/robust.sh` 跑各种组合。改动边界检查或缓冲访问后跑。编译用 `tools/robust-build.sh`（同时编 `vulkan_bufbench`）。
+- 缓冲访问和分支的耗时：`su -c sh bufbench.sh <标签[:环境变量=值...]>... vendor`，锁 979.2 MHz，退出时还原频率。`hash` 在不同驱动和设置间必须相同。全部跑完要几分钟，用 `setsid nohup` 放后台，不要让 adb 的超时打断它。`BUFBENCH_DUMP=<目录>` 只把每个用例的 pipeline cache 写到那里。
 
 ## 离线分析
 
@@ -74,6 +76,8 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 主机回放：WSL clone 里 `ninja -C driver/build-host && python3 tools/build_helpers.py`（先把改动同步过去），然后 `tools/build/bin/replay_nir <nir> /root/o.bin`。`BIFROST_MESA_DEBUG=shaderdb` 打统计行（静态计数以它为准），`=shaders` 打 IR 和反汇编；编译器开关用环境变量（`PAN_G2_ISEL=...`）。TOTK 语料在 `tools/work/lor-if104/sgtotk/nir`（155 个片元、2 个顶点），SPIR-V 在 `sgtotk/spv`。`MALI_G2_REPLAY_MEDIUMP=1` 把 32 位浮点 ALU 都改成 16 位，用来查编码。
 - 从平板取二进制文件用 `adb exec-out 'su -c "cat ..."' > 文件`；`adb shell cat` 走终端，会把 `\n` 改成 `\r\n`。
 - v15 二进制反汇编：`python tools/v15_disasm.py <文件或目录> [最少字数]`。
+- 原厂对同一个 shader 编出的机器码：用 `BUFBENCH_DUMP` 取原厂的 pipeline cache，再跑 `python tools/analysis/mbs.py <cache.bin>`；我们的 cache 也能读。游戏里的原厂 shader 用 `tools/analysis/vshader.py`（数据在 `tools/work/vsnap290`）。
+- 锁频下每三角形 `GPU_ACTIVE` 差距的拆分：`tools/analysis/gapsplit.py`；单次 `counter_percore` 抓取按某个计数器归一：`cnt1.py`；片元 shader 里属性单元消息的粗略排名：`attrsrc.py <prof 目录>`（静态条数 × 线程数，循环只算一次，没走的分支也算）。
 - 每队列 GPU 时间线（u_trace，exp202 起 kbase 可用，2.69 §95–96）：游戏里设 `debug.mesa.gpu.traces=print_csv`、`debug.mesa.gpu.tracefile=/data/user/0/<包名>/files/ut-%p.csv`、`debug.mesa.panvk.utrace.clone.mem.size=67108864`（流程见 `tools/device/chains/chain273.sh`）。render 结束事件 flags 第 28–29 位、barrier 结束事件 `sync_wait` 第 4–5 位是子队列号。链里用 awk 截 10 s 的区间文件，本地 `python tools/analysis/utrace_overlap.py <label>-iv.txt <fps>`。开追踪 fps 约低 14%、`GPU_ACTIVE` 每三角形约 +8%，只和同样开追踪的轮比。
 
 ## 属性名

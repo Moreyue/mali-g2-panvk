@@ -166,7 +166,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_SKIP_CLEAN_SITES` | 0（exp197 起，只用于测量，**不安全**） | 延后的 VT←FRAG（位 = 发出点：0 signal、1 builder、2 pass 开始、3 draw、4 命令缓冲结束）/ COMPUTE←FRAG（位 8 + 发出点）在被等片元工作没碰全局内存时取消。全开约 −2.6%（2.69 §87） |
 | `PANVK_G2_SKIP_NOGLOBAL` | 0（exp196 起，只用于测量，**不安全**） | 位 0：上次延后 VT←FRAG 以来录的片元 shader 都没碰全局内存时，屏障处丢掉这条等待；位 1：COMPUTE←FRAG 同理。§86 的 −4.7% / −5.1% 受 drain bug 污染；exp203 重测：1、2 单开各 −0.5% / −1%，3 为 −4.2%，每三角形 `GPU_ACTIVE`（2.69 §99） |
 | `PAN_G2_IDVS_STORE_POS` | **1**（exp209 起，原 0） | 1：顶点 shader 的内存写和结果没用到的原子操作只留在统一 IDVS shader 的位置副本里（进编译器缓存 key）。TOTK 顶点 shader 静态少 15–30%，运行时计数器不变（2.69 §104）；exp209 起和其他几项一起作为默认，叠加每三角形 `GPU_ACTIVE` −1.9%（2.69 §108） |
-| `PAN_G2_UBO_PUSH` | **23**（exp209 起；2.69 起 7，之前 1） | 句柄和偏移都是常量的 32 位 `load_ubo` 改成 FAU 提升字，每个 draw 由命令流从绑定的 buffer 拷贝。位 0 片元、位 1 顶点、位 2 写内存的 shader 也做（UBO 对 shader 只读，同一 draw 里写同一块内存是数据竞争）。位 4（值 16，exp206，默认不开）：计算 shader 也做，由计算队列在 dispatch 前拷贝（在它自己的屏障等待之后），见 2.69 §103。2.60 记的旧位 2 是另一个含义，已撤；位 4（16，计算 shader）exp209 起默认（2.69 §108） |
+| `PAN_G2_UBO_PUSH` | **23**（exp209 起；2.69 起 7，之前 1） | 句柄和偏移都是常量的 32 位 `load_ubo` 改成 FAU 提升字，每个 draw 由命令流从绑定的 buffer 拷贝。位 0 片元、位 1 顶点、位 2 写内存的 shader 也做（UBO 对 shader 只读，同一 draw 里写同一块内存是数据竞争）。位 4（值 16，exp206，默认不开）：计算 shader 也做，由计算队列在 dispatch 前拷贝（在它自己的屏障等待之后），见 2.69 §103。2.60 记的旧位 2 是另一个含义，已撤；位 4（16，计算 shader）exp209 起默认（2.69 §108）。位 5（32，exp210，默认不开）：存储缓冲写的边界检查所读的缓冲大小由 CPU 填进 FAU；`ITER_COMP_ACTIVE` −3.5%，`GPU_ACTIVE` 不变（2.69 §115） |
 | `PAN_G2_LINK_VARY` | 0 | 1：VS 和 FS 一起编译时删掉 FS 不读的 VS 输出（进编译器缓存 key）。LOR 上帧时间不变（2.22） |
 | `PAN_G2_GCM_VN` | **4**（2.55 起） | 位 0 片元、位 1 其它阶段：`bi_optimize_late` 里的 `nir_opt_gcm` 打开值编号，兄弟块里相同的值合并到最近的公共支配块（进编译器缓存 key）。LOR 每帧 GPU_ACTIVE −8.3%，TOTK 未测（2.25） |
 | `PAN_G2_PRELOAD_DIRECT` | **1**（exp185 起，2.69 §63） | v15 片元 shader 直接用 r0–r4 里的输入，不在开头搬寄存器；blend shader 的寄存器约定一起变，进编译器 key。LOR 帧率不变（2.18、2.20） |
@@ -183,10 +183,11 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PAN_G2_ISEL` 位 20 | **开**（exp209 起；exp193 加） | v15 片元：同一块里坐标相同、纹理不同的两次取样（`tex` / `txb` / `txl`，narrow 句柄）合成一条 `TEX_DUAL`。`fixtures/fsrun_tx_dual{,2}` 开关前后输出逐字节相同，纹理指令减半；默认值下回放二进制和 HEAD 逐字节相同。TOTK 238.74 MHz 每 quad 发射 −0.55%，GPU 时间不变（2.69 §81）；exp209 起和其他几项一起作为默认，叠加每三角形 `GPU_ACTIVE` −1.9%（2.69 §108） |
 | `PAN_G2_ISEL` 位 21 | **开**（exp209 起；exp208 加） | 2097152：寄存器分配之后，块内一条寄存器拷贝的目标已经是源的值时删掉（按拷贝链记等值类，遇到写和 `BLEND` 清掉）。针对几次取样共用坐标分量的 staging 拷贝。TOTK 语料回放（片元 + 2 个顶点 shader）67935 → 67807 条（−0.19%），13 个 shader 变少，没有变多；只比了指令数，未单独上机（2.69 §107）；exp209 起和其他几项一起作为默认，叠加每三角形 `GPU_ACTIVE` −1.9%（2.69 §108） |
 | `PAN_G2_ISEL` 位 19 | **开**（exp192 起） | v15：log2 / exp2 用单条 `FLOG.f32` / `FEXPF.f32`，rcp(rsq(x)) 用 `FSQRT.f32`（按 `FRCP.f32` 打包再改 opcode2）。`fixtures/fsrun_logexp` 的输出和原厂逐字节相同；TOTK 238.74 MHz 每帧发射 −1.8%、`GPU_ACTIVE` −0.8%（2.69 §76–78） |
+| `PAN_G2_ISEL` 位 22 | 关（exp211 加） | 4194304：v15 的分支不带 reconverge，和原厂一样。分支基准里没有变快，结果哈希相同（2.69 §116） |
 | `PAN_G2_EMPTY_IF` | **1**（exp185 起，2.69 §63） | GCM 值编号把 uniform if 各分支的相同计算合并后，分支变空的 if 直接删掉（2.69 §55） |
 | `PAN_G2_FAU_SLOTS` | 64 | 64–128：FAU 槽上限。**128 在 TOTK 里 GPU 缺页，游戏里不要超过 64**（2.69 §59、§60） |
 | `PAN_G2_CBUF_ADDR` | 0 | TOTK 顶点 shader 按字读常量缓冲的地址算式折叠后再做 UBO 向量化。回放 −4%，游戏里无变化（2.69 §59、§60） |
-| `PAN_G2_SELECT_LIMIT` | 0 | 片元 shader `nir_opt_peephole_select` 的上限，0 沿用 64。与 `UNIFORM_IF=8` 是同一件事（2.26、2.27） |
+| `PAN_G2_SELECT_LIMIT` | 0 | `nir_opt_peephole_select` 的上限，0 沿用 64。位 0–7 片元 shader，与 `UNIFORM_IF=8` 是同一件事（2.26、2.27）；位 8–15 顶点 / 计算 shader（exp212，2048 = 上限 8）。基准里分支体长或条件一致时快，短分支体且条件发散时慢约 4 倍（2.69 §116） |
 | `PAN_G2_TEX_INTERLEAVE` | 0 | 1：AFBC 采样描述符不设 texel interleave，读拍数不变（2.44） |
 | `PANVK_G2_HIER_MASK` | 0 | 通用选择为 0 时写的 tiler hierarchy mask；原厂 TOTK 写 0xAC（172），设 172 无收益（2.69 §59、§60） |
 | `PANVK_G2_VT_SPLIT` | 0 | 位 0：render pass 开始处 VT 只发等 COMPUTE 的等待，等 FRAG 的照 draw 规则延后。无收益（2.69 §70、§71） |
