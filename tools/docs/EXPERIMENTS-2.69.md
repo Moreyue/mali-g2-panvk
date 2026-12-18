@@ -606,7 +606,7 @@ Policy marker: biblioklept
 
    - 发射槽仍多 22%，但没有变成片元时间。
 
-128. **系统调频下 TOTK 和原厂持平（23.14 对 23.09 fps）；同一份 SPIR-V，我们长顶点 shader 的 varying 段比原厂整份主程序还长，其中约四分之一是没有提走的 uniform 计算；§121 的估价漏了这一段**（chain307 exp221，`sgtotk/c307`；`vulkan_vscompile`，107 个 TOTK 顶点模块，数据在 `tools/work/vscomp`）。
+128. **系统调频下 TOTK 和原厂持平（23.14 对 23.09 fps）；同一份 SPIR-V，我们长顶点 shader 的 varying 段比原厂整份主程序还长，差出来的部分约七成是没有提走的 uniform 计算和 UBO 读；§121 的估价漏了这一段**（chain307 exp221，`sgtotk/c307`；`vulkan_vscompile`，107 个 TOTK 顶点模块，数据在 `tools/work/vscomp`）。
    - chain307（GPU、DDR 都不锁，各 4 轮 ABBA，`skipped` 0，dmesg 0，已还原）：我们 23.04 / 23.02 / 23.25 / 23.25，原厂 23.14 / 22.85 / 23.36 / 22.99。每轮结束时的单次采样 `gpu_mhz`：我们 387 / 404 / 421 / 375，原厂 377 / 335 / 363 / 295，平均高约 16%，即同样帧率更费电。
    - `vulkan_vscompile`（新）：同一份顶点 SPIR-V 配一个读全部 varying 的片元 shader，在两个驱动上只编译、不提交，取 pipeline cache 里的机器码。107 个模块两边都编过。`vscompare.py` 汇总。片元是自动生成的，顶点格式都按 32 位分量给，所以和游戏里的变体不完全一样。
    - 原厂的每个管线有三段：顶点主程序、pilot、片元。**位置和 varying 共用一份主程序**，最后按 `u232` 掩码选写哪些输出；我们是两份，位置段和 varying 段各算一遍。
@@ -620,4 +620,5 @@ Policy marker: biblioklept
 
      位置段不比原厂差，varying 段比原厂整份主程序还长。1250–1700 条这一类（9 个相近的模块）都是这个样子。
    - 更正 §121：“pilot 在顶点侧 < 1%”只定价了位置段和最长的两个 shader。这一类 shader 的 varying 段正好是 `EARLY_VS` 门槛（8–16 KiB）里的那些：它们慢，推迟到片元阶段会让片元等，提前做又占 tiler（§126）。把它们缩短到能推迟的上限是 tiler 迭代器少约 650 / 千三角形（约 2.4%，chain303 只打包的轮次），前提是片元不再等。
-   - 只靠 pilot 不够：`5b093403` 的 1080 条里提走 250 条还剩 830 条，仍比原厂的 685 条长，其余差别（`MOV`、`MOV_IMM`、`FRCP` 偏多）没有解释。按 chain303，推迟 ≥ 8 KiB 的 shader 让 tiler 少 654、片元多 1428（每千三角形），片元那部分要少 54% 以上才划算。等待是跟 UBO 读还是跟运算条数走，还没量。
+   - 10 个相近模块平均：varying 段 932 条，其中只依赖 uniform 217 条，给 UBO 读装偏移的 `MOV_IMM` 约 30 条；原厂整份主程序 583 条。两项合计约占差距（349 条）的七成，占 varying 段的 27%。剩下约 100 条主要是其余 `MOV_IMM`（0、1.0）、`FADD` 和 sin/cos 展开（我们 21 条，原厂 13 条 `FSINCOS`）。
+   - 按 chain303，推迟 ≥ 8 KiB 的 shader 让 tiler 少 654、片元多 1428（每千三角形），片元那部分要少 54% 以上才划算。等待是跟 UBO 读还是跟运算条数走，还没量。

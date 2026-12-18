@@ -50,7 +50,7 @@ Policy marker: biblioklept
    - 原厂每线程寄存器有 16 到 96 六档，我们只有 32 / 48 / 64（§123）。片元声明升到 64 只慢 2.4%，所以 16 档推测收益更小，要改预载和 blend 的寄存器约定；先不做（§124）。
    - tiler 迭代器空转（每帧约 39 万，原厂多约 33 万的差距）约一半来自 varying 超过 80 字节的 draw，硬件不对它们做延迟着色（§125）。exp221 的收益在片元，TOTK 的空转没有减少（§126）；让长顶点 shader 也能延迟而不拖慢片元，需要先缩短它们的 varying 部分，没有定价。
    - 还没做：exp221 在 LOR 上与原厂的同日对照。
-   - 长顶点 shader 的 varying 段比原厂整份主程序还长，其中约四分之一是没有提到每个 draw 一次（pilot）的 uniform 计算，另有约 40 次 UBO 读；其余没解释。下面“pilot 顶点侧 < 1%”的旧估价漏了这一段，要重新定价（§128）。
+   - 长顶点 shader 的 varying 段比原厂整份主程序还长，差出来的部分约七成是没有提到每个 draw 一次（pilot）的 uniform 计算和 UBO 读。下面“pilot 顶点侧 < 1%”的旧估价漏了这一段，要重新定价（§128）。
    - 每个 pass 的 GPU 固定开销已和原厂一样（§120）；录制 CPU 时间多约 65%，锁频下不影响帧率（§91），不作为主线。再动手前先用 `PANVK_G2_SKIP_CLASS`、`PANVK_G2_SKIP_VS_HASH` 这类开关上机定价。
 4. 原厂 shader 二进制在 `tools/work/vsnap290`（chain290，本地、不进 git），用 `vshader.py` 看；小用例可以用 `BUFBENCH_DUMP` 加 `mbs.py` 直接对比两边对同一个 shader 的编译结果。
 5. 片元 shader 再少发射作用很小（片元阶段只差 2%）。剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。静态加权构成不能用来排优先级（§107）。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
