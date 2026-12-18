@@ -78,7 +78,6 @@ echo 836000000 > $DD/min_freq
 F=238740000
 one $F w0 $BS
 S=$QP=31; U=$QP=3871
-one $F w0 $BS
 for k in 1 2 3; do
   one $F b$k $BS; one $F s$k $BS:$S; one $F t$k $BS:$U
 done
