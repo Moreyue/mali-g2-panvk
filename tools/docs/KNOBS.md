@@ -99,7 +99,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_KBASE_FRAME_FENCE_DONE` | 0 | 和 `FRAME_FENCE=1` 一起用：上屏时等待都已完成（或没有等待，游戏先在 CPU 上等过）也给这一帧一个带标志的 fence，从单独的 KCPU 队列立即触发，让系统帧调度能看到每一帧（exp200，2026-12-15 加入）。锁 GPU / DDR 的链里原厂和我们都不被接管（2.69 §90），所以还没在锁频条件下测；要测须不锁频，并先用 2.56 的 kprobe 查立即触发的 fence 会不会在 `queueBuffer` 登记前回调、留下脏条目。 |
 | `PANVK_KBASE_WAIT_POLL` | 0 | 1：fence 等待者对提交自己的 sync file 先 `poll(fd, 0)`，未完成时直接 `poll()` 这些 fd 的 dup（最多 8 个，≤2 ms 一轮），不等事件线程转发。TOTK 三轮对照无差别；带它的回归 36 个 PASS（exp134）。在途数 16 时事件线程转发延迟 `hop_us` 74–96 µs，没有可省的空间（2.63 §6、§10） |
 | `PANVK_KBASE_GROUP_PRIORITY` | −1 | kbase 组优先级原值：0 高、1 中、2 低；−1 跟随 Vulkan |
-| `PANVK_KBASE_QUEUE_PRIO` | 0（exp213 加） | 组内每个队列的优先级（1–15），每队列 4 位，从低位起是顶点 / tiler、片元、计算；0 = 全部为 1。原厂全部是 8。31 = 顶点优先，3871 = 顶点和计算优先 |
+| `PANVK_KBASE_QUEUE_PRIO` | 0（exp213 加） | 组内每个队列的优先级（1–15），每队列 4 位，从低位起是顶点 / tiler、片元、计算；0 = 全部为 1。原厂全部是 8。31 = 顶点优先，3871 = 顶点和计算优先；TOTK 锁频都没有变化（2.69 §118） |
 | `PANVK_G2_TIB_SIZE` | **65536**（2.55 起） | 覆盖 tile buffer 大小。0 为不覆盖，默认 32 KiB（2.14）。代码 0 的分支未核对 |
 | `PANVK_KBASE_MEM_SET`、`PANVK_KBASE_MEM_CLR`、`PANVK_KBASE_FLUSH_MODE` | 0 | BO 内存标志、提交结束时的缓存刷新模式。合成测试中差别在 4% 以内 |
 | `PANVK_G2_MEM_GROUP` | 10 | 普通读写 BO 的 memory group，0 关闭。2.1 |

@@ -103,6 +103,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - **新加的诊断统计行要以 `recstat` 等已放行的前缀开头。** `PANVK_G2_TRACE_AFTER_S` 生效时，trace 文件只收固定前缀的统计行（`panvk_g2_trace.c`），别的行在采样窗口前就被丢了（2.69 §85）。
 - **计数器按每帧或每三角形归一。** 每帧 GPU_ACTIVE 和 ITER_FRAG_ACTIVE 的重复性在 2% 以内（2.14）。不同场景之间要先归一（2.12、2.17）。
 - **后台 GPU 负载。** 平板空闲时 Wallpaper Engine（`io.wallpaperengine.weclient`）一直在用 GPU。计数器要覆盖整个采样窗口，并减去空闲基线。壁纸被遮住时停止，Settings 在前台空抓 GPU_ACTIVE 约 200 万（2.13）。LOR 全屏时不受影响（2.13）。
+- **后台负载会抬高锁频 TOTK 的 fps。** GPU 锁频时 fps 还受 CPU 调频器影响，Google Play 后台更新那一轮从 18.5 跳到 21.7。看 `gapsplit.py` 的 `GPU_ACTIVE MHz`，明显偏离同组的轮作废，用 logcat 查当时的后台活动（2.69 §118）。
 - **合成测试的限制。** `vulkan_tiles` 的 tiles.frag 适合做 pass 耗时对照，不能用来判断 shader 质量（2.16）。`tilescnt.sh` 每秒的片元线程只有满屏的约 3%，写回也可能被 CRC 跳过（2.16）。抓计数器要让负载覆盖整个窗口（2.13）。
 - **LOR 的 Mesa 磁盘缓存只有 256M。** 应用自己设的上限，已经满了。一条链里交替三组以上编译开关会互相挤掉缓存，每一轮都在后台重编（`building>0`）。每帧 GPU_ACTIVE 不受影响，帧率和 CPU 侧的观察不可信。一条链最多两组设置，或者每组先预热到 `building=0`（2.27）。
 - **无人值守时游戏可能起不来。** LOR 在启动时崩过一次，`lorbench` 的按键发到了前台的别的应用上。脚本现在连续 8 次查不到游戏进程就停（2.27）。新写的设备脚本只要发按键，都要先确认前台是目标应用。
