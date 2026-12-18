@@ -578,3 +578,4 @@ Policy marker: biblioklept
    - fps 平均：默认 18.54，8192 时 18.52，轮间噪声约 ±3%，看不出差别。
    - 这条路没有消掉 tiler 空转：8192 时空转反而多 9%，收益来自片元。
    - `tools/analysis/pertri.py`（新）：按组比较每千三角形的计数器。
+   - **`PAN_G2_LINK_VARY=2` 曾让 LOR 启动即崩**（chain305 exp220，4/4 轮，编译管线时 SIGSEGV；同一驱动关掉两个开关 4/4 正常；TOTK 和合成回归都没碰到）。`nir_opt_varyings` 把片元里的 buffer 读取当成可能搬到顶点的表达式，而 Vulkan 的 buffer 指针从 cast 开始，`nir_deref_instr_get_variable` 返回空。`nir_system_value_from_instr` 和 `can_move_deref_between_shaders` 各加了空指针判断（exp221 起）。换编译 pass 时，合成回归和 TOTK 都过还不够，LOR 也要跑。

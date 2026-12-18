@@ -2581,6 +2581,10 @@ can_move_deref_between_shaders(struct linkage_info *linkage, nir_instr *instr)
 
    nir_variable *var = nir_deref_instr_get_variable(deref);
 
+   /* The chain starts at a cast (Vulkan descriptors): there is no variable to clone. */
+   if (!var)
+      return false;
+
    /* Subroutine uniforms are not moved. Even though it works and subroutine
     * uniforms are moved correctly and subroutines have been inlined at this
     * point, subroutine functions aren't moved and the linker doesn't like

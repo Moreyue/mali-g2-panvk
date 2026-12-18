@@ -2832,7 +2832,8 @@ nir_system_value_from_instr(nir_instr *instr)
       if (intr->intrinsic == nir_intrinsic_load_deref) {
          nir_variable *var = nir_intrinsic_get_var(intr, 0);
 
-         if (var->data.mode == nir_var_system_value)
+         /* NULL for a Vulkan buffer load, whose deref chain starts at a cast. */
+         if (var && var->data.mode == nir_var_system_value)
             return var->data.location;
       }
    }

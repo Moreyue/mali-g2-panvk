@@ -1,9 +1,10 @@
 #!/system/bin/sh
 # chain305 (exp220: PAN_G2_LINK_VARY=2 and PANVK_G2_EARLY_VS=8192 are now the defaults, 2.69 section 126).
+# exp220 crashed LOR in nir_opt_varyings 4 of 4 times (NULL variable of a buffer load); exp221 has the fix.
 # (1) vulkan_unatt modes 0-8 x4 under an 8-process load, and the regression, with the defaults.
 # (2) LOR, GPU bound as in chain288 (frame_rate=120, vsync=0, 979.2 MHz, top DDR step): n = defaults,
 # o = both off, three rounds each after one warm-up round each. settings.ini is restored and cmp-checked.
-# usage: sh chain305.sh exp220
+# usage: sh chain305.sh exp221
 R=/data/local/tmp/mali-g2; C=$R/sgtotk/c305; DL=/storage/emulated/0/Download
 P=io.github.freefrank.lostodyssey; S=/data/data/$P/files/config/settings.ini; B=$R/lor-settings.ini.c305
 DD=/sys/class/devfreq/ddr_devfreq; G=/sys/class/devfreq/gpufreq_core
@@ -65,12 +66,15 @@ cfg() { # vsync
 }
 lb() { # label tag [prop=value ...]
   if pidof com.totkrecompandroid > /dev/null; then echo "TOTK running, stop"; exit 3; fi
+  cfg 0 > /dev/null # the game may rewrite the file
+  n0=$(stat -c %Y /data/tombstones)
   if [ $g = 1 ]; then LOR_DDR=1 LOR_TOP_HZ=979200000 LOR_CNT=1 sh lorbench.sh $1 $2 60 30 $3 $4 2>&1 | tail -1
   else LOR_HZ=0 LOR_CNT=1 sh lorbench.sh $1 $2 60 30 2>&1 | tail -1; fi
   cp $DL/panvk-lor/$1-cnt.json $C/ 2>/dev/null
   case $1 in n1|o1) cp $DL/panvk-lor/$1-end.png $C/shot-$1.png 2>/dev/null ;; esac
   rm -f $DL/panvk-lor/$1-end.png $DL/panvk-lor/$1-map.png $DL/panvk-lor/$1-cnt.json
-  echo "$1 faults $(faults)"
+  echo "$1 faults $(faults) $(grep -E '^(frame_rate|vsync)=' $S | tr '\n' ' ')"
+  [ "$(stat -c %Y /data/tombstones)" = "$n0" ] || { echo "new tombstone in $1, stop"; exit 6; }
   [ "$(faults)" = "$f0" ] || { echo "fault in $1, stop"; exit 5; }
 }
 g=1; cfg 0
