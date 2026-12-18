@@ -553,6 +553,10 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_vs_profile, "PANVK_G2_VS_PROFILE", 0)
  * 0-<hash>.bin names). 0 (default) drops nothing. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_vs_hash, "PANVK_G2_SKIP_VS_HASH", 0)
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_vs_hash2, "PANVK_G2_SKIP_VS_HASH2", 0)
+/* PANVK_G2_TSD_PER_DRAW=1: draws whose vertex and fragment shaders use no stack get a thread
+ * storage descriptor of size 0, like the vendor driver. 0 (default): every draw of a command
+ * buffer points at one descriptor, sized for the largest stack in it. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_tsd_per_draw, "PANVK_G2_TSD_PER_DRAW", 0)
 /* Measuring only: drop the draws in any of these classes. 1 no fragment shader, 2 vertex shader
  * writes memory, 4 fragment shader and no vertex memory write, 8 instanced, 16 indirect,
  * 32 vertex shader uses the stack, 64 extended position FIFO. 0 (default) drops nothing. */
@@ -1412,7 +1416,36 @@ update_tls(struct panvk_cmd_buffer *cmdbuf)
          cs_move64_to(b, cs_sr_reg64(b, IDVS, TSD_0), state->desc.gpu);
 #endif
       }
+#if PAN_ARCH == 15
+      cmdbuf->state.gfx.g2_tsd_regs = state->desc.gpu;
+#endif
    }
+
+#if PAN_ARCH == 15
+   if (debug_get_option_g2_tsd_per_draw()) {
+      uint64_t want = cmdbuf->state.gfx.tsd;
+
+      if (!vs->info.tls_size && !(fs && fs->info.tls_size)) {
+         if (!cmdbuf->state.gfx.g2_tsd_empty) {
+            struct pan_ptr empty = panvk_cmd_alloc_desc(cmdbuf, LOCAL_STORAGE);
+            if (!empty.gpu)
+               return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            const struct pan_tls_info none = {0};
+            GENX(pan_emit_tls)(&none, empty.cpu);
+            cmdbuf->state.gfx.g2_tsd_empty = empty.gpu;
+         }
+         want = cmdbuf->state.gfx.g2_tsd_empty;
+      }
+
+      if (cmdbuf->state.gfx.g2_tsd_regs != want) {
+         cs_update_vt_ctx(b) {
+            cs_move64_to(b, cs_sr_reg64(b, IDVS, VERTEX_TSD), want);
+            cs_move64_to(b, cs_sr_reg64(b, IDVS, FRAGMENT_TSD), want);
+         }
+         cmdbuf->state.gfx.g2_tsd_regs = want;
+      }
+   }
+#endif
 
    state->info.tls.size =
       MAX3(vs->info.tls_size, fs ? fs->info.tls_size : 0, state->info.tls.size);

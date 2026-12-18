@@ -335,6 +335,11 @@ struct panvk_cmd_graphics_state {
 
 #if PAN_ARCH >= 10
    uint64_t tsd;
+
+   /* PANVK_G2_TSD_PER_DRAW: a descriptor without a stack, for draws whose shaders do not
+    * use one, and the descriptor the draw registers hold now. */
+   uint64_t g2_tsd_empty;
+   uint64_t g2_tsd_regs;
 #endif
 
    BITSET_DECLARE(dirty, PANVK_CMD_GRAPHICS_DIRTY_STATE_COUNT);

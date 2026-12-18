@@ -2542,6 +2542,10 @@ panvk_shader_upload(struct panvk_device *dev,
       }
    } else {
 #if PAN_ARCH >= 12
+      /* Measurement only: declare at least this many registers per thread for vertex shaders.
+       * Rounding up is safe. */
+      const unsigned g2_vs_regs =
+         MAX2(shader->info.work_reg_count, debug_get_num_option("PANVK_G2_VS_REGS_MIN", 0));
       shader->spds.all_points =
          panvk_pool_alloc_desc(&dev->mempools.rw, SHADER_PROGRAM);
       if (!panvk_priv_mem_check_alloc(shader->spds.all_points))
@@ -2551,7 +2555,7 @@ panvk_shader_upload(struct panvk_device *dev,
                                 cfg) {
          cfg.stage = pan_shader_stage(&shader->info);
          cfg.register_allocation =
-            pan_register_allocation(shader->info.work_reg_count);
+            pan_register_allocation(g2_vs_regs);
          cfg.binary = panvk_shader_variant_get_dev_addr(shader);
          cfg.preload.r48_r63 = (shader->info.preload >> (PAN_ARCH >= 15 ? 0 : 48));
          cfg.flush_to_zero_mode = shader_ftz_mode(shader);
@@ -2566,7 +2570,7 @@ panvk_shader_upload(struct panvk_device *dev,
                                 cfg) {
          cfg.stage = pan_shader_stage(&shader->info);
          cfg.register_allocation =
-            pan_register_allocation(shader->info.work_reg_count);
+            pan_register_allocation(g2_vs_regs);
          cfg.binary = panvk_shader_variant_get_dev_addr(shader) +
                       shader->info.vs.no_psiz_offset;
          cfg.preload.r48_r63 = (shader->info.preload >> (PAN_ARCH >= 15 ? 0 : 48));
