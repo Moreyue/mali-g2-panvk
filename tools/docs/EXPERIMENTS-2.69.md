@@ -579,3 +579,13 @@ Policy marker: biblioklept
    - 这条路没有消掉 tiler 空转：8192 时空转反而多 9%，收益来自片元。
    - `tools/analysis/pertri.py`（新）：按组比较每千三角形的计数器。
    - **`PAN_G2_LINK_VARY=2` 曾让 LOR 启动即崩**（chain305 exp220，4/4 轮，编译管线时 SIGSEGV；同一驱动关掉两个开关 4/4 正常；TOTK 和合成回归都没碰到）。`nir_opt_varyings` 把片元里的 buffer 读取当成可能搬到顶点的表达式，而 Vulkan 的 buffer 指针从 cast 开始，`nir_deref_instr_get_variable` 返回空。`nir_system_value_from_instr` 和 `can_move_deref_between_shaders` 各加了空指针判断（exp221 起）。换编译 pass 时，合成回归和 TOTK 都过还不够，LOR 也要跑。
+   - **`PAN_G2_LINK_VARY=2` + `PANVK_G2_EARLY_VS=8192` 设为默认**（chain305 exp221，`sgtotk/c305`）。负载测试 9 个模式 × 4 次、回归 36/0，dmesg 0，LOR 没有新的崩溃记录，画面一致，设置、库、频率已还原。LOR（979.2 MHz、DDR 最高档），三轮开 / 关，三角形数相同（318k / 帧）：
+
+     | 每千三角形 | 关 | 开 | 变化 |
+     | --- | --- | --- | --- |
+     | `GPU_ACTIVE` | 45409 / 45597 / 45334 | 43454 / 43676 / 43708 | **−4.0%** |
+     | `ITER_FRAG_ACTIVE` | 42052 | 40410 | −3.9% |
+     | `ITER_TILER_ACTIVE` | 10465 | 8554 | −18.3% |
+     | `COMPUTE_ACTIVE` | 94242 | 67008 | −28.9% |
+
+     每帧约 14.44 → 13.87 M，GPU 占用约 90% → 86.5%。fps 两边都是 61.1：这次 `frame_rate=120`、`vsync=0` 仍停在 61，GPU 没有满载，原因没查（§113 同样设置是 69），所以没有帧率结论。没有和原厂同日对照。

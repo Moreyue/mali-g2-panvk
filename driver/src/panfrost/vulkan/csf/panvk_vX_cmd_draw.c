@@ -93,9 +93,9 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_fs_profile, "PANVK_G2_FS_PROFILE", 0)
 DEBUG_GET_ONCE_NUM_OPTION(g2_vary_nofs, "PANVK_G2_VARY_NOFS", 0)
 /* PANVK_G2_EARLY_VS=N: draws with a fragment shader whose vertex shader binary is at least N bytes
  * report at least 96 bytes of varyings per vertex. The hardware defers the varying shader to the
- * fragment stage only up to 80 bytes, so this keeps a long vertex shader out of it. 0 (default)
- * changes nothing. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_early_vs, "PANVK_G2_EARLY_VS", 0)
+ * fragment stage only up to 80 bytes, so this keeps a long vertex shader out of it. Default
+ * 8192; 0 turns it off. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_early_vs, "PANVK_G2_EARLY_VS", 8192)
 
 static uint32_t
 g2_vary_size(const struct panvk_shader_variant *vs, bool has_fs)

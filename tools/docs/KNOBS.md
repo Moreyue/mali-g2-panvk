@@ -49,7 +49,7 @@ Policy marker: biblioklept
 | SSA 溢出余量 | `PAN_G2_SSA_SLACK`（2） | 调小只会更糟（2.4） | 2.4 |
 | 只用一次的比较并入 CSEL | `PAN_G2_FUSE_CSEL`（**1**，2.55 起） | CVT −5%，LOR 帧率不变（2.20、2.22）。DDR 锁频重测：每帧 GPU_ACTIVE −1.5%（2.27） | 2.18、2.20、2.22、2.27 |
 | 片元直接用 r0–r4 输入 | `PAN_G2_PRELOAD_DIRECT`（**1**，exp185 起，2.69 §63） | LOR 帧率不变（2.20），指令发射 0.999 / 1.008（2.22）。DDR 锁频重测：+0.5%，无收益（2.27） | 2.18、2.20、2.22、2.27 |
-| VS 只写 FS 用到的 varying | `PAN_G2_LINK_VARY`（0） | DVS 图元增加，外部写 −9%，帧时间不变（2.22）。DDR 锁频重测（和 `VARY_NOFS` 一起开）：每帧 GPU_ACTIVE +2.3%，tiler 少 0.5 M、片元多 0.5 M（2.27） | 2.22、2.27 |
+| VS 只写 FS 用到的 varying | `PAN_G2_LINK_VARY` 位 0（关） | DVS 图元增加，外部写 −9%，帧时间不变（2.22）。DDR 锁频重测（和 `VARY_NOFS` 一起开）：每帧 GPU_ACTIVE +2.3%，tiler 少 0.5 M、片元多 0.5 M（2.27） | 2.22、2.27 |
 | 没有 FS 的 draw 把 VARY_SIZE 设为 0 | `PANVK_G2_VARY_NOFS`（0） | GPU_ACTIVE、片元时间都是 1.00 | 2.22 |
 | 晚期 GCM 打开值编号 | `PAN_G2_GCM_VN`（**4**，2.55 起；位 0 片元、位 1 其它、位 2 片元两种都编择优） | 位 0：LOR 每帧 GPU_ACTIVE −8.3%（27.19 → 24.93 M，三轮交替）。位 2（=4）：LOR −8.4%（同状态 27.07 → 24.80 M），指令发射 −12.3%；TOTK 的 7 个片元 shader 离线全部不采用，二进制和关时一样。合成回归 36/36。TOTK 游戏内未测 | 2.25、2.26 |
 | 片元 shader 的 if 拍平上限 | `PAN_G2_SELECT_LIMIT`（0 = 沿用 64） | LOR（DDR 锁频）设 8：每帧 GPU_ACTIVE −3.8%，指令发射 −10.4%（2.26）。叠在 `UNIFORM_IF=8` 上没有额外收益，两者是同一件事（2.27） | 2.26、2.27 |
@@ -120,8 +120,8 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_TSD_PER_DRAW` | 0 | 1：顶点和片元 shader 都不用栈的 draw 指向大小为 0 的栈描述符。回归 36/0，TOTK 无收益（2.69 §124） |
 | `PANVK_G2_VS_REGS_MIN` | 0 | **只测量**：顶点 shader 至少声明这么多寄存器（48 / 64）。64 时 TOTK 不变（2.69 §124） |
 | `PANVK_G2_SKIP_VARY` | 0 | **只测量**：丢掉有片元 shader、每顶点 generic varying 不少于 N 字节的 draw（2.69 §125） |
-| `PAN_G2_LINK_VARY` 位 1 | 关 | v15：VS 和 FS 一起编译时用 `nir_opt_varyings` 删掉没用的和常量的 varying，再按分量打包（位 0 是旧的只删不打包）。tiler 迭代器 −10.5%，片元 +4.4%，`GPU_ACTIVE` +1.4%（2.69 §125） |
-| `PANVK_G2_EARLY_VS` | 0 | N：顶点 shader 二进制不少于 N 字节、有片元 shader 的 draw，`VARY_SIZE` 至少报 96，硬件就不延迟它的 varying 着色（2.69 §125） |
+| `PAN_G2_LINK_VARY` 位 1 | **开**（exp221） | v15：VS 和 FS 一起编译时用 `nir_opt_varyings` 删掉没用的和常量的 varying，再按分量打包（位 0 是旧的只删不打包）。tiler 迭代器 −10.5%，片元 +4.4%，`GPU_ACTIVE` +1.4%（2.69 §125） |
+| `PANVK_G2_EARLY_VS` | **8192**（exp221） | N：顶点 shader 二进制不少于 N 字节、有片元 shader 的 draw，`VARY_SIZE` 至少报 96，硬件就不延迟它的 varying 着色；0 关。和 `PAN_G2_LINK_VARY` 位 1 一起：TOTK 每三角形 `GPU_ACTIVE` −2.0%，LOR −4.0%；只开打包会慢 1.4%，两个要一起开关（2.69 §126） |
 | `PANVK_G2_BARRIER_SKIP_PAIRS` | 0 | **不安全，只测量**。第 i*3+j 位：子队列 i 不再等 j（0 VT、1 FRAG、2 计算）（2.4）。exp203 之前，IRD 延后片元信号的屏障里会连带删掉其他等片元队列的边（2.69 §97）。130（两条一起去）TOTK 每三角形 `GPU_ACTIVE` −10%，2 或 128 单去各 −1–2%（§98）；6（VT←FRAG 加 VT←COMPUTE）同样 −10%（§100） |
 | `PANVK_G2_FINISH_NOFLUSH` | **1**（exp209 起；exp203 加，原 0） | 1：kbase 上命令缓冲结束时不再做 L2/LSC clean（提交末尾已有 clean+invalidate）。TOTK 每帧 `CACHE_FLUSH_CYCLES` 240k → 176k，`GPU_ACTIVE` 不变（2.69 §98）；exp209 起和其他几项一起作为默认，叠加每三角形 `GPU_ACTIVE` −1.9%（2.69 §108） |
 | `PANVK_G2_IDVS_STAGE` | 0（exp203） | `RUN_IDVS2.stage` 字段；原厂是 2（Vertex）。TOTK 无作用（2.69 §98） |
@@ -175,7 +175,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_SKIP_NOGLOBAL` | 0（exp196 起，只用于测量，**不安全**） | 位 0：上次延后 VT←FRAG 以来录的片元 shader 都没碰全局内存时，屏障处丢掉这条等待；位 1：COMPUTE←FRAG 同理。§86 的 −4.7% / −5.1% 受 drain bug 污染；exp203 重测：1、2 单开各 −0.5% / −1%，3 为 −4.2%，每三角形 `GPU_ACTIVE`（2.69 §99） |
 | `PAN_G2_IDVS_STORE_POS` | **1**（exp209 起，原 0） | 1：顶点 shader 的内存写和结果没用到的原子操作只留在统一 IDVS shader 的位置副本里（进编译器缓存 key）。TOTK 顶点 shader 静态少 15–30%，运行时计数器不变（2.69 §104）；exp209 起和其他几项一起作为默认，叠加每三角形 `GPU_ACTIVE` −1.9%（2.69 §108） |
 | `PAN_G2_UBO_PUSH` | **23**（exp209 起；2.69 起 7，之前 1） | 句柄和偏移都是常量的 32 位 `load_ubo` 改成 FAU 提升字，每个 draw 由命令流从绑定的 buffer 拷贝。位 0 片元、位 1 顶点、位 2 写内存的 shader 也做（UBO 对 shader 只读，同一 draw 里写同一块内存是数据竞争）。位 4（值 16，exp206，默认不开）：计算 shader 也做，由计算队列在 dispatch 前拷贝（在它自己的屏障等待之后），见 2.69 §103。2.60 记的旧位 2 是另一个含义，已撤；位 4（16，计算 shader）exp209 起默认（2.69 §108）。位 5（32，exp210，默认不开）：存储缓冲写的边界检查所读的缓冲大小由 CPU 填进 FAU；`ITER_COMP_ACTIVE` −3.5%，`GPU_ACTIVE` 不变（2.69 §115） |
-| `PAN_G2_LINK_VARY` | 0 | 1：VS 和 FS 一起编译时删掉 FS 不读的 VS 输出（进编译器缓存 key）。LOR 上帧时间不变（2.22） |
+| `PAN_G2_LINK_VARY` | 2（位 1，见上） | 位 0：VS 和 FS 一起编译时删掉 FS 不读的 VS 输出（进编译器缓存 key）。LOR 上帧时间不变（2.22） |
 | `PAN_G2_GCM_VN` | **4**（2.55 起） | 位 0 片元、位 1 其它阶段：`bi_optimize_late` 里的 `nir_opt_gcm` 打开值编号，兄弟块里相同的值合并到最近的公共支配块（进编译器缓存 key）。LOR 每帧 GPU_ACTIVE −8.3%，TOTK 未测（2.25） |
 | `PAN_G2_PRELOAD_DIRECT` | **1**（exp185 起，2.69 §63） | v15 片元 shader 直接用 r0–r4 里的输入，不在开头搬寄存器；blend shader 的寄存器约定一起变，进编译器 key。LOR 帧率不变（2.18、2.20） |
 | `PAN_G2_FUSE_CSEL` | **1**（2.55 起） | 只用一次的比较并进 CSEL，进编译器 key。LOR 帧率不变（2.18、2.20） |

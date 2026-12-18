@@ -279,10 +279,11 @@ pan_g2_tex_size_fau(void)
    return debug_get_option_g2_tex_size_fau();
 }
 
-DEBUG_GET_ONCE_NUM_OPTION(g2_link_vary, "PAN_G2_LINK_VARY", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_link_vary, "PAN_G2_LINK_VARY", 2)
 
 /* Bit 0: remove vertex outputs the linked fragment shader does not read (panvk). Bit 1 (v15): run the
- * full varying linker instead, which also packs them by component (g2_pack_varyings). */
+ * full varying linker instead, which also packs them by component (g2_pack_varyings). Default 2,
+ * together with PANVK_G2_EARLY_VS=8192: TOTK GPU cycles per triangle -2.0%. */
 unsigned
 pan_g2_link_vary(void)
 {

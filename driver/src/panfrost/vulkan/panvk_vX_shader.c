@@ -3541,7 +3541,7 @@ compile_shaders(struct vk_device *vk_dev, uint32_t shader_count,
       for (i = 0; i + 1 < (int32_t)shader_count; i++)
          g2_pack_varyings(infos[i].nir, infos[i + 1].nir,
                           state && state->mv ? state->mv->view_mask : 0);
-   } else if (pan_g2_link_vary()) {
+   } else if (pan_g2_link_vary() & 1) {
       for (i = 0; i + 1 < (int32_t)shader_count; i++) {
          nir_shader *prod = infos[i].nir, *cons = infos[i + 1].nir;
          if (prod->info.stage != MESA_SHADER_VERTEX ||
