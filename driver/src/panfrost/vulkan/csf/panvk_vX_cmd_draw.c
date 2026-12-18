@@ -3199,10 +3199,10 @@ g2_emit_pilot(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
 #endif
 
 #if PAN_ARCH == 15
-/* PANVK_G2_PROMO_REUSE=1: a draw whose push uniforms are not dirty keeps the previous draw's
+/* PANVK_G2_PROMO_REUSE=1 (default since chain283): a draw whose push uniforms are not dirty keeps the previous draw's
  * uniform block when the shader is the same, its promoted words come from the same addresses
  * and no dependency was recorded in between. Remembers this draw's sources either way. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_promo_reuse, "PANVK_G2_PROMO_REUSE", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_promo_reuse, "PANVK_G2_PROMO_REUSE", 1)
 
 static bool
 g2_promo_reuse(struct panvk_cmd_buffer *cmdbuf, unsigned stage,

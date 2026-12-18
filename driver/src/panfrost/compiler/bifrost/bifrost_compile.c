@@ -4787,7 +4787,7 @@ pan_g2_fuse_csel(void)
    return debug_get_option_g2_fuse_csel();
 }
 
-/* PAN_G2_ISEL (default 655615 = bits 0-7, 17 and 19), v15 instruction selection around tests of uniform flag words, which
+/* PAN_G2_ISEL (default 3899647 = bits 0-7, 15-17 and 19-21), v15 instruction selection around tests of uniform flag words, which
  * end every shader Lost Odyssey translates:
  *   bit 0: an if on (x != 0) or (x == 0) branches on x itself, without the compare.
  *   bit 1: a compare read only by selects is folded into each of them (PAN_G2_FUSE_CSEL only
@@ -4836,8 +4836,9 @@ pan_g2_fuse_csel(void)
  *           textures become one TEX_DUAL (pan_nir_g2_fuse_tex_dual, bi_emit_tex_valhall).
  * Bit 14 and bit 20's pass are in bifrost_nir.c.
  */
-/* Default bits 0-7 and 17 (131327) since chain238, plus bit 19 (655615) since chain251. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_isel, "PAN_G2_ISEL", 655615)
+/* Default bits 0-7 and 17 (131327) since chain238, plus bit 19 (655615) since chain251, plus bits
+ * 15, 16, 20 and 21 (3899647) since chain283. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_isel, "PAN_G2_ISEL", 3899647)
 
 unsigned
 pan_g2_isel(void)

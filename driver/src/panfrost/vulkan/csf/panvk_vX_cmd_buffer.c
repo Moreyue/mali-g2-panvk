@@ -136,10 +136,10 @@ flush_sync_points(struct panvk_cmd_buffer *cmdbuf)
 }
 
 #if PAN_ARCH == 15
-/* 1: no clean at the end of a command buffer on kbase. Every kbase submission ends with an L2/LSC
+/* PANVK_G2_FINISH_NOFLUSH (default 1 since chain283) 1: no clean at the end of a command buffer on kbase. Every kbase submission ends with an L2/LSC
  * clean+invalidate on all subqueues before it signals, and pool memory is only recycled after
  * that signal. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_finish_noflush, "PANVK_G2_FINISH_NOFLUSH", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_finish_noflush, "PANVK_G2_FINISH_NOFLUSH", 1)
 #endif
 
 static void

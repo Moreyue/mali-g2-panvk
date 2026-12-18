@@ -1970,13 +1970,13 @@ pan_g2_idvs_spec(void)
    return debug_get_option_g2_idvs_spec();
 }
 
-/* PAN_G2_IDVS_STORE_POS=1 (debug.mesa.pan.g2.idvs.store.pos, default 0): memory stores and
+/* PAN_G2_IDVS_STORE_POS=1 (debug.mesa.pan.g2.idvs.store.pos, default 1 since chain283): memory stores and
  * atomics whose result is unused stay only in the position copy of a unified IDVS shader. The
  * position copy runs for every vertex the draw shades, and the other copies would store the
  * same values computed from the same inputs (how many times a vertex shader runs per vertex is
  * implementation-defined), so the varying and attribute copies drop them, along with whatever
  * only fed them. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_idvs_store_pos, "PAN_G2_IDVS_STORE_POS", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_idvs_store_pos, "PAN_G2_IDVS_STORE_POS", 1)
 
 unsigned
 pan_g2_idvs_store_pos(void)

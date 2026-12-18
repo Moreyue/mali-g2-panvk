@@ -122,8 +122,8 @@ pan_g2_bda_push(void)
    return debug_get_option_g2_bda_push();
 }
 
-/* PAN_G2_UBO_PUSH (default 7 since 2.69, was 1): see pan_compiler.h. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_ubo_push, "PAN_G2_UBO_PUSH", 7)
+/* PAN_G2_UBO_PUSH (default 23 since chain283, 7 since 2.69, was 1): see pan_compiler.h. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_ubo_push, "PAN_G2_UBO_PUSH", 23)
 
 unsigned
 pan_g2_ubo_push(void)
