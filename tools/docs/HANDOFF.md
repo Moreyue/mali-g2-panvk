@@ -12,7 +12,7 @@ Policy marker: biblioklept
 | --- | --- | --- | --- |
 | TOTK，系统调频（GPU、DDR 不锁） | 23.42 / 21.99 / 23.02 fps（22.81），GPU 366–415 MHz（exp209） | 22.78 / 23.06 / 23.32 fps（23.05），323–378 MHz（同日） | 2.69 §110 |
 | TOTK，GPU 锁 238.74 MHz、DDR 2750（GPU 受限） | 18.69 fps（exp209），每帧 `GPU_ACTIVE` 9.73 M | 20.37 fps，8.90 M（c255，不同日） | 2.69 §85、§109 |
-| LOR，979.2 MHz、DDR 最高档 | 60 fps 封顶（exp194 复测 59.99 / 59.98） | 每帧 14.36 M（我们 14.58 M，1.016 倍） | 2.62、2.69 §85 |
+| LOR，979.2 MHz、DDR 最高档，`frame_rate=120` | 61.1 fps，GPU 约 90% 忙，每帧 14.46 M（exp209） | 60.8 fps，14.30 M（同日） | 2.69 §112 |
 
 系统调频下慢约 1%（在轮间噪声内），调频器给我们的 GPU 频率高约 12%；同频下每帧 `GPU_ACTIVE` 仍多约 9%。
 
@@ -37,7 +37,7 @@ Policy marker: biblioklept
 
 **平板上的驱动**：`drv/exp209`（当前默认值）、`drv/exp208`（五项改默认之前）。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：chain287（LOR `settings.ini` 的 `frame_rate` 改 120，exp209 对原厂各 3 轮）已在平板上启动，平板随后离线，结果和还原都没确认。连上后先看 `chain287.log` 有没有 `settings.ini restored`；没有就用 `/data/local/tmp/mali-g2/lor-settings.ini.c287` 还原（原值 `frame_rate=60`）。chain286 的计数器（`sgtotk/c286`）也还没拉取（§111）。VT 与片元重叠这条线已关闭（2.69 §98–§102），合法版本只有约 2%（§87）。
+**进行中**：chain288（LOR `frame_rate=120`：关 vsync、两个 GPU 时钟都锁 979.2 MHz，再测系统调频，exp209 对原厂）。chain287 已正常结束并还原（§112）。VT 与片元重叠这条线已关闭（2.69 §98–§102），合法版本只有约 2%（§87）。
 
 ## 2. 下一步
 
