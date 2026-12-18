@@ -283,7 +283,10 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_link_vary, "PAN_G2_LINK_VARY", 2)
 
 /* Bit 0: remove vertex outputs the linked fragment shader does not read (panvk). Bit 1 (v15): run the
  * full varying linker instead, which also packs them by component (g2_pack_varyings). Default 2,
- * together with PANVK_G2_EARLY_VS=8192: TOTK GPU cycles per triangle -2.0%. */
+ * together with PANVK_G2_EARLY_VS=8192: TOTK GPU cycles per triangle -2.0%. Bit 3, measurement
+ * only: noperspective varyings known at link time are not multiplied by W (wrong picture), the
+ * ceiling of bit 4. Bit 4 (v15): the varying copy of a unified IDVS shader reads the 1/W that the
+ * position copy stored instead of computing the position again (pan_nir_lower_noperspective_vs). */
 unsigned
 pan_g2_link_vary(void)
 {

@@ -5,6 +5,7 @@
 
 #include "compiler/nir/nir_builder.h"
 #include "pan_nir.h"
+#include "bifrost/valhall/valhall.h"
 
 /* Mali only provides instructions to fetch varyings with either flat or
  * perspective-correct interpolation. This pass lowers noperspective varyings
@@ -121,8 +122,29 @@ move_output_stores_after(nir_instr *after)
    }
 }
 
+/**
+ * The position copy of a unified IDVS shader has already written 1 / W, the last word of the
+ * position record. Load it at the start of the exit block, in the varying copy only. The two
+ * stages use the same output buffer index, the position record is at table 61 entry 0 (see
+ * build_attr_buf_write()). When the hardware runs both copies in one invocation the record cannot
+ * be read yet; g2_idvs_keep_pos_w() covers that case.
+ */
+static nir_def *
+read_back_pos_w_recip(nir_builder *b, nir_def *in_varying_copy)
+{
+   nir_if *nif = nir_push_if(b, in_varying_copy);
+   nir_def *index = nir_load_idvs_output_buf_index_pan(b);
+   nir_def *addr = nir_lea_buf_pan(b, nir_imm_int(b, pan_res_handle(61, 0)), index);
+   addr = nir_iadd_imm(b, nir_pack_64_2x32(b, addr), 12);
+   /* The access bit marks it for g2_idvs_keep_pos_w(). */
+   nir_def *loaded = nir_load_global(b, 1, 32, addr, .align_mul = 4,
+                                     .access = ACCESS_ISTREAM_PAN);
+   nir_pop_if(b, nif);
+   return nir_if_phi(b, loaded, nir_undef(b, 1, 32));
+}
+
 bool
-pan_nir_lower_noperspective_vs(nir_shader *shader)
+pan_nir_lower_noperspective_vs(nir_shader *shader, bool read_back)
 {
    assert(shader->info.stage == MESA_SHADER_VERTEX);
 
@@ -138,10 +160,20 @@ pan_nir_lower_noperspective_vs(nir_shader *shader)
    if (!has_pos_w)
       return false;
 
-   nir_builder b = nir_builder_at(nir_after_instr(&pos_store->instr));
+   nir_builder b = nir_builder_create(impl);
+   nir_def *in_varying_copy = NULL, *loaded = NULL;
+   if (read_back) {
+      b.cursor = nir_after_phis(nir_impl_last_block(impl));
+      in_varying_copy = nir_i2b(
+         &b, nir_iand_imm(&b, nir_load_shader_output_pan(&b), VA_SHADER_OUTPUT_VARY_BIT));
+      loaded = read_back_pos_w_recip(&b, in_varying_copy);
+   }
+   b.cursor = nir_after_instr(&pos_store->instr);
 
    /* This is after nir_lower_viewport_transform, so stored W is 1/W */
    nir_def *pos_w_recip = nir_channel(&b, pos_store->src[0].ssa, 3);
+   if (read_back)
+      pos_w_recip = nir_bcsel(&b, in_varying_copy, loaded, pos_w_recip);
    nir_def *pos_w = nir_frcp(&b, pos_w_recip);
 
    /* Reorder stores to ensure pos_w def is available */
@@ -157,5 +189,5 @@ pan_nir_lower_noperspective_vs(nir_shader *shader)
                               nir_metadata_loop_analysis,
                               (void *)&state);
 
-   return true;
+   return nir_progress(true, impl, nir_metadata_none);
 }

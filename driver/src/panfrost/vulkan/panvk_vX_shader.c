@@ -3568,6 +3568,8 @@ compile_shaders(struct vk_device *vk_dev, uint32_t shader_count,
    if (infos[shader_count - 1].nir->info.stage == MESA_SHADER_FRAGMENT) {
       nir_shader *nir = infos[shader_count - 1].nir;
       noperspective_varyings = pan_nir_collect_noperspective_varyings_fs(nir);
+      if (PAN_ARCH == 15 && (pan_g2_link_vary() & 8))
+         noperspective_varyings = 0;
       use_static_noperspective = true;
    }
 

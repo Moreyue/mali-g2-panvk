@@ -1063,7 +1063,10 @@ main(int argc, char **argv)
                strtoul(getenv("MALI_G2_TILES_VERTICES"), NULL, 10) : 3;
             if (!load_draw) {
                if (index_bits) vkCmdDrawIndexed(command, 3, 1, 7, vertex_offset, 0);
-               else vkCmdDraw(command, vertices, 1, 0, 0);
+               /* MALI_G2_TILES_PASS_INSTANCE: gl_InstanceIndex counts the passes, so that a vertex
+                * shader can write something else every pass (fixtures/tiles_nopersp.vert). */
+               else vkCmdDraw(command, vertices, 1, 0,
+                              getenv("MALI_G2_TILES_PASS_INSTANCE") ? frame * repeat_passes + repeat : 0);
             }
             /* MALI_G2_TILES_DRAWS: extra draws per pass, each rebinding the descriptor set and
              * scissor like a game does, to measure CPU recording cost. Each redraws one pixel with

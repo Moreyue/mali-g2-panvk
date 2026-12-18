@@ -175,7 +175,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_SKIP_NOGLOBAL` | 0（exp196 起，只用于测量，**不安全**） | 位 0：上次延后 VT←FRAG 以来录的片元 shader 都没碰全局内存时，屏障处丢掉这条等待；位 1：COMPUTE←FRAG 同理。§86 的 −4.7% / −5.1% 受 drain bug 污染；exp203 重测：1、2 单开各 −0.5% / −1%，3 为 −4.2%，每三角形 `GPU_ACTIVE`（2.69 §99） |
 | `PAN_G2_IDVS_STORE_POS` | **1**（exp209 起，原 0） | 1：顶点 shader 的内存写和结果没用到的原子操作只留在统一 IDVS shader 的位置副本里（进编译器缓存 key）。TOTK 顶点 shader 静态少 15–30%，运行时计数器不变（2.69 §104）；exp209 起和其他几项一起作为默认，叠加每三角形 `GPU_ACTIVE` −1.9%（2.69 §108） |
 | `PAN_G2_UBO_PUSH` | **23**（exp209 起；2.69 起 7，之前 1） | 句柄和偏移都是常量的 32 位 `load_ubo` 改成 FAU 提升字，每个 draw 由命令流从绑定的 buffer 拷贝。位 0 片元、位 1 顶点、位 2 写内存的 shader 也做（UBO 对 shader 只读，同一 draw 里写同一块内存是数据竞争）。位 4（值 16，exp206，默认不开）：计算 shader 也做，由计算队列在 dispatch 前拷贝（在它自己的屏障等待之后），见 2.69 §103。2.60 记的旧位 2 是另一个含义，已撤；位 4（16，计算 shader）exp209 起默认（2.69 §108）。位 5（32，exp210，默认不开）：存储缓冲写的边界检查所读的缓冲大小由 CPU 填进 FAU；`ITER_COMP_ACTIVE` −3.5%，`GPU_ACTIVE` 不变（2.69 §115） |
-| `PAN_G2_LINK_VARY` | 2（位 1，见上） | 位 0：VS 和 FS 一起编译时删掉 FS 不读的 VS 输出（进编译器缓存 key）。LOR 上帧时间不变（2.22） |
+| `PAN_G2_LINK_VARY` | 2（位 1，见上） | 位 3（只测量，画面错）：noperspective varying 不乘 W。位 4：varying 段读回位置段写的 1/W，提前着色时结果错，不能用（2.69 §130）。位 0：VS 和 FS 一起编译时删掉 FS 不读的 VS 输出（进编译器缓存 key）。LOR 上帧时间不变（2.22） |
 | `PAN_G2_GCM_VN` | **4**（2.55 起） | 位 0 片元、位 1 其它阶段：`bi_optimize_late` 里的 `nir_opt_gcm` 打开值编号，兄弟块里相同的值合并到最近的公共支配块（进编译器缓存 key）。LOR 每帧 GPU_ACTIVE −8.3%，TOTK 未测（2.25） |
 | `PAN_G2_PRELOAD_DIRECT` | **1**（exp185 起，2.69 §63） | v15 片元 shader 直接用 r0–r4 里的输入，不在开头搬寄存器；blend shader 的寄存器约定一起变，进编译器 key。LOR 帧率不变（2.18、2.20） |
 | `PAN_G2_FUSE_CSEL` | **1**（2.55 起） | 只用一次的比较并进 CSEL，进编译器 key。LOR 帧率不变（2.18、2.20） |

@@ -19,4 +19,5 @@ P
   glslangValidator -V --target-env vulkan1.1 build/vcost/vc_$v.vert -o build/vcost/vc_$v.vert.spv > /dev/null
 done
 glslangValidator -V --target-env vulkan1.1 -DN=4 fixtures/tiles_vary.frag -o build/vcost/vc.frag.spv > /dev/null
+for s in vert frag; do glslangValidator -V --target-env vulkan1.1 fixtures/tiles_nopersp.$s -o build/vcost/tiles_nopersp.$s.spv > /dev/null; done
 ls build/vcost | wc -l
