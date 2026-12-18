@@ -78,6 +78,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - v15 二进制反汇编：`python tools/v15_disasm.py <文件或目录> [最少字数]`。
 - 原厂对同一个 shader 编出的机器码：用 `BUFBENCH_DUMP` 取原厂的 pipeline cache，再跑 `python tools/analysis/mbs.py <cache.bin>`；我们的 cache 也能读。游戏里的原厂 shader 用 `tools/analysis/vshader.py`（数据在 `tools/work/vsnap290`）。
 - 锁频下每三角形 `GPU_ACTIVE` 差距的拆分：`tools/analysis/gapsplit.py`；单次 `counter_percore` 抓取按某个计数器归一：`cnt1.py`；片元 shader 里属性单元消息的粗略排名：`attrsrc.py <prof 目录>`（静态条数 × 线程数，循环只算一次，没走的分支也算）。
+- 只依赖 uniform 却逐线程执行的指令：`python tools/analysis/uniops.py <panvk-bin 目录>`（下界）。原厂 VT 环里每个 pass 的计算任务：`vtcompute.py`（要本地的 `tools/work/vsnap290`）。
 - 每队列 GPU 时间线（u_trace，exp202 起 kbase 可用，2.69 §95–96）：游戏里设 `debug.mesa.gpu.traces=print_csv`、`debug.mesa.gpu.tracefile=/data/user/0/<包名>/files/ut-%p.csv`、`debug.mesa.panvk.utrace.clone.mem.size=67108864`（流程见 `tools/device/chains/chain273.sh`）。render 结束事件 flags 第 28–29 位、barrier 结束事件 `sync_wait` 第 4–5 位是子队列号。链里用 awk 截 10 s 的区间文件，本地 `python tools/analysis/utrace_overlap.py <label>-iv.txt <fps>`。开追踪 fps 约低 14%、`GPU_ACTIVE` 每三角形约 +8%，只和同样开追踪的轮比。
 
 ## 属性名
@@ -103,7 +104,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - **新加的诊断统计行要以 `recstat` 等已放行的前缀开头。** `PANVK_G2_TRACE_AFTER_S` 生效时，trace 文件只收固定前缀的统计行（`panvk_g2_trace.c`），别的行在采样窗口前就被丢了（2.69 §85）。
 - **计数器按每帧或每三角形归一。** 每帧 GPU_ACTIVE 和 ITER_FRAG_ACTIVE 的重复性在 2% 以内（2.14）。不同场景之间要先归一（2.12、2.17）。
 - **后台 GPU 负载。** 平板空闲时 Wallpaper Engine（`io.wallpaperengine.weclient`）一直在用 GPU。计数器要覆盖整个采样窗口，并减去空闲基线。壁纸被遮住时停止，Settings 在前台空抓 GPU_ACTIVE 约 200 万（2.13）。LOR 全屏时不受影响（2.13）。
-- **后台负载会抬高锁频 TOTK 的 fps。** GPU 锁频时 fps 还受 CPU 调频器影响，Google Play 后台更新那一轮从 18.5 跳到 21.7。看 `gapsplit.py` 的 `GPU_ACTIVE MHz`，明显偏离同组的轮作废，用 logcat 查当时的后台活动（2.69 §118）。
+- **后台负载会抬高锁频 TOTK 的 fps。** GPU 锁频时 TOTK 的 GPU 只忙约 75%，fps 不只由 GPU 决定（§91）。有一轮从 18.5 跳到 21.7，当时 Google Play 在后台更新；推断是 CPU 频率被抬高，没有证实。只比较 `GPU_ACTIVE MHz` 相近的轮。看 `gapsplit.py` 的 `GPU_ACTIVE MHz`，明显偏离同组的轮作废，用 logcat 查当时的后台活动（2.69 §118）。
 - **合成测试的限制。** `vulkan_tiles` 的 tiles.frag 适合做 pass 耗时对照，不能用来判断 shader 质量（2.16）。`tilescnt.sh` 每秒的片元线程只有满屏的约 3%，写回也可能被 CRC 跳过（2.16）。抓计数器要让负载覆盖整个窗口（2.13）。
 - **LOR 的 Mesa 磁盘缓存只有 256M。** 应用自己设的上限，已经满了。一条链里交替三组以上编译开关会互相挤掉缓存，每一轮都在后台重编（`building>0`）。每帧 GPU_ACTIVE 不受影响，帧率和 CPU 侧的观察不可信。一条链最多两组设置，或者每组先预热到 `building=0`（2.27）。
 - **无人值守时游戏可能起不来。** LOR 在启动时崩过一次，`lorbench` 的按键发到了前台的别的应用上。脚本现在连续 8 次查不到游戏进程就停（2.27）。新写的设备脚本只要发按键，都要先确认前台是目标应用。
