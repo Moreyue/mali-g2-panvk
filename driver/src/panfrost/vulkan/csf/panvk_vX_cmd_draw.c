@@ -91,6 +91,24 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_fs_profile, "PANVK_G2_FS_PROFILE", 0)
 /* PANVK_G2_VARY_NOFS (debug.mesa.panvk.g2.vary.nofs), experiment, default off: draws without a
  * fragment shader report VARY_SIZE 0. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_vary_nofs, "PANVK_G2_VARY_NOFS", 0)
+/* PANVK_G2_EARLY_VS=N: draws with a fragment shader whose vertex shader binary is at least N bytes
+ * report at least 96 bytes of varyings per vertex. The hardware defers the varying shader to the
+ * fragment stage only up to 80 bytes, so this keeps a long vertex shader out of it. 0 (default)
+ * changes nothing. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_early_vs, "PANVK_G2_EARLY_VS", 0)
+
+static uint32_t
+g2_vary_size(const struct panvk_shader_variant *vs, bool has_fs)
+{
+   const uint32_t size = vs->info.varyings.formats.generic_size_B;
+   const uint32_t min_bin = debug_get_option_g2_early_vs();
+
+   if (!has_fs)
+      return debug_get_option_g2_vary_nofs() ? 0 : size;
+   if (PAN_ARCH == 15 && min_bin && size && vs->bin_size >= min_bin)
+      return MAX2(size, 96);
+   return size;
+}
 /* PANVK_G2_HSR_DISCARD (debug.mesa.panvk.g2.hsr.discard), experiment, default off. Bit 0: a
  * fragment shader that discards but writes no memory may still be culled by the HSR prepass (a
  * hidden fragment has no visible effect whether or not it would discard); the vendor driver sets
@@ -561,6 +579,9 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_tsd_per_draw, "PANVK_G2_TSD_PER_DRAW", 0)
  * writes memory, 4 fragment shader and no vertex memory write, 8 instanced, 16 indirect,
  * 32 vertex shader uses the stack, 64 extended position FIFO. 0 (default) drops nothing. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_class, "PANVK_G2_SKIP_CLASS", 0)
+/* Measuring only: drop draws that have a fragment shader and at least this many bytes of generic
+ * varyings per vertex. 0 (default) drops nothing. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_skip_vary, "PANVK_G2_SKIP_VARY", 0)
 
 #define G2_VSPROF_SLOTS 2048
 
@@ -4836,10 +4857,7 @@ prepare_draw(struct panvk_cmd_buffer *cmdbuf,
 
       /* PANVK_G2_VARY_NOFS=1: a draw without a fragment shader runs no
        * varying shader (secondary_shader is off), so report no varyings. */
-      cs_move32_to(b, cs_sr_reg32(b, IDVS, VARY_SIZE),
-                   fs || !debug_get_option_g2_vary_nofs()
-                      ? vs->info.varyings.formats.generic_size_B
-                      : 0);
+      cs_move32_to(b, cs_sr_reg32(b, IDVS, VARY_SIZE), g2_vary_size(vs, fs != NULL));
 
       struct pan_earlyzs_state earlyzs = {0};
 
@@ -5438,6 +5456,11 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
          if (mask & cls)
             return;
       }
+
+      const uint32_t vary = debug_get_option_g2_skip_vary();
+      if (vary && vs->info.varyings.formats.generic_size_B >= vary &&
+          panvk_shader_only_variant(get_fs(cmdbuf)))
+         return;
    }
 #endif
 

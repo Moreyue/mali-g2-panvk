@@ -3458,6 +3458,68 @@ panvk_per_arch(create_shader_from_binary)(struct panvk_device *dev,
    return result;
 }
 
+/* PAN_G2_LINK_VARY bit 1: link a vertex and a fragment shader with nir_opt_varyings, which drops dead
+ * and constant outputs and packs the rest by component. The hardware defers the varying shader
+ * only when a vertex has at most 80 bytes of generic varyings (96 is too many), and one vec4
+ * per location goes past that easily. */
+static void
+g2_link_optimize(nir_shader *nir, UNUSED void *data)
+{
+   bool progress;
+   do {
+      progress = false;
+      NIR_PASS(progress, nir, nir_lower_vars_to_ssa);
+      NIR_PASS(progress, nir, nir_opt_copy_prop);
+      NIR_PASS(progress, nir, nir_opt_remove_phis);
+      NIR_PASS(progress, nir, nir_opt_dce);
+      NIR_PASS(progress, nir, nir_opt_dead_cf);
+      NIR_PASS(progress, nir, nir_opt_cse);
+      NIR_PASS(progress, nir, nir_opt_constant_folding);
+   } while (progress);
+}
+
+static void
+g2_lower_link_io(nir_shader *nir, nir_variable_mode mode)
+{
+   NIR_PASS(_, nir, nir_lower_var_copies);
+   NIR_PASS(_, nir, nir_lower_indirect_derefs_to_if_else_trees, mode, UINT32_MAX);
+   nir_assign_io_var_locations(nir, mode);
+   NIR_PASS(_, nir, nir_lower_io, mode, glsl_type_size,
+            nir_lower_io_use_interpolated_input_intrinsics);
+   NIR_PASS(_, nir, nir_opt_constant_folding);
+   pan_nir_lower_mediump_io(nir);
+   NIR_PASS(_, nir, nir_opt_dce);
+   NIR_PASS(_, nir, nir_remove_dead_derefs);
+   NIR_PASS(_, nir, nir_remove_dead_variables, mode, NULL);
+   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+}
+
+static unsigned
+g2_generic_vary_bytes(nir_shader *vs)
+{
+   struct pan_varying_layout l;
+   pan_varying_collect_formats(&l, vs, PAN_ARCH);
+   pan_build_varying_layout_compact(&l, vs, PAN_ARCH);
+   return l.generic_size_B;
+}
+
+static void
+g2_pack_varyings(nir_shader *vs, nir_shader *fs, uint32_t view_mask)
+{
+   if (vs->info.stage != MESA_SHADER_VERTEX || fs->info.stage != MESA_SHADER_FRAGMENT ||
+       vs->xfb_info || vs->info.has_transform_feedback_varyings || view_mask)
+      return;
+
+   g2_lower_link_io(vs, nir_var_shader_out);
+   g2_lower_link_io(fs, nir_var_shader_in);
+   const unsigned before = g2_generic_vary_bytes(vs);
+
+   nir_shader *pair[] = {vs, fs};
+   nir_opt_varyings_bulk(pair, 2, true, 0, 0, g2_link_optimize, NULL);
+
+   panvk_g2_trace("linkpack bytes=%u->%u", before, g2_generic_vary_bytes(vs));
+}
+
 static VkResult
 compile_shaders(struct vk_device *vk_dev, uint32_t shader_count,
                 struct vk_shader_compile_info *infos,
@@ -3472,20 +3534,14 @@ compile_shaders(struct vk_device *vk_dev, uint32_t shader_count,
    VkResult result;
    int32_t i;
 
-   /* If we are linking VS and FS, we can use the static interpolation
-    * qualifiers from the FS in the VS.  Vulkan runtime passes us shaders in
-    * stage order, so the FS will always be last if it exists.
-    */
-   if (infos[shader_count - 1].nir->info.stage == MESA_SHADER_FRAGMENT) {
-      nir_shader *nir = infos[shader_count - 1].nir;
-      noperspective_varyings = pan_nir_collect_noperspective_varyings_fs(nir);
-      use_static_noperspective = true;
-   }
-
    /* PAN_G2_LINK_VARY: when the VS and FS are compiled together, drop the
     * generic VS outputs the FS never reads, so the vertex packet only holds
     * what is used. */
-   if (pan_g2_link_vary()) {
+   if (PAN_ARCH >= 15 && (pan_g2_link_vary() & 2)) {
+      for (i = 0; i + 1 < (int32_t)shader_count; i++)
+         g2_pack_varyings(infos[i].nir, infos[i + 1].nir,
+                          state && state->mv ? state->mv->view_mask : 0);
+   } else if (pan_g2_link_vary()) {
       for (i = 0; i + 1 < (int32_t)shader_count; i++) {
          nir_shader *prod = infos[i].nir, *cons = infos[i + 1].nir;
          if (prod->info.stage != MESA_SHADER_VERTEX ||
@@ -3503,6 +3559,16 @@ compile_shaders(struct vk_device *vk_dev, uint32_t shader_count,
          panvk_g2_trace("linkvary outputs=%" PRIx64 "->%" PRIx64 " fs_inputs=%" PRIx64,
                         before, prod->info.outputs_written, cons->info.inputs_read);
       }
+   }
+
+   /* If we are linking VS and FS, we can use the static interpolation
+    * qualifiers from the FS in the VS.  Vulkan runtime passes us shaders in
+    * stage order, so the FS will always be last if it exists.
+    */
+   if (infos[shader_count - 1].nir->info.stage == MESA_SHADER_FRAGMENT) {
+      nir_shader *nir = infos[shader_count - 1].nir;
+      noperspective_varyings = pan_nir_collect_noperspective_varyings_fs(nir);
+      use_static_noperspective = true;
    }
 
    /* Vulkan runtime passes us shaders in stage order */
