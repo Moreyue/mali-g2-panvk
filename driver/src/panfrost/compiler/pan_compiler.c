@@ -345,7 +345,7 @@ pan_g2_compiler_key(void)
       pan_g2_select_limit(),   pan_g2_pilot() | (pan_g2_tex_size_fau() << 8),
       pan_g2_ubo_push(),       pan_g2_no_atest(),
       pan_g2_fold_frag_w() | (pan_g2_lut3() << 8) | (pan_g2_ubo_spec() << 16),
-      pan_g2_kbits() | (pan_g2_mediump() << 16), pan_g2_unroll(),
+      pan_g2_kbits() | (pan_g2_mediump() << 16), pan_g2_unroll() | (pan_g2_idvs_store_pos() << 24),
       pan_g2_promo_imm() | ((pan_g2_fau_slots() - 64) << 16),
    };
    return _mesa_hash_data(vals, sizeof(vals)) | 1;

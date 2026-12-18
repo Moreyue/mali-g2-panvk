@@ -1970,6 +1970,49 @@ pan_g2_idvs_spec(void)
    return debug_get_option_g2_idvs_spec();
 }
 
+/* PAN_G2_IDVS_STORE_POS=1 (debug.mesa.pan.g2.idvs.store.pos, default 0): memory stores and
+ * atomics whose result is unused stay only in the position copy of a unified IDVS shader. The
+ * position copy runs for every vertex the draw shades, and the other copies would store the
+ * same values computed from the same inputs (how many times a vertex shader runs per vertex is
+ * implementation-defined), so the varying and attribute copies drop them, along with whatever
+ * only fed them. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_idvs_store_pos, "PAN_G2_IDVS_STORE_POS", 0)
+
+unsigned
+pan_g2_idvs_store_pos(void)
+{
+   return debug_get_option_g2_idvs_store_pos();
+}
+
+static bool
+g2_idvs_drops_side_effect(nir_intrinsic_instr *intr)
+{
+   switch (intr->intrinsic) {
+   case nir_intrinsic_store_global:
+      /* pan_nir_lower_vs_outputs() writes the shader's own outputs this way, tagged with a
+       * stream cache hint; those belong to the copy they are in. */
+      return !(nir_intrinsic_access(intr) & (ACCESS_ESTREAM_PAN | ACCESS_ISTREAM_PAN));
+   case nir_intrinsic_store_ssbo:
+   case nir_intrinsic_image_store:
+   case nir_intrinsic_bindless_image_store:
+   case nir_intrinsic_image_deref_store:
+      return true;
+   case nir_intrinsic_global_atomic:
+   case nir_intrinsic_global_atomic_swap:
+   case nir_intrinsic_ssbo_atomic:
+   case nir_intrinsic_ssbo_atomic_swap:
+   case nir_intrinsic_image_atomic:
+   case nir_intrinsic_image_atomic_swap:
+   case nir_intrinsic_bindless_image_atomic:
+   case nir_intrinsic_bindless_image_atomic_swap:
+   case nir_intrinsic_image_deref_atomic:
+   case nir_intrinsic_image_deref_atomic_swap:
+      return nir_def_is_unused(&intr->def);
+   default:
+      return false;
+   }
+}
+
 static bool
 bifrost_make_unified_idvs_shader(nir_shader *nir)
 {
@@ -2029,6 +2072,20 @@ bifrost_make_unified_idvs_shader(nir_shader *nir)
             b->cursor = nir_before_instr(&intr->instr);
             nir_def_replace(&intr->def, nir_imm_intN_t(b, BITFIELD_BIT(out),
                                                        intr->def.bit_size));
+         }
+      }
+   }
+
+   if (pan_g2_idvs_store_pos()) {
+      for (enum va_shader_output out = 0; out < VA_SHADER_OUTPUT_COUNT; ++out) {
+         if (out == VA_SHADER_OUTPUT_POSITION)
+            continue;
+         nir_foreach_block_in_cf_node_safe(block, &out_ifs[out]->cf_node) {
+            nir_foreach_instr_safe(instr, block) {
+               if (instr->type == nir_instr_type_intrinsic &&
+                   g2_idvs_drops_side_effect(nir_instr_as_intrinsic(instr)))
+                  nir_instr_remove(instr);
+            }
          }
       }
    }
