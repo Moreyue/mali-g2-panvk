@@ -622,3 +622,15 @@ Policy marker: biblioklept
    - 更正 §121：“pilot 在顶点侧 < 1%”只定价了位置段和最长的两个 shader。这一类 shader 的 varying 段正好是 `EARLY_VS` 门槛（8–16 KiB）里的那些：它们慢，推迟到片元阶段会让片元等，提前做又占 tiler（§126）。把它们缩短到能推迟的上限是 tiler 迭代器少约 650 / 千三角形（约 2.4%，chain303 只打包的轮次），前提是片元不再等。
    - 10 个相近模块平均：varying 段 932 条，其中只依赖 uniform 217 条，给 UBO 读装偏移的 `MOV_IMM` 约 30 条；原厂整份主程序 583 条。两项合计约占差距（349 条）的七成，占 varying 段的 27%。剩下约 100 条主要是其余 `MOV_IMM`（0、1.0）、`FADD` 和 sin/cos 展开（我们 21 条，原厂 13 条 `FSINCOS`）。
    - 按 chain303，推迟 ≥ 8 KiB 的 shader 让 tiler 少 654、片元多 1428（每千三角形），片元那部分要少 54% 以上才划算。等待是跟 UBO 读还是跟运算条数走，还没量。
+129. **LOR 每三角形 `GPU_ACTIVE` 比同日的原厂少 2.9%**（chain308 exp221，`sgtotk/c308`，979.2 MHz、DDR 最高档、`frame_rate=120`、`vsync=0`，各 3 轮 ABBA，dmesg 0，设置和库已还原）。
+
+     | 每千三角形（三轮） | 原厂 | 我们 | 变化 |
+     | --- | --- | --- | --- |
+     | `GPU_ACTIVE` | 44946 / 44880 / 44999 | 43677 / 43703 / 43578 | **−2.9%** |
+     | `ITER_FRAG_ACTIVE` | 40889 / 40697 / 40953 | 40504 / 40493 / 40373 | −1.0% |
+     | `ITER_TILER_ACTIVE` | 4971 / 4975 / 4981 | 8549 / 8594 / 8520 | +72% |
+     | `COMPUTE_ACTIVE` | 36214 / 35978 / 36063 | 66758 / 66744 / 66924 | +85% |
+
+   - 帧率两边都在 60.9–61.1，GPU 没有跑满，所以只能比周期。第一轮（预热）我们是 71.76 fps、GPU 满载，之后所有轮次都停在 61，原因不明。
+   - TOTK 用 exp221 重新采了顶点权重（`PANVK_G2_VS_PROFILE=5`，`c308/prof`，`map.txt` 是模块和二进制的对应）。按顶点数加权，只依赖 uniform 的指令在位置段占 16.5%，在 varying 段占 25.0%。
+   - 顶点数最多的两个长 shader（每帧各约 2.2 万顶点）在游戏里的 varying 段是 777 / 656 条，`vscompile` 里只有 89 条，因为游戏里的 varying 要乘 `gl_Position.w`（`pan_nir_lower_noperspective_vs`），位置在 varying 段里又算一遍。`a091dcb3` 的管线没有片元 shader，测试位是运行时读的，varying 段用不到；`228aa496` 的片元 shader 真的用了 noperspective。位置段已经把 1/w 写进顶点包，读回来可以省掉这份重算，约占顶点指令的 5%，没有做。
