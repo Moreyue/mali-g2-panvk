@@ -386,4 +386,9 @@ Policy marker: biblioklept
    - 修好计数后（exp205），§101 里“没有新 dispatch”的 VT←COMPUTE 全部是命令缓冲里的第一次（`vtc=first` 每秒约 370，`nobuf` 为 0），§101 的“一半是纯传递等待”不成立。
    - 顶点 shader 为什么写内存：`sgtotk/spv` 里 107 个顶点模块有 23 个带存储缓冲写，例如 `0-53170306.spv`：先查一个地址到槽位的映射（查不到为 `0xFFFFFFFF`），再按条件把值写进 binding 21 或 17 的 `uint` 数组。这是重编译器模拟游戏的全局内存写，驱动在录制时不知道写不写。写之前片元没碰过全局内存的这类 draw 每秒约 169（`vsw none`），可以按 §87 的形状取消，但 §87 已测过全开只值约 2.6%。
    - 结论：原厂同频每百万三角形 10.8，主要不是靠重叠（§96：原厂重叠 1.15，我们 0.75），而是迭代器工作少（tiler 1.47 对 2.08，非迭代器时间也略少）。下一步转到 tiler 迭代器。
-
+103. **计算 shader 的常量 UBO 读进 FAU 没有收益；`ATTR_ISSUE` 不是从计算 shader 来的**（chain279，exp206 `4ac561f`，`sgtotk/c279`，238.74 MHz、DDR 2750，dmesg 0，库已还原）。
+   - 起因（离线）：同场景每帧我们对原厂（c278 b1 / b2 对 c255 v1 / v2）`ITER_TILER_ACTIVE` 1.69–1.75M 对 1.20–1.21M，`PRIMASSY_POS_SHADER_WAIT` 850–874k 对 701–709k，`ATTR_ISSUE` 2.60–2.67M 对 1.02M，`EXEC_MSG_STALLED_VARY` 3.94–4.07M 对 2.85–2.89M，`VARY_SLOT_32` 17.9–18.5M 对 16.3–16.7M；位置 shader 线程数和图元剔除计数两边一样。最热顶点 shader `6d3dd850` 回放 378 条、86 个块，大部分是重编译器模拟内存写的地址查找（地址由 `gl_VertexIndex << 5` 加 UBO 基址算出，逐顶点，挪不到 CPU）。片元 shader 按 prof178 采样加权每个约 1.1 条 `LD_PKA`，也不是 `ATTR_ISSUE` 的来源。`PAN_G2_UBO_PUSH` 只做片元和顶点，计算 shader 的 UBO 读全走 `LD_PKA`（TOTK 计算 SPIR-V 里 UBO 访问最多 163 处）。
+   - exp206：`UBO_PUSH` 位 4（值 16）把计算 shader 里句柄和偏移都是常量的 UBO 读改成 FAU 字，计算队列在 dispatch 前（自己的屏障等待之后）拷贝，每次 dispatch 重设 FAU 指针。默认不开。
+   - 正确性：8 进程负载下 m0–m8 各 0/4 失败；带 u（`UBO_PUSH=23`）回归 36/0；标题画面截图大小正常。诊断轮 34 个计算 shader：大的 4 个各提升 71–110 个读（约三分之一，其余是动态偏移），8 个没有 UBO 读。
+   - 每帧（b1–b3 对 u1–u3，k）：`ATTR_ISSUE` 2640 / 2650 / 2620 对 2672 / 2599 / 2680；`COMPUTE_ACTIVE` 10277 / 10290 / 10257 对 10284 / 10030 / 10342；`ITER_COMP_ACTIVE` 1027 / 1032 / 1020 对 1020 / 996 / 1022；`LSU_ACTIVE` 748–753 对 764–786（+3%，命令流拷贝）；每千三角形 `GPU_ACTIVE` 28.32 / 28.29 / 28.38 对 28.30 / 28.37 / 28.53。fps b 17.66 / 18.32 / 17.53，u 17.61 / 18.23 / 17.98。
+   - 结论：没有可测的变化，默认不开。多出的 `ATTR_ISSUE` 既不在片元 shader 的 `LD_PKA`，也不在计算 shader 的常量 UBO 读；剩下的候选是顶点 shader 里动态偏移的 UBO 读（逐顶点的二分查找，§59）和 IDVS 两个变体各自重复的读。`replay_nir` 修好读 exp204 之前的转储（`3b5910e`）。
