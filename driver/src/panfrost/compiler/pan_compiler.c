@@ -306,7 +306,8 @@ pan_g2_gcm_vn(void)
 /* PAN_G2_SELECT_LIMIT=N (debug.mesa.pan.g2.select.limit), experiment, default 0: on v15, an if
  * in a fragment shader is flattened into selects only when its branches hold at most N
  * instructions, instead of 64. Flattening makes every invocation run both sides. 64 comes from
- * Bifrost, where a branch ends a clause; a Valhall branch is one instruction. */
+ * Bifrost, where a branch ends a clause; a Valhall branch is one instruction. Bits 0-7 are the
+ * limit of fragment shaders, bits 8-15 that of the other stages (2048 = 8 there, 64 here). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_select_limit, "PAN_G2_SELECT_LIMIT", 0)
 
 unsigned
@@ -319,9 +320,10 @@ pan_g2_select_limit(void)
 unsigned
 pan_nir_select_limit(const nir_shader *nir, unsigned arch)
 {
-   const unsigned limit = pan_g2_select_limit();
+   const unsigned limit =
+      (pan_g2_select_limit() >> (nir->info.stage == MESA_SHADER_FRAGMENT ? 0 : 8)) & 0xff;
 
-   return (limit && arch >= 15 && nir->info.stage == MESA_SHADER_FRAGMENT) ? limit : 64;
+   return (limit && arch >= 15) ? limit : 64;
 }
 
 uint32_t

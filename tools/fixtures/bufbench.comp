@@ -1,0 +1,52 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint MODE = 0;
+layout(push_constant) uniform P { uint loops; uint mask; } p;
+layout(set = 0, binding = 0, std430) buffer A { uint a[]; };
+layout(set = 0, binding = 1, std430) buffer R { uint r[]; };
+layout(set = 0, binding = 2, std140) uniform U { uvec4 u[256]; };
+uint mixb(uint v, uint k) { v = v * 5 + k; v ^= v >> 3; v = v * 9 + (k << 1); v ^= v >> 7; return v * 3 + 1; }
+/* The buffers hold zeros, the compiler cannot know. chain: every offset needs the value read before
+ * it. four: four reads whose offsets do not depend on each other.
+ * br_uni / br_div: five ifs per loop on bits all threads share / that differ between threads. */
+void main()
+{
+   uint id = MODE >= 7 ? gl_GlobalInvocationID.x & 1023 : gl_GlobalInvocationID.x, x = id, y = 0;
+   for (uint i = 0; i < p.loops; i++) {
+      uint k = (id + i * 5) & p.mask;
+      if (MODE == 0) x = (x * 5 + k) & p.mask;
+      if (MODE == 1) x = u[(x + k) & p.mask].x;
+      if (MODE == 2) x += u[k].x + u[(k + 7) & p.mask].x + u[(k + 13) & p.mask].x + u[(k + 22) & p.mask].x;
+      if (MODE == 3) x = a[(x + k) & p.mask];
+      if (MODE == 4) x += a[k] + a[(k + 7) & p.mask] + a[(k + 13) & p.mask] + a[(k + 22) & p.mask];
+      if (MODE == 5) a[k] = 0;
+      if (MODE == 6) { a[k] = 0; a[(k + 7) & p.mask] = 0; a[(k + 13) & p.mask] = 0; a[(k + 22) & p.mask] = 0; }
+      if (MODE == 7 || MODE == 8) {
+         uint c = MODE == 7 ? i * 11 : x ^ (x >> 5);
+         if ((c & 1) != 0) x = mixb(x, i);
+         if ((c & 2) != 0) x = mixb(x, i + 3); else y += x & 15;
+         if ((c & 4) != 0) { x = mixb(x, i + 5); if ((c & 8) != 0) y = mixb(y, x); }
+         if ((c & 16) != 0) for (uint j = 0; j < (c & 3); j++) y = mixb(y, j);
+      }
+   }
+   if (MODE >= 9) {
+      /* ladder: a search over ten ranges as the recompilers' address lookups do it, one arm taken */
+      for (uint i = 0; i < p.loops; i++) {
+         uint c = MODE == 9 ? (i * 7) & 63 : (x >> 3) & 63;
+         uint q = y + i;
+         if (c < 4) q = q * 3 + x;
+         else if (c < 9) q = (q ^ x) + 7;
+         else if (c < 15) q = (q >> 2) + x * 5;
+         else if (c < 22) q = q * 9 ^ (x >> 4);
+         else if (c < 30) q = q + (x << 3) + 11;
+         else if (c < 39) q = (q * 17 + x) >> 1;
+         else if (c < 46) q = q - x * 3;
+         else if (c < 52) q = (q ^ (x << 2)) * 13;
+         else if (c < 59) q = (q | 1) * (x | 1);
+         else q = ~q + x;
+         y = q; x = x * 5 + (q >> 5);
+      }
+   }
+   if (MODE >= 7) r[id & 1023] = x ^ (y * 7);
+   if (x + y == 0xffffffffu) r[id & 1023] = x;
+}

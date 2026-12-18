@@ -4834,6 +4834,7 @@ pan_g2_fuse_csel(void)
  *   bit 19: FLOG.f32 / FEXPF.f32 / FSQRT.f32 (bi_emit_alu).
  *   bit 20: two lookups of one fragment shader block with the same coordinates in different
  *           textures become one TEX_DUAL (pan_nir_g2_fuse_tex_dual, bi_emit_tex_valhall).
+ *   bit 22: branches do not carry the reconverge flow (va_insert_flow).
  * Bit 14 and bit 20's pass are in bifrost_nir.c.
  */
 /* Default bits 0-7 and 17 (131327) since chain238, plus bit 19 (655615) since chain251, plus bits

@@ -724,6 +724,14 @@ va_insert_flow_control_nops(bi_context *ctx)
              bi_num_predecessors(block))
             bi_flow(ctx, bi_after_block(block), VA_FLOW_END);
       } else if (bi_reconverge_branches(block)) {
+         bi_instr *last = list_is_empty(&block->instructions) ? NULL : g2_last_instr(block);
+
+         /* PAN_G2_ISEL bit 22: no reconverge on a branch. The vendor compiler's v15 code only has
+          * it on the last instruction of a block that falls through to a join. */
+         if (last && last->op == BI_OPCODE_BRANCHZ_I16 && ctx->arch >= 15 &&
+             (pan_g2_isel() & BITFIELD_BIT(22)))
+            continue;
+
          /* TODO: Do we have ever need to reconverge from an empty block? */
          if (!list_is_empty(&block->instructions))
             bi_flow(ctx, bi_after_block(block), VA_FLOW_RECONVERGE);
