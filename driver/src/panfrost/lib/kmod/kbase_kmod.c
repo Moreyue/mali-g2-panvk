@@ -86,6 +86,10 @@ DEBUG_GET_ONCE_NUM_OPTION(kbase_frame_fence_done, "PANVK_KBASE_FRAME_FENCE_DONE"
  * by that sync file, has run the completion and has signaled the object: two wakeups in a row
  * where one does. A game that submits and waits several times a frame pays that every time. */
 DEBUG_GET_ONCE_NUM_OPTION(kbase_wait_poll, "PANVK_KBASE_WAIT_POLL", 0)
+/* PANVK_KBASE_QUEUE_PRIO (debug.mesa.panvk.kbase.queue.prio), experiment, default 0: the priority (1-15)
+ * of each queue inside its group, 4 bits per queue from bit 0: vertex/tiler, fragment, compute. 0 keeps
+ * 1. 31 (0x1f) puts the vertex/tiler queue above the others. The vendor driver uses 8 for all. */
+DEBUG_GET_ONCE_NUM_OPTION(kbase_queue_prio, "PANVK_KBASE_QUEUE_PRIO", 0)
 
 static uint64_t kb_lat[PAN_KMOD_KBASE_LAT_COUNT];
 
@@ -2848,10 +2852,11 @@ pan_kmod_kbase_csf_group_create(struct pan_kmod_dev *dev, unsigned nr_queues,
          goto err_term;
       memset(r->cpu, 0, KBASE_CSF_RING_SIZE);
 
+      const uint8_t prio = (debug_get_option_kbase_queue_prio() >> (4 * q)) & 0xf;
       struct kbase_ioctl_cs_queue_register reg = {
          .buffer_gpu_addr = r->va,
          .buffer_size = KBASE_CSF_RING_SIZE,
-         .priority = 1,
+         .priority = prio ? prio : 1,
       };
       union kbase_ioctl_cs_queue_bind bind = {
          .in = {.buffer_gpu_addr = r->va, .group_handle = g->handle, .csi_index = q},
