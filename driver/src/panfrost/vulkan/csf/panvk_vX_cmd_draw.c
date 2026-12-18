@@ -553,6 +553,10 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_vs_profile, "PANVK_G2_VS_PROFILE", 0)
  * 0-<hash>.bin names). 0 (default) drops nothing. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_vs_hash, "PANVK_G2_SKIP_VS_HASH", 0)
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_vs_hash2, "PANVK_G2_SKIP_VS_HASH2", 0)
+/* Measuring only: drop the draws in any of these classes. 1 no fragment shader, 2 vertex shader
+ * writes memory, 4 fragment shader and no vertex memory write, 8 instanced, 16 indirect,
+ * 32 vertex shader uses the stack, 64 extended position FIFO. 0 (default) drops nothing. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_skip_class, "PANVK_G2_SKIP_CLASS", 0)
 
 #define G2_VSPROF_SLOTS 2048
 
@@ -5385,6 +5389,24 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
       if (fs_required_ex(&cmdbuf->state.gfx, &cmdbuf->vk.dynamic_graphics_state, false))
          panvk_g2_rec_stat(PANVK_G2_REC_NOFS_NEW);
    }
+
+#if PAN_ARCH == 15
+   {
+      const uint32_t mask = debug_get_option_g2_skip_class();
+
+      if (mask) {
+         const bool has_fs = panvk_shader_only_variant(get_fs(cmdbuf)) != NULL;
+         const uint32_t cls = (has_fs ? 0 : 1) | (vs->info.writes_global ? 2 : 0) |
+                              (has_fs && !vs->info.writes_global ? 4 : 0) |
+                              (draw.instance.count > 1 ? 8 : 0) |
+                              (draw.indirect.buffer_dev_addr ? 16 : 0) |
+                              (vs->info.tls_size ? 32 : 0) |
+                              (vs->info.vs.needs_extended_fifo ? 64 : 0);
+         if (mask & cls)
+            return;
+      }
+   }
+#endif
 
    {
       const uint32_t skip_a = debug_get_option_g2_skip_fs();
