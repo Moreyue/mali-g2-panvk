@@ -87,4 +87,5 @@ def main():
             show(run, f'{path.name}+{start * 8:#x}')
 
 
-main()
+if __name__ == '__main__':
+    main()
