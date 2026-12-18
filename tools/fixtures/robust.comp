@@ -1,0 +1,21 @@
+#version 450
+layout(local_size_x = 1) in;
+layout(constant_id = 0) const uint MODE = 0;
+layout(push_constant) uniform P { uint base; uint val; } p;
+layout(set = 0, binding = 0, std430) buffer A { uint a[]; };
+layout(set = 0, binding = 0, std430) buffer A4 { uvec4 a4[]; };
+layout(set = 0, binding = 0, std430) buffer A2 { uvec2 a2[]; };
+layout(set = 0, binding = 1, std430) buffer R { uint r[]; };
+layout(set = 0, binding = 2, std140) uniform U { uvec4 u[256]; };
+void main()
+{
+   uint i = gl_GlobalInvocationID.x, k = p.base + i;
+   if (MODE == 0) a[k] = p.val + i;
+   if (MODE == 1) r[i] = a[k];
+   if (MODE == 2) a4[k] = uvec4(p.val + i);
+   if (MODE == 3) { uvec4 t = a4[k]; r[i * 4] = t.x; r[i * 4 + 1] = t.y; r[i * 4 + 2] = t.z; r[i * 4 + 3] = t.w; }
+   if (MODE == 4) atomicAdd(a[k], p.val);
+   if (MODE == 5) r[i] = u[k >> 2][k & 3];
+   if (MODE == 6) a2[k] = uvec2(p.val + i);
+   if (MODE == 7) r[i] = a.length();
+}

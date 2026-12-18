@@ -36,7 +36,9 @@ unsigned pan_g2_bda_push(void);
  * vertex, bit 2 also shaders that write memory (TOTK fs 522a3d75: 16:37 spills:fills -> 0:0,
  * GPU_ACTIVE about -3%, L2 snoop / clean-unique near the vendor driver; LOR unchanged). Bit 1
  * (vertex): TOTK COMPUTE_ACTIVE -7%, tiler -4%; GPU_ACTIVE unchanged within noise in TOTK and LOR. Bit 3: when the words do not fit the
- * FAU budget, keep the most used ones instead of the lowest addresses. */
+ * FAU budget, keep the most used ones instead of the lowest addresses. Bit 4 (16): compute
+ * shaders too. Bit 5 (32): the buffer sizes the software bounds checks of storage buffer
+ * writes read from the descriptor become FAU words the CPU fills (no command stream copy). */
 unsigned pan_g2_ubo_push(void);
 /* PANVK_G2_PROMO_IMM (default 8): 64-bit FAU slots panvk's promotions leave to the
  * compiler's promoted immediates. In here so that it enters the cache key. */

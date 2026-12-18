@@ -394,6 +394,9 @@ enum panvk_g2_promo_src {
    PANVK_G2_PROMO_PUSH_PTR, /* ptr_word: user push constant offset of the pointer / 8 */
    PANVK_G2_PROMO_DYN_UBO,  /* ptr_word: set, src_index: dynamic buffer index in the set */
    PANVK_G2_PROMO_SET_UBO,  /* ptr_word: set, src_index: descriptor index in the set */
+   /* One word the CPU writes when the draw is recorded: the size of that buffer. */
+   PANVK_G2_PROMO_DYN_SIZE,
+   PANVK_G2_PROMO_SET_SIZE,
 };
 struct panvk_g2_promo_run {
    uint8_t ptr_word;

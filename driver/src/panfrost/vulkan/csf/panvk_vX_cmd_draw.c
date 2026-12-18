@@ -2897,6 +2897,40 @@ prepare_fs(struct panvk_cmd_buffer *cmdbuf,
  * pointers are known now, so the addresses are immediates; the command stream
  * does the copy when it reaches this draw, after any earlier waits. Loads are
  * batched into the scratch registers, then stored with one wait. */
+static bool
+g2_promo_run_is_size(const struct panvk_g2_promo_run *run)
+{
+   return run->src == PANVK_G2_PROMO_DYN_SIZE || run->src == PANVK_G2_PROMO_SET_SIZE;
+}
+
+/* The size word of the bound buffer's descriptor, as a shader would read it: what
+ * cmd_fill_dyn_bufs() writes for a dynamic buffer, the set's own descriptor otherwise. */
+static uint32_t
+g2_promo_buf_size(const struct panvk_descriptor_state *desc_state,
+                  const struct panvk_g2_promo_run *run)
+{
+   const struct panvk_descriptor_set *set =
+      run->ptr_word < MAX_SETS ? desc_state->sets[run->ptr_word] : NULL;
+
+   if (!set)
+      return 0;
+   if (run->src == PANVK_G2_PROMO_DYN_UBO) {
+      if (run->src_index >= MAX_DYNAMIC_BUFFERS)
+         return 0;
+      const bool is_ssbo =
+         desc_state->dyn_ssbos[run->ptr_word] & BITFIELD_BIT(run->src_index);
+      return align(set->dyn_bufs[run->src_index].size, is_ssbo ? 4 : 16);
+   }
+   if (!set->descs.host || run->src_index >= set->desc_count)
+      return 0;
+   struct mali_buffer_packed packed;
+   memcpy(&packed,
+          (const uint8_t *)set->descs.host + (size_t)run->src_index * PANVK_DESCRIPTOR_SIZE,
+          sizeof(packed));
+   pan_unpack(&packed, BUFFER, desc);
+   return desc.size;
+}
+
 /* Where a promoted run is read from, and how many of its words lie inside what is bound
  * (PAN_G2_UBO_PUSH: the rest reads zero). 0 when nothing can be read. */
 static uint64_t
@@ -2907,6 +2941,13 @@ g2_promo_run_src_ds(const struct panvk_cmd_buffer *cmdbuf,
    uint64_t addr = 0, size = 0;
 
    *words = 0;
+   /* A size word: no source in memory, the result is the value itself (*words stays 0). */
+   if (g2_promo_run_is_size(run)) {
+      struct panvk_g2_promo_run buf = *run;
+      buf.src = run->src == PANVK_G2_PROMO_DYN_SIZE ? PANVK_G2_PROMO_DYN_UBO
+                                                    : PANVK_G2_PROMO_SET_UBO;
+      return g2_promo_buf_size(desc_state, &buf);
+   }
    switch (run->src) {
    case PANVK_G2_PROMO_PUSH_PTR:
       addr = ((const uint64_t *)cmdbuf->state.push_constants.data)[run->ptr_word];
@@ -2966,8 +3007,14 @@ g2_copy_promoted_consts_ds(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b
 
    uint64_t ptrs[PANVK_G2_MAX_PROMO_RUNS];
    unsigned words[PANVK_G2_MAX_PROMO_RUNS];
-   for (uint32_t i = 0; i < nruns; i++)
+   uint32_t sizes[PANVK_G2_MAX_PROMO_RUNS];
+   for (uint32_t i = 0; i < nruns; i++) {
       ptrs[i] = g2_promo_run_src_ds(cmdbuf, desc_state, &shader->fau.promo[i], &words[i]);
+      if (g2_promo_run_is_size(&shader->fau.promo[i])) {
+         sizes[i] = (uint32_t)ptrs[i];
+         ptrs[i] = 0; /* nothing to store from the command stream */
+      }
+   }
 
    const unsigned data_regs = 40;
    struct cs_index src = cs_scratch_reg64(b, 40);
@@ -3018,6 +3065,10 @@ g2_copy_promoted_consts_ds(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b
          }
 
          const uint64_t ptr = ptrs[i];
+         if (g2_promo_run_is_size(run)) {
+            fau_cpu[run->fau_word] = (uint32_t)sizes[i];
+            continue;
+         }
          if (!ptr) {
             /* A null pointer is never read by a valid draw; give zeros. */
             memset(fau_cpu + run->fau_word, 0, run->nwords * 4);
@@ -3132,7 +3183,7 @@ g2_emit_pilot(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
       struct cs_index reg = cs_scratch_reg32(b, l);
       unsigned in_range = 0;
       const uint64_t ptr = run ? g2_promo_run_src(cmdbuf, run, &in_range) : 0;
-      if (!run) {
+      if (!run || g2_promo_run_is_size(run)) {
          cs_move32_to(b, reg, fau_cpu[word]);
       } else if (!ptr || word - run->fau_word >= in_range) {
          cs_move32_to(b, reg, 0);

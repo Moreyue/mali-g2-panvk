@@ -1241,6 +1241,9 @@ g2_promote_bda_consts(nir_shader *nir, struct panvk_shader_variant *shader)
  * inside control flow or not. Shaders that write memory are left alone unless bit 2 is set.
  *
  * Runs after g2_promote_bda_consts(), the words go after its words. */
+/* Byte offset of the size word in a buffer descriptor. */
+#define G2_BUF_SIZE_OFFSET 4
+
 struct g2_ubo_load {
    nir_intrinsic_instr *intr;
    uint64_t key; /* resource handle << 32 | 32-bit word offset */
@@ -1255,9 +1258,21 @@ g2_promo_cmp_u64(const void *a, const void *b)
 
 static bool
 g2_ubo_handle_src(const struct panvk_shader_desc_info *desc_info, uint32_t handle,
-                  struct panvk_g2_promo_run *run)
+                  uint32_t off, struct panvk_g2_promo_run *run)
 {
    const unsigned table = handle >> 24, index = handle & BITFIELD_MASK(24);
+
+   /* PAN_G2_UBO_PUSH bit 5: table 62 holds the descriptors of table "index", the load is the
+    * buffer size valhall_lower_get_ssbo_size() reads for a bounds check. */
+   if (table == 62) {
+      if (!(pan_g2_ubo_push() & 32) ||
+          off % PANVK_DESCRIPTOR_SIZE != G2_BUF_SIZE_OFFSET ||
+          !g2_ubo_handle_src(desc_info, (index << 24) | (off / PANVK_DESCRIPTOR_SIZE), 0, run))
+         return false;
+      run->src = run->src == PANVK_G2_PROMO_DYN_UBO ? PANVK_G2_PROMO_DYN_SIZE
+                                                    : PANVK_G2_PROMO_SET_SIZE;
+      return true;
+   }
 
    if (table == 0) {
       if (index < desc_info->g2_dyn_bufs_start ||
@@ -1323,7 +1338,7 @@ g2_promote_ubo_consts(nir_shader *nir, struct panvk_shader_variant *shader,
          const uint32_t handle = nir_src_as_uint(intr->src[0]);
          const uint64_t off = nir_src_as_uint(intr->src[1]);
          struct panvk_g2_promo_run probe;
-         if ((off % 4) || off >= 32768 - 64 || !g2_ubo_handle_src(desc_info, handle, &probe))
+         if ((off % 4) || off >= 32768 - 64 || !g2_ubo_handle_src(desc_info, handle, off, &probe))
             continue;
          struct g2_ubo_load l = {intr, ((uint64_t)handle << 32) | (off / 4)};
          util_dynarray_append(&loads, l);
@@ -1402,7 +1417,7 @@ g2_promote_ubo_consts(nir_shader *nir, struct panvk_shader_variant *shader,
                .fau_word = base_word + nwords,
                .src_off = woff * 4,
             };
-            g2_ubo_handle_src(desc_info, handle, &r);
+            g2_ubo_handle_src(desc_info, handle, woff * 4, &r);
             run_handle[shader->fau.promo_count] = handle;
             shader->fau.promo[shader->fau.promo_count++] = r;
             nwords++;
