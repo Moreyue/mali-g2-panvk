@@ -115,6 +115,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_FLUSH_DEDUP` | 0 | 1 时连续屏障之间没有新指令、也没有新的自等时，跳过已经做过的缓存刷新（2.3） |
 | `PANVK_G2_LAZY_WAITS` | 0 | 1 时 VT 对 FRAG 的等待和计算队列的等待推迟到可能读到结果的 draw/dispatch 前再发（2.4） |
 | `PANVK_G2_BARRIER_SKIP` | 0 | **不安全，只测量**。按位丢掉不涉及 HOST 的管线屏障里的部分内容：1 跨队列等待，2 片元自等，4 VT/计算自等，8 缓存刷新 |
+| `PANVK_G2_SKIP_VS_HASH`、`PANVK_G2_SKIP_VS_HASH2` | 0 | **只测量**，画面会缺东西。丢掉顶点 shader 二进制哈希等于该值的 draw（`vs-<pid>.txt` 和 `0-<hash>.bin` 里的哈希，写成 `0x…`），用来给单个 shader 定价（2.69 §121） |
 | `PANVK_G2_BARRIER_SKIP_PAIRS` | 0 | **不安全，只测量**。第 i*3+j 位：子队列 i 不再等 j（0 VT、1 FRAG、2 计算）（2.4）。exp203 之前，IRD 延后片元信号的屏障里会连带删掉其他等片元队列的边（2.69 §97）。130（两条一起去）TOTK 每三角形 `GPU_ACTIVE` −10%，2 或 128 单去各 −1–2%（§98）；6（VT←FRAG 加 VT←COMPUTE）同样 −10%（§100） |
 | `PANVK_G2_FINISH_NOFLUSH` | **1**（exp209 起；exp203 加，原 0） | 1：kbase 上命令缓冲结束时不再做 L2/LSC clean（提交末尾已有 clean+invalidate）。TOTK 每帧 `CACHE_FLUSH_CYCLES` 240k → 176k，`GPU_ACTIVE` 不变（2.69 §98）；exp209 起和其他几项一起作为默认，叠加每三角形 `GPU_ACTIVE` −1.9%（2.69 §108） |
 | `PANVK_G2_IDVS_STAGE` | 0（exp203） | `RUN_IDVS2.stage` 字段；原厂是 2（Vertex）。TOTK 无作用（2.69 §98） |

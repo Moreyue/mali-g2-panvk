@@ -15,7 +15,7 @@ for h,x in b[1].items():
     if dr<=0: continue
     p=d/'panvk-bin'/('0-%s.bin'%h)
     if not p.exists(): print('no bin',h,dr,ve); continue
-    w=V.program(str(p)); n,l=analyse(w); T=text(w)
+    w=V.program(str(p)); n,l=analyse_cfg(w); T=text(w)
     # position half: up to the second test of the output mask
     m=[k for k,t in enumerate(T) if 'u232' in t[4]]; cut=m[1] if len(m)>1 else n
     pu=[o for k,o in l if k<cut]; br=sum(1 for t in T[:cut] if t[3].startswith('BRANCH')); bk=sum(1 for t in T[:cut] if t[3].startswith('BRANCH') and 'offset=-' in t[4])
@@ -24,3 +24,6 @@ TV=sum(r[0] for r in rows); TD=sum(r[1] for r in rows); I=sum(r[0]*r[4] for r in
 fr=b[0]-a[0]; print('verts/s %.2fM draws/s %.0f mean position instr %.0f uniform %.1f (%.1f%%) of which loads %.2f'%(TV/fr/1e3,TD/fr*1e3,I/TV,U/TV,100*U/I,UL/TV))
 print('  share  draws hash       n  pos uni(ld) br(loops) ldpka st')
 for r in sorted(rows,key=lambda r:-r[0]*r[4])[:24]: print('%5.1f%% %6d %s %4d %4d %3d(%d) %3d(%d) %3d %3d  verts %.1f%%'%(100*r[0]*r[4]/I,r[1],r[2],r[3],r[4],r[5],r[6],r[7],r[8],r[9],r[10],100*r[0]/TV))
+F=fr/1e3*22.53
+print('per frame (k, static, loops once): vertices %.0f  LD_PKA %.0f  stores %.0f'%(TV/F/1e3,sum(r[0]*r[9] for r in rows)/F/1e3,sum(r[0]*r[10] for r in rows)/F/1e3))
+for r in sorted(rows,key=lambda r:-r[0]*r[9])[:8]: print('  %s LD_PKA %.0fk (%d x %.0fk vertices)'%(r[2],r[0]*r[9]/F/1e3,r[9],r[0]/F/1e3))

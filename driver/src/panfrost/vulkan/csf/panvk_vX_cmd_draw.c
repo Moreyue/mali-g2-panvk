@@ -549,6 +549,10 @@ panvk_per_arch(device_finish_fsprof)(struct panvk_device *dev)
  * count is unknown here). Every <seconds> (checked each 256 draws) the cumulative table is
  * appended to Download/panvk-fsprof/vs-<pid>.txt. Nothing changes on the GPU side. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_vs_profile, "PANVK_G2_VS_PROFILE", 0)
+/* Measuring only: drop the draws whose vertex shader binary has this hash (the vs-<pid>.txt and
+ * 0-<hash>.bin names). 0 (default) drops nothing. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_skip_vs_hash, "PANVK_G2_SKIP_VS_HASH", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_skip_vs_hash2, "PANVK_G2_SKIP_VS_HASH2", 0)
 
 #define G2_VSPROF_SLOTS 2048
 
@@ -5353,6 +5357,24 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
    if (!panvk_priv_mem_check_alloc(vs->spd))
       return;
 
+
+#if PAN_ARCH == 15
+   {
+      const uint32_t ha = debug_get_option_g2_skip_vs_hash();
+      const uint32_t hb = debug_get_option_g2_skip_vs_hash2();
+
+      if ((ha || hb) && vs->bin_ptr && vs->bin_size) {
+         struct panvk_shader_variant *w = (struct panvk_shader_variant *)vs;
+         if (w->g2_skip_bin != vs->bin_ptr) {
+            const uint32_t h = _mesa_hash_data(vs->bin_ptr, vs->bin_size);
+            w->g2_skip = (ha && h == ha) || (hb && h == hb);
+            w->g2_skip_bin = vs->bin_ptr;
+         }
+         if (w->g2_skip)
+            return;
+      }
+   }
+#endif
 
    /* Needs to be done before get_fs() is called because it depends on
     * fs.required being initialized. */
