@@ -4614,6 +4614,63 @@ g2_merge_join_copies(bi_context *ctx)
    }
 }
 
+/* PAN_G2_ISEL bit 21: inside a block, a register copy whose destination already holds the
+ * source's value is dropped. Texture coordinate vectors that share components (the same z
+ * and LOD for several taps) are rebuilt into the same staging registers by RA, and the
+ * previous TEX left those components where they are. Equal values are tracked as classes:
+ * leader[r] is the register r was copied from (directly or through other copies), reset when
+ * either side is written. */
+static void
+g2_drop_redundant_copies(bi_context *ctx)
+{
+   uint8_t leader[64];
+
+   bi_foreach_block(ctx, block) {
+      for (unsigned r = 0; r < 64; ++r)
+         leader[r] = r;
+
+      bi_foreach_instr_in_block_safe(block, I) {
+         /* A blend shader runs in this register file and clobbers what it likes. */
+         if (I->op == BI_OPCODE_BLEND) {
+            for (unsigned r = 0; r < 64; ++r)
+               leader[r] = r;
+            continue;
+         }
+         if (I->op == BI_OPCODE_MOV_I32 && I->nr_dests == 1 &&
+             I->dest[0].type == BI_INDEX_REGISTER && I->src[0].type == BI_INDEX_REGISTER &&
+             I->dest[0].value < 64 && I->src[0].value < 64 &&
+             I->src[0].swizzle == BI_SWIZZLE_H01 && !I->src[0].abs && !I->src[0].neg &&
+             I->dest[0].swizzle == BI_SWIZZLE_H01 && !I->src[0].offset && !I->dest[0].offset) {
+            const unsigned d = I->dest[0].value, sl = leader[I->src[0].value];
+            if (leader[d] == sl) {
+               bi_remove_instruction(I);
+               continue;
+            }
+            for (unsigned r = 0; r < 64; ++r) {
+               if (leader[r] == d && r != d)
+                  leader[r] = r;
+            }
+            /* d now holds the source's value; if d was its own leader, sl != d here. */
+            leader[d] = sl == d ? d : sl;
+            continue;
+         }
+
+         bi_foreach_dest(I, di) {
+            if (I->dest[di].type != BI_INDEX_REGISTER)
+               continue;
+            const unsigned n = bi_count_write_registers(I, di);
+            for (unsigned w = I->dest[di].value; w < MIN2(I->dest[di].value + n, 64); ++w) {
+               for (unsigned r = 0; r < 64; ++r) {
+                  if (leader[r] == w && r != w)
+                     leader[r] = r;
+               }
+               leader[w] = w;
+            }
+         }
+      }
+   }
+}
+
 static void
 bi_opt_post_ra(bi_context *ctx)
 {
@@ -4625,6 +4682,9 @@ bi_opt_post_ra(bi_context *ctx)
 
    if (ctx->arch >= 15 && (pan_g2_isel() & 32768))
       g2_merge_join_copies(ctx);
+
+   if (ctx->arch >= 15 && (pan_g2_isel() & BITFIELD_BIT(21)))
+      g2_drop_redundant_copies(ctx);
 }
 
 /* Dead code elimination for branches at the end of a block - only one branch

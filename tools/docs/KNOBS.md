@@ -181,6 +181,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_PK` | 0 | 测量用：按原厂抓包的 pixel kill 模式设 draw 和颜色预载（位 0–3）。TOTK 线程数和 `GPU_ACTIVE` 不动（2.63 §8） |
 | `PANVK_G2_FSREQ` | 0 | 位 0：颜色附件的片元没有输出时，该附件不再让 shader 成为必需；带颜色附件的 pass 里只清深度 / 模板的 `vkCmdClearAttachments` 不再起片元线程。平板验证没做完，默认关（2.63 §8） |
 | `PAN_G2_ISEL` 位 20 | 关（exp193 起可用） | v15 片元：同一块里坐标相同、纹理不同的两次取样（`tex` / `txb` / `txl`，narrow 句柄）合成一条 `TEX_DUAL`。`fixtures/fsrun_tx_dual{,2}` 开关前后输出逐字节相同，纹理指令减半；默认值下回放二进制和 HEAD 逐字节相同。TOTK 238.74 MHz 每 quad 发射 −0.55%，GPU 时间不变（2.69 §81） |
+| `PAN_G2_ISEL` 位 21 | 关（exp208 起可用） | 2097152：寄存器分配之后，块内一条寄存器拷贝的目标已经是源的值时删掉（按拷贝链记等值类，遇到写和 `BLEND` 清掉）。针对几次取样共用坐标分量的 staging 拷贝。TOTK 语料回放（片元 + 2 个顶点 shader）67935 → 67807 条（−0.19%），13 个 shader 变少，没有变多；只比了指令数，未单独上机（2.69 §107） |
 | `PAN_G2_ISEL` 位 19 | **开**（exp192 起） | v15：log2 / exp2 用单条 `FLOG.f32` / `FEXPF.f32`，rcp(rsq(x)) 用 `FSQRT.f32`（按 `FRCP.f32` 打包再改 opcode2）。`fixtures/fsrun_logexp` 的输出和原厂逐字节相同；TOTK 238.74 MHz 每帧发射 −1.8%、`GPU_ACTIVE` −0.8%（2.69 §76–78） |
 | `PAN_G2_EMPTY_IF` | **1**（exp185 起，2.69 §63） | GCM 值编号把 uniform if 各分支的相同计算合并后，分支变空的 if 直接删掉（2.69 §55） |
 | `PAN_G2_FAU_SLOTS` | 64 | 64–128：FAU 槽上限。**128 在 TOTK 里 GPU 缺页，游戏里不要超过 64**（2.69 §59、§60） |
