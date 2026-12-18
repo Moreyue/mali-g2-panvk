@@ -105,6 +105,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - **计数器按每帧或每三角形归一。** 每帧 GPU_ACTIVE 和 ITER_FRAG_ACTIVE 的重复性在 2% 以内（2.14）。不同场景之间要先归一（2.12、2.17）。
 - **后台 GPU 负载。** 平板空闲时 Wallpaper Engine（`io.wallpaperengine.weclient`）一直在用 GPU。计数器要覆盖整个采样窗口，并减去空闲基线。壁纸被遮住时停止，Settings 在前台空抓 GPU_ACTIVE 约 200 万（2.13）。LOR 全屏时不受影响（2.13）。
 - **后台负载会抬高锁频 TOTK 的 fps。** GPU 锁频时 TOTK 的 GPU 只忙约 75%，fps 不只由 GPU 决定（§91）。有一轮从 18.5 跳到 21.7，当时 Google Play 在后台更新；推断是 CPU 频率被抬高，没有证实。只比较 `GPU_ACTIVE MHz` 相近的轮。看 `gapsplit.py` 的 `GPU_ACTIVE MHz`，明显偏离同组的轮作废，用 logcat 查当时的后台活动（2.69 §118）。
+- **顶点侧的对比工具。** `vulkan_vscompile` 把同一份顶点 SPIR-V 在两个驱动上只编译、不提交，取出 pipeline cache 里的机器码，`python tools/analysis/vscompare.py <标签>` 汇总（§128）。`tools/vcost-build.sh`（在 WSL 里跑，输出 `tools/build/vcost`）生成 `tiles_vcost` 的各个变体和 `tiles_nopersp`，上机见 chain309、chain310（§130）。`vulkan_tiles` 的 `MALI_G2_TILES_VERTICES=n` 设第一个 draw 的顶点数，`MALI_G2_TILES_PASS_INSTANCE=1` 让 `gl_InstanceIndex` 按 pass 递增；一次最多 1000 帧。
 - **合成测试的限制。** `vulkan_tiles` 的 tiles.frag 适合做 pass 耗时对照，不能用来判断 shader 质量（2.16）。`tilescnt.sh` 每秒的片元线程只有满屏的约 3%，写回也可能被 CRC 跳过（2.16）。抓计数器要让负载覆盖整个窗口（2.13）。
 - **LOR 的 Mesa 磁盘缓存只有 256M。** 应用自己设的上限，已经满了。一条链里交替三组以上编译开关会互相挤掉缓存，每一轮都在后台重编（`building>0`）。每帧 GPU_ACTIVE 不受影响，帧率和 CPU 侧的观察不可信。一条链最多两组设置，或者每组先预热到 `building=0`（2.27）。
 - **无人值守时游戏可能起不来。** LOR 在启动时崩过一次，`lorbench` 的按键发到了前台的别的应用上。脚本现在连续 8 次查不到游戏进程就停（2.27）。新写的设备脚本只要发按键，都要先确认前台是目标应用。
