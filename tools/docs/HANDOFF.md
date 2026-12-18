@@ -10,12 +10,12 @@ Policy marker: biblioklept
 
 | 条件 | 我们 | 原厂 | 出处 |
 | --- | --- | --- | --- |
-| TOTK，系统调频（GPU、DDR 不锁） | 23.42 / 21.99 / 23.02 fps（22.81），GPU 366–415 MHz（exp209） | 22.78 / 23.06 / 23.32 fps（23.05），323–378 MHz（同日） | 2.69 §110 |
+| TOTK，系统调频（GPU、DDR 不锁） | 23.14 fps（exp221，4 轮），GPU 375–421 MHz | 23.09 fps（同日），295–377 MHz | 2.69 §128 |
 | TOTK，GPU 锁 238.74 MHz、DDR 2750（GPU 受限） | 18.82 fps（exp221），每三角形 `GPU_ACTIVE` 27.33 | 20.68 fps，25.29（同日） | 2.69 §127 |
 | LOR，979.2 MHz、DDR 最高档，`frame_rate=120`、`vsync=0`（GPU 满载） | 68.93 fps，每帧 `GPU_ACTIVE` 14.20 M（exp209） | 69.15 fps，14.16 M（同日） | 2.69 §113 |
 | LOR，系统调频，`frame_rate=120`、`vsync=1` | 58.83 fps（exp209） | 58.82 fps（同日） | 2.69 §113 |
 
-系统调频下慢约 1%（在轮间噪声内），调频器给我们的 GPU 频率高约 12%；同频下每三角形 `GPU_ACTIVE` 多 8.1%（exp221，§127）：片元迭代器时间已持平，差距在 tiler 迭代器（+1452 / 千三角形，其中空转 1072）、迭代器重叠少（1060）和无迭代器时段（379），compute 迭代器反而少 864。系统调频那两行还是 exp209。
+系统调频下帧率持平，调频器给我们的 GPU 频率高约 16%（单次采样）；同频下每三角形 `GPU_ACTIVE` 多 8.1%（exp221，§127）：片元迭代器时间已持平，差距在 tiler 迭代器（+1452 / 千三角形，其中空转 1072）、迭代器重叠少（1060）和无迭代器时段（379），compute 迭代器反而少 864。LOR 那两行还是 exp209。
 
 **同频的每帧计数器**（238.74 MHz，原厂 c240 v1 / v2，我们 exp189 c249 b1 / b2，单位 M）：
 
@@ -34,7 +34,7 @@ Policy marker: biblioklept
 
 **片元阶段只差 2%**（2.69 §85，同日 c255）：`FRAG_ACTIVE` 67.1 对 65.8 M，片元线程数相同，多出的约 20% 发射几乎没有变成片元时间。纹理消息数两边相当，溢出写已持平。差距约 1.2 M 周期的拆分（2.69 §68）：片元迭代器 +0.36 M，tiler 加 compute +0.26 M，迭代器重叠少 +0.32 M，无迭代器时段 +0.27 M。前两项是 shader 工作量，发射槽差约 30 M，按单价约合 0.8 M（§74）；后两项是队列串行化，上限约 +19%（§69）；运行时拆分见 §85。
 
-**驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78），exp209 的五项（`FINISH_NOFLUSH`、`PROMO_REUSE`、`IDVS_STORE_POS`、`UBO_PUSH=23`、`PAN_G2_ISEL=3899647`，§108、§109，每三角形 `GPU_ACTIVE` −1.5 到 −1.9%），exp221 的 varying 打包加长顶点 shader 提前着色（`PAN_G2_LINK_VARY=2`、`PANVK_G2_EARLY_VS=8192`，§125、§126，每三角形 `GPU_ACTIVE` TOTK −2.0%、LOR −4.0%）。系统调频和 LOR 的表还是 exp209。
+**驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78），exp209 的五项（`FINISH_NOFLUSH`、`PROMO_REUSE`、`IDVS_STORE_POS`、`UBO_PUSH=23`、`PAN_G2_ISEL=3899647`，§108、§109，每三角形 `GPU_ACTIVE` −1.5 到 −1.9%），exp221 的 varying 打包加长顶点 shader 提前着色（`PAN_G2_LINK_VARY=2`、`PANVK_G2_EARLY_VS=8192`，§125、§126，每三角形 `GPU_ACTIVE` TOTK −2.0%、LOR −4.0%）。LOR 的表还是 exp209。
 
 **平板上的驱动**：`drv/` 下有 exp120、128、177、178、192、193、198、202–221 和 `vsnap`（`vsnapdrv`），每个 18 MB；当前默认值是 `drv/exp221`；exp220 会让 LOR 崩，不要用。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
@@ -49,7 +49,8 @@ Policy marker: biblioklept
 3. 已估价、不做的：pilot（顶点侧 < 1%，片元侧静态估算约 1.5%、上限 3.6%，要新写 GPU 预计算流程）、编译选项（§119–§122）、每个 draw 单独的栈描述符（§124，0）。缓冲拷贝单独一个硬件队列没有定价，改动大（§121）。
    - 原厂每线程寄存器有 16 到 96 六档，我们只有 32 / 48 / 64（§123）。片元声明升到 64 只慢 2.4%，所以 16 档推测收益更小，要改预载和 blend 的寄存器约定；先不做（§124）。
    - tiler 迭代器空转（每帧约 39 万，原厂多约 33 万的差距）约一半来自 varying 超过 80 字节的 draw，硬件不对它们做延迟着色（§125）。exp221 的收益在片元，TOTK 的空转没有减少（§126）；让长顶点 shader 也能延迟而不拖慢片元，需要先缩短它们的 varying 部分，没有定价。
-   - 还没做：exp221 在系统调频下和 LOR 上与原厂的同日对照。
+   - 还没做：exp221 在 LOR 上与原厂的同日对照。
+   - 长顶点 shader 的 varying 段比原厂整份主程序还长，原因是 uniform 计算和 UBO 读没有提到每个 draw 一次（pilot）。下面“pilot 顶点侧 < 1%”的旧估价漏了这一段，要重新定价（§128）。
    - 每个 pass 的 GPU 固定开销已和原厂一样（§120）；录制 CPU 时间多约 65%，锁频下不影响帧率（§91），不作为主线。再动手前先用 `PANVK_G2_SKIP_CLASS`、`PANVK_G2_SKIP_VS_HASH` 这类开关上机定价。
 4. 原厂 shader 二进制在 `tools/work/vsnap290`（chain290，本地、不进 git），用 `vshader.py` 看；小用例可以用 `BUFBENCH_DUMP` 加 `mbs.py` 直接对比两边对同一个 shader 的编译结果。
 5. 片元 shader 再少发射作用很小（片元阶段只差 2%）。剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。静态加权构成不能用来排优先级（§107）。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
