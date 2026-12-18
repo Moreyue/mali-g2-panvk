@@ -36,14 +36,14 @@ Policy marker: biblioklept
 
 **驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78），exp209 的五项（`FINISH_NOFLUSH`、`PROMO_REUSE`、`IDVS_STORE_POS`、`UBO_PUSH=23`、`PAN_G2_ISEL=3899647`，§108、§109，每三角形 `GPU_ACTIVE` −1.5 到 −1.9%）。
 
-**平板上的驱动**：`drv/exp209`（当前默认值）、`drv/exp208`（五项改默认之前）。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
+**平板上的驱动**：`drv/` 下有 exp120、128、177、178、192、193、198、202–209 和 `vsnap`（`vsnapdrv`），每个 18 MB；当前默认值是 `drv/exp209`。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：没有在跑的链。LOR 已和原厂持平（§113），剩下的差距只在 TOTK。VT 与片元重叠这条线已关闭（2.69 §98–§102），合法版本只有约 2%（§87）。
+**进行中**：chain289（TOTK 238.74 MHz，exp209 对原厂同日各 4 轮），之后接 chain290（抓原厂 shader）。LOR 已和原厂持平（§113），剩下的差距只在 TOTK。VT 与片元重叠这条线已关闭（2.69 §98–§102），合法版本只有约 2%（§87）。
 
 ## 2. 下一步
 
 1. VT 段（顶点 / 计算 shader，VT 与片元串行时在关键路径上）：同场景每帧我们对原厂 `ITER_TILER_ACTIVE` 1.72M 对 1.21M，但加上计算迭代器只多约 10%（§58、§26 的归因差别）；`PRIMASSY_POS_SHADER_WAIT` 860k 对 705k（+21%），`EXEC_MSG_STALLED_VARY` +40%，`VARY_SLOT_32` +10%，`ATTR_ISSUE` 2.6M 对 1.0M（c278 对 c255）。最热顶点 shader `6d3dd850`（`sgtotk/c214/vs-4-6d3dd850.nir`，回放 378 条，86 个块、50 个分支）大部分是重编译器模拟内存写的地址查找，运行时多半不走；静态计数看不出热路径。下一步：给顶点 shader 做运行时剖析（参照 `PANVK_G2_FS_PROFILE`），或先比较 position / varying 部分和原厂的 varying 格式（`VARY_SLOT_32` 多 10%：是否有 varying 能用 16 位）。计算 shader 的常量 UBO 读进 FAU（`UBO_PUSH` 位 4，exp206）实测无变化（§103），多出的 `ATTR_ISSUE` 不在片元和计算 shader 的常量读，IDVS 副本重复的内存写去掉后（`IDVS_STORE_POS`，exp207）计数器也不变（§104），shader 侧找 `ATTR_ISSUE` 到此为止。`replay_nir` 已兼容 exp204 前的转储（`3b5910e`）。
-2. `PROMO_REUSE` 命中只有约 13%（§99），收益在噪声内，不改默认。`FINISH_NOFLUSH` 是可做默认的候选（刷新周期 −26%，`GPU_ACTIVE` 不变）。
+2. 原厂在 TOTK 里编出的 shader 二进制还没拿到过：chain290 用 `vsnapdrv` 抓可执行内存（gpu_va `0x8000_xxxx_xxxx`，约 1.5 MB，写一次不复用）。拿到后先看顶点 / 计算 shader 怎么读 UBO，以及有没有每个 draw 跑一次的 pilot 程序（原厂 compute 迭代器多、`ATTR_ISSUE` 和 LS 读少，都和它相符，未证实）。
 3. 迭代器工作量（§96，tiler 2.08 对原厂 1.47）：`IDVS_STAGE` 无作用（§98）。拆 VT 段：顶点 shader 指令 / UBO 读、IDVS 的 varying 写、tiler 本身；需要在平板上抓原厂 TOTK 顶点 shader 二进制来比。
 4. 编译器：片元 shader 再少发射对 `GPU_ACTIVE` 作用很小（片元阶段只差 2%；位 19 发射 −1.8% 换 −0.8%，位 20 换 0）。但顶点 / 计算 shader 没查过：`COMPUTE_ACTIVE` +18%，tiler 迭代器 +42%，队列串行时它们在关键路径上；回放语料只有 2 个顶点、0 个计算 shader，近来的 ISEL 改动都只对片元生效。下一步先拿 TOTK 的顶点 / 计算 shader（`sgtotk/spv` 有 SPIR-V）和原厂二进制逐个比指令数，再决定。我们的二进制（prof192）：顶点 106 个共 49050 条（`LD_PKA` 1598，`PAN_G2_UBO_PUSH` 位 1 已默认开），计算 34 个共 37743 条（`BRANCH` 6749、`LD_PKA` 2226、`LEA_PKA` 1748）；UBO 推送没有覆盖计算 shader，dispatch 路径也没接 `g2_copy_promoted_consts`。片元侧剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。静态加权构成不能用来排优先级（§107）。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
 
