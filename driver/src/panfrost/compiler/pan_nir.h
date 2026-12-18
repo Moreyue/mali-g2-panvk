@@ -263,7 +263,7 @@ bool pan_nir_lower_var_special_pan(nir_shader *shader);
 bool pan_nir_g2_fold_frag_w(nir_shader *shader);
 bool pan_nir_g2_lut3(nir_shader *shader);
 bool pan_nir_g2_kbits(nir_shader *shader);
-bool pan_nir_lower_noperspective_vs(nir_shader *shader, bool read_back);
+bool pan_nir_lower_noperspective_vs(nir_shader *shader);
 
 bool pan_nir_lower_vs_inputs(nir_shader *shader);
 

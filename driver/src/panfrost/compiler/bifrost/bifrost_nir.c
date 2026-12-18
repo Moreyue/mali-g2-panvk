@@ -1575,8 +1575,7 @@ bifrost_postprocess_nir(nir_shader *nir,
        * ssbo_atomic and store_output. Only for the stage that feeds the tiler: a
        * geometry stage reads these varyings as they were written. */
       if (!inputs->vs_keep_clip_space)
-         NIR_PASS(_, nir, pan_nir_lower_noperspective_vs,
-                  gpu_arch >= 15 && info->vs.idvs && (pan_g2_link_vary() & 16));
+         NIR_PASS(_, nir, pan_nir_lower_noperspective_vs);
       NIR_PASS(_, nir, pan_nir_lower_vs_inputs);
       NIR_PASS(_, nir, pan_nir_lower_vs_outputs, gpu_arch,
                inputs->varying_layout, info->vs.idvs,
@@ -2014,53 +2013,6 @@ g2_idvs_drops_side_effect(nir_intrinsic_instr *intr)
    }
 }
 
-/* PAN_G2_LINK_VARY bit 4: the varying copy loads the 1/W the position copy stored (the load is
- * marked with ACCESS_ISTREAM_PAN, see pan_nir_lower_noperspective_vs()). Without deferred varying
- * shading one invocation runs both copies and that load does not see the store, so keep the value
- * in a register across the copies and use it when the position bit of the output mask is set. */
-static void
-g2_idvs_keep_pos_w(nir_shader *nir, nir_builder *b, nir_def *shader_output,
-                   nir_if *pos_if, nir_if *vary_if)
-{
-   nir_intrinsic_instr *load = NULL;
-   nir_foreach_block_in_cf_node(block, &vary_if->cf_node) {
-      nir_foreach_instr(instr, block) {
-         if (instr->type == nir_instr_type_intrinsic &&
-             nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_global &&
-             (nir_intrinsic_access(nir_instr_as_intrinsic(instr)) & ACCESS_ISTREAM_PAN))
-            load = nir_instr_as_intrinsic(instr);
-      }
-   }
-   if (!load)
-      return;
-
-   nir_variable *var = nir_local_variable_create(b->impl, glsl_float_type(), "g2_pos_w_recip");
-   b->cursor = nir_after_instr(nir_def_instr(shader_output));
-   nir_store_var(b, var, nir_imm_float(b, 0.0), 1);
-
-   /* The position is the only vec4 that goes to the position FIFO. */
-   nir_foreach_block_in_cf_node(block, &pos_if->cf_node) {
-      nir_foreach_instr_safe(instr, block) {
-         if (instr->type != nir_instr_type_intrinsic)
-            continue;
-         nir_intrinsic_instr *store = nir_instr_as_intrinsic(instr);
-         if (store->intrinsic == nir_intrinsic_store_global &&
-             (nir_intrinsic_access(store) & ACCESS_ISTREAM_PAN) &&
-             store->src[0].ssa->num_components == 4) {
-            b->cursor = nir_before_instr(instr);
-            nir_store_var(b, var, nir_channel(b, store->src[0].ssa, 3), 1);
-         }
-      }
-   }
-
-   nir_intrinsic_set_access(load, nir_intrinsic_access(load) & ~ACCESS_ISTREAM_PAN);
-   b->cursor = nir_after_instr(&load->instr);
-   nir_def *both =
-      nir_i2b(b, nir_iand_imm(b, shader_output, VA_SHADER_OUTPUT_POSITION_BIT));
-   nir_def *value = nir_bcsel(b, both, nir_load_var(b, var), &load->def);
-   nir_def_rewrite_uses_after(&load->def, value);
-}
-
 static bool
 bifrost_make_unified_idvs_shader(nir_shader *nir)
 {
@@ -2138,11 +2090,7 @@ bifrost_make_unified_idvs_shader(nir_shader *nir)
       }
    }
 
-   g2_idvs_keep_pos_w(nir, b, shader_output, out_ifs[VA_SHADER_OUTPUT_POSITION],
-                      out_ifs[VA_SHADER_OUTPUT_VARY]);
-
    nir_progress(true, impl, nir_metadata_none);
-   NIR_PASS(_, nir, nir_lower_vars_to_ssa);
 
    return true;
 }
