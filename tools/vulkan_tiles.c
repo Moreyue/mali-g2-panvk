@@ -591,7 +591,8 @@ main(int argc, char **argv)
    VkDescriptorSetLayoutBinding bindings[10] = {0};
    for (uint32_t i = 0; i < binding_base; i++)
       bindings[i] = (VkDescriptorSetLayoutBinding){.binding = i, .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-         .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT};
+         .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT |
+                                            VK_SHADER_STAGE_FRAGMENT_BIT};
    bindings[binding_base] = (VkDescriptorSetLayoutBinding){.binding = binding_base,
       .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 1,
       .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT};
@@ -1056,9 +1057,13 @@ main(int argc, char **argv)
             vkCmdSetScissor(command, 0, 1, &scissor);
             if (index_bits) vkCmdBindIndexBuffer(command, buffers[5], 0,
                index_bits == 16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+            /* MALI_G2_TILES_VERTICES: vertices of the first draw (default 3), for vertex shaders
+             * that build a grid from gl_VertexIndex (fixtures/tiles_vcost.vert). */
+            uint32_t vertices = getenv("MALI_G2_TILES_VERTICES") ?
+               strtoul(getenv("MALI_G2_TILES_VERTICES"), NULL, 10) : 3;
             if (!load_draw) {
                if (index_bits) vkCmdDrawIndexed(command, 3, 1, 7, vertex_offset, 0);
-               else vkCmdDraw(command, 3, 1, 0, 0);
+               else vkCmdDraw(command, vertices, 1, 0, 0);
             }
             /* MALI_G2_TILES_DRAWS: extra draws per pass, each rebinding the descriptor set and
              * scissor like a game does, to measure CPU recording cost. Each redraws one pixel with
