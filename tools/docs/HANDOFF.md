@@ -4,17 +4,17 @@
 
 Policy marker: biblioklept
 
-## 1. 现状（2026-12-15）
+## 1. 现状（2026-12-18）
 
 **目标**：XRing O3 的 Mali-G2-Ultra-NX（Valhall v15）上，PanVK 的游戏性能追平原厂驱动。主测 TOTK（TOTKDroid 重编译版 `com.totkrecompandroid`，标题场景），兼顾 LOR（`io.github.freefrank.lostodyssey`）。只改驱动。
 
 | 条件 | 我们 | 原厂 | 出处 |
 | --- | --- | --- | --- |
-| TOTK，系统调频（GPU、DDR 不锁） | 22.81 / 22.25 / 22.68 fps，GPU 366–401 MHz（exp207） | 23.39 / 23.60 / 22.61 fps，322–362 MHz（同日） | 2.69 §105（exp185 时 §69 持平） |
-| TOTK，GPU 锁 238.74 MHz、DDR 2750（GPU 受限） | 17.52 fps（exp194），每帧 `GPU_ACTIVE` 9.82 M | 20.37 fps，8.90 M（同日） | 2.69 §85 |
+| TOTK，系统调频（GPU、DDR 不锁） | 23.42 / 21.99 / 23.02 fps（22.81），GPU 366–415 MHz（exp209） | 22.78 / 23.06 / 23.32 fps（23.05），323–378 MHz（同日） | 2.69 §110 |
+| TOTK，GPU 锁 238.74 MHz、DDR 2750（GPU 受限） | 18.69 fps（exp209），每帧 `GPU_ACTIVE` 9.73 M | 20.37 fps，8.90 M（c255，不同日） | 2.69 §85、§109 |
 | LOR，979.2 MHz、DDR 最高档 | 60 fps 封顶（exp194 复测 59.99 / 59.98） | 每帧 14.36 M（我们 14.58 M，1.016 倍） | 2.62、2.69 §85 |
 
-系统调频下慢 0–3%，调频器给我们的 GPU 频率高约 12%；同频下还慢约 1.10–1.16 倍，也就是要更高的 GPU 频率才能跑出同样帧率。
+系统调频下慢约 1%（在轮间噪声内），调频器给我们的 GPU 频率高约 12%；同频下每帧 `GPU_ACTIVE` 仍多约 9%。
 
 **同频的每帧计数器**（238.74 MHz，原厂 c240 v1 / v2，我们 exp189 c249 b1 / b2，单位 M）：
 
@@ -33,18 +33,18 @@ Policy marker: biblioklept
 
 **片元阶段只差 2%**（2.69 §85，同日 c255）：`FRAG_ACTIVE` 67.1 对 65.8 M，片元线程数相同，多出的约 20% 发射几乎没有变成片元时间。纹理消息数两边相当，溢出写已持平。差距约 1.2 M 周期的拆分（2.69 §68）：片元迭代器 +0.36 M，tiler 加 compute +0.26 M，迭代器重叠少 +0.32 M，无迭代器时段 +0.27 M。前两项是 shader 工作量，发射槽差约 30 M，按单价约合 0.8 M（§74）；后两项是队列串行化，上限约 +19%（§69）；运行时拆分见 §85。
 
-**驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78）。
+**驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78），exp209 的五项（`FINISH_NOFLUSH`、`PROMO_REUSE`、`IDVS_STORE_POS`、`UBO_PUSH=23`、`PAN_G2_ISEL=3899647`，§108、§109，每三角形 `GPU_ACTIVE` −1.5 到 −1.9%）。
 
-**平板上的驱动**：`drv/exp192`（当前默认值）、`drv/exp193`（另有 `PAN_G2_ISEL` 位 20 = `TEX_DUAL`，默认关）、`drv/exp198`（HEAD 1d3e3cc 的构建，默认值同 exp192，WSL 里留有未剥符号的 `/root/unstripped-exp198.so`，做 simpleperf 符号化用）。HEAD 之后另有 exp199 的内存诊断行（`recstat memalloc / memmap / memsync`）和 exp200 的 `PANVK_KBASE_FRAME_FENCE_DONE`（默认 0），默认行为不变，平板上已删。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
+**平板上的驱动**：`drv/exp209`（当前默认值）、`drv/exp208`（五项改默认之前）。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。
 
-**进行中**：无。VT 与片元重叠这条线已关闭（2.69 §98–§102）：去掉 VT 的两条等待（不安全）能到 −10%，但卡住的是顶点 shader 写全局内存的 draw（重编译器模拟游戏的内存写），合法版本只有约 2%（§87）。原厂主要靠 tiler 迭代器工作少。
+**进行中**：chain287（LOR `settings.ini` 的 `frame_rate` 改 120，exp209 对原厂各 3 轮）已在平板上启动，平板随后离线，结果和还原都没确认。连上后先看 `chain287.log` 有没有 `settings.ini restored`；没有就用 `/data/local/tmp/mali-g2/lor-settings.ini.c287` 还原（原值 `frame_rate=60`）。chain286 的计数器（`sgtotk/c286`）也还没拉取（§111）。VT 与片元重叠这条线已关闭（2.69 §98–§102），合法版本只有约 2%（§87）。
 
 ## 2. 下一步
 
 1. VT 段（顶点 / 计算 shader，VT 与片元串行时在关键路径上）：同场景每帧我们对原厂 `ITER_TILER_ACTIVE` 1.72M 对 1.21M，但加上计算迭代器只多约 10%（§58、§26 的归因差别）；`PRIMASSY_POS_SHADER_WAIT` 860k 对 705k（+21%），`EXEC_MSG_STALLED_VARY` +40%，`VARY_SLOT_32` +10%，`ATTR_ISSUE` 2.6M 对 1.0M（c278 对 c255）。最热顶点 shader `6d3dd850`（`sgtotk/c214/vs-4-6d3dd850.nir`，回放 378 条，86 个块、50 个分支）大部分是重编译器模拟内存写的地址查找，运行时多半不走；静态计数看不出热路径。下一步：给顶点 shader 做运行时剖析（参照 `PANVK_G2_FS_PROFILE`），或先比较 position / varying 部分和原厂的 varying 格式（`VARY_SLOT_32` 多 10%：是否有 varying 能用 16 位）。计算 shader 的常量 UBO 读进 FAU（`UBO_PUSH` 位 4，exp206）实测无变化（§103），多出的 `ATTR_ISSUE` 不在片元和计算 shader 的常量读，IDVS 副本重复的内存写去掉后（`IDVS_STORE_POS`，exp207）计数器也不变（§104），shader 侧找 `ATTR_ISSUE` 到此为止。`replay_nir` 已兼容 exp204 前的转储（`3b5910e`）。
 2. `PROMO_REUSE` 命中只有约 13%（§99），收益在噪声内，不改默认。`FINISH_NOFLUSH` 是可做默认的候选（刷新周期 −26%，`GPU_ACTIVE` 不变）。
 3. 迭代器工作量（§96，tiler 2.08 对原厂 1.47）：`IDVS_STAGE` 无作用（§98）。拆 VT 段：顶点 shader 指令 / UBO 读、IDVS 的 varying 写、tiler 本身；需要在平板上抓原厂 TOTK 顶点 shader 二进制来比。
-4. 编译器：片元 shader 再少发射对 `GPU_ACTIVE` 作用很小（片元阶段只差 2%；位 19 发射 −1.8% 换 −0.8%，位 20 换 0）。但顶点 / 计算 shader 没查过：`COMPUTE_ACTIVE` +18%，tiler 迭代器 +42%，队列串行时它们在关键路径上；回放语料只有 2 个顶点、0 个计算 shader，近来的 ISEL 改动都只对片元生效。下一步先拿 TOTK 的顶点 / 计算 shader（`sgtotk/spv` 有 SPIR-V）和原厂二进制逐个比指令数，再决定。我们的二进制（prof192）：顶点 106 个共 49050 条（`LD_PKA` 1598，`PAN_G2_UBO_PUSH` 位 1 已默认开），计算 34 个共 37743 条（`BRANCH` 6749、`LD_PKA` 2226、`LEA_PKA` 1748）；UBO 推送没有覆盖计算 shader，dispatch 路径也没接 `g2_copy_promoted_consts`。片元侧剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
+4. 编译器：片元 shader 再少发射对 `GPU_ACTIVE` 作用很小（片元阶段只差 2%；位 19 发射 −1.8% 换 −0.8%，位 20 换 0）。但顶点 / 计算 shader 没查过：`COMPUTE_ACTIVE` +18%，tiler 迭代器 +42%，队列串行时它们在关键路径上；回放语料只有 2 个顶点、0 个计算 shader，近来的 ISEL 改动都只对片元生效。下一步先拿 TOTK 的顶点 / 计算 shader（`sgtotk/spv` 有 SPIR-V）和原厂二进制逐个比指令数，再决定。我们的二进制（prof192）：顶点 106 个共 49050 条（`LD_PKA` 1598，`PAN_G2_UBO_PUSH` 位 1 已默认开），计算 34 个共 37743 条（`BRANCH` 6749、`LD_PKA` 2226、`LEA_PKA` 1748）；UBO 推送没有覆盖计算 shader，dispatch 路径也没接 `g2_copy_promoted_consts`。片元侧剩下的项（CVT 里的 `MOV`、分支发散、没进 FAU 的 UBO 读，§76、§79）只在有便宜做法时再做。静态加权构成不能用来排优先级（§107）。不做：`PAN_G2_ISEL` 位 9（回放 +49 条），prof192 的 `MOV_IMM`（多半不执行）。
 
 ## 3. 工作约束（用户明确要求）
 
