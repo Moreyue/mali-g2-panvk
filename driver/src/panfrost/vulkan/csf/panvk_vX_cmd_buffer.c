@@ -378,7 +378,7 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_idvs_stage, "PANVK_G2_IDVS_STAGE", 0)
  * own: barriers hand out no fragment tokens (PANVK_G2_BARRIER_SB), whoever really waits asks for
  * one then; tokens of dropped waits otherwise pile up until the cap or the end of the command
  * buffer forces the wait after all. Bit 20: textures read by vertex shaders never make a draw
- * wait, as if none had been an attachment (2.69 §132). */
+ * wait, as if none had been an attachment. Bit 21: the signal half of bit 17 (2.69 §132). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_clean_sites, "PANVK_G2_SKIP_CLEAN_SITES", 0)
 
 unsigned
@@ -1191,8 +1191,9 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
       const unsigned bit = (vt ? 0 : 8) + MIN2(site, PANVK_G2_LAZY_SITE_OTHER);
       const uint32_t sites = debug_get_option_g2_skip_clean_sites();
       const bool vt_dirty =
-         (sites & BITFIELD_BIT(17)) &&
-               (site == PANVK_G2_LAZY_SITE_SIGNAL || site == PANVK_G2_LAZY_SITE_END) ? false
+         ((sites & BITFIELD_BIT(17)) &&
+          (site == PANVK_G2_LAZY_SITE_SIGNAL || site == PANVK_G2_LAZY_SITE_END)) ||
+               ((sites & BITFIELD_BIT(21)) && site == PANVK_G2_LAZY_SITE_SIGNAL) ? false
          : (sites & BITFIELD_BIT(16)) ? lazy->fs_storage_before
                                       : lazy->fs_global_before;
 
