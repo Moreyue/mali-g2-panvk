@@ -766,6 +766,8 @@ Policy marker: biblioklept
      | 世界里，`frame_rate = unlocked`、上限 120 | 104.17 / 104.71，GPU 1593 MHz 满载 | 9.10 | 11.5 |
 
      世界里不限帧时我们才第一次受 GPU 限制，GPU 在最高频率；原厂的 GPU 只有约 210 MHz，还是在等 CPU 拷贝。标题场景以前和原厂持平（约 23 fps），是因为两边都走拷贝。
+   - 标题场景的 30 fps 是应用故意锁的：TOTK 剧情里有些动画按帧数走，超过 30 fps 就快放（TOTKDroid `runtime/nvn/objects.c` 的注释）。`LARECOMP_CUTSCENE_FPS30=0` 那两行只说明驱动的余量，不能当成建议的设置，驱动也不替应用关。
+   - 装进应用自己的驱动槽后复测（exp250，不设任何属性，不指定驱动路径，系统调频）：应用日志里由 adrenotools 载入，2144 MB 客体堆自动导入，世界里 35 个采样均值 60.00 fps、最低 59.9；标题场景 30.21 fps；dmesg 0。
 
 134. **驱动自己补帧：TOTK 世界里游戏保持 60 fps，屏幕每秒显示 120 帧**（exp242–250，chain341、343–352，2026-12-19）。开关 `PANVK_G2_FRAMEGEN`，默认关；关的时候加载器完全不动。
    - **为什么做在驱动里**：应用自带的补帧（LSFG）只有 TOTKDroid 有；放在驱动的画面提交里，用我们驱动的每个游戏都能用。原厂的硬件光流用不上：`vkCreateDataGraphPipelinesARM` 在自己的小工具里一直返回 -3（chain340，已停），而自己写的运动搜索已经够快。
