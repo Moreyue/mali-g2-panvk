@@ -2507,6 +2507,11 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
       panvk_per_arch(panvk_instr_begin_work)(i, cmdbuf,
                                              PANVK_INSTR_WORK_TYPE_CMDBUF);
 
+#if PAN_ARCH == 15
+   /* What begins the command buffer is not work of the compute subqueue. */
+   cmdbuf->state.g2_track.compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
+#endif
+
    return VK_SUCCESS;
 }
 
