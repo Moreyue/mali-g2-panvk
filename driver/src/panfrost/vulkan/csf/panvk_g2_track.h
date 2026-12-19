@@ -17,6 +17,7 @@
 #include "panvk_cmd_desc_state.h"
 #include "panvk_descriptor_set.h"
 #include "panvk_g2_trace.h"
+#include "panvk_image.h"
 #include "panvk_shader.h"
 
 #if PAN_ARCH == 15
@@ -75,14 +76,12 @@ g2_ranges_empty(const struct g2_ranges *r)
 }
 
 static inline void
-g2_ranges_move(struct g2_ranges *dst, struct g2_ranges *src)
+g2_ranges_merge(struct g2_ranges *dst, const struct g2_ranges *src)
 {
    if (src->all)
       dst->all = true;
    for (uint32_t k = 0; k < src->count; k++)
       g2_ranges_add(dst, src->r[k].lo, src->r[k].hi);
-   src->all = false;
-   src->count = 0;
 }
 
 static inline void
@@ -181,23 +180,54 @@ g2_track_shader_hits(const struct g2_ranges *w, const struct g2_ranges *a,
    return 0;
 }
 
-/* The dependency the last barriers left on subqueue x is settled: the vertex/tiler subqueue
- * waited for it. */
+/* The vertex/tiler subqueue waited for everything the barriers so far ask of it. */
 static inline void
-g2_track_settle(struct g2_track *t, unsigned x)
+g2_track_settle(struct g2_track *t)
 {
-   t->pend &= ~BITFIELD_BIT(x);
-   g2_ranges_clear(&t->w[x][0]);
-   g2_ranges_clear(&t->a[x][0]);
+   t->pend = 0;
+   for (uint32_t x = 0; x < PANVK_SUBQUEUE_COUNT; x++) {
+      g2_ranges_clear(&t->w[x][0]);
+      g2_ranges_clear(&t->a[x][0]);
+   }
 }
 
-/* A barrier makes the vertex/tiler subqueue wait for subqueue x. */
+/* A barrier makes the vertex/tiler subqueue wait for the subqueues in mask. One that is not
+ * among them may still come before it through one that is: its work so far counts as well, but
+ * stays listed as work no wait of the vertex/tiler subqueue itself has covered. */
 static inline void
-g2_track_barrier(struct g2_track *t, unsigned x)
+g2_track_barrier(struct g2_track *t, uint32_t mask)
 {
-   t->pend |= BITFIELD_BIT(x);
-   g2_ranges_move(&t->w[x][0], &t->w[x][1]);
-   g2_ranges_move(&t->a[x][0], &t->a[x][1]);
+   if (!mask)
+      return;
+   t->pend |= mask;
+   for (uint32_t x = 0; x < PANVK_SUBQUEUE_COUNT; x++) {
+      /* Slot 0 holds what render passes write (g2_track_attachment()). */
+      const bool direct = mask & BITFIELD_BIT(x ? x : PANVK_SUBQUEUE_FRAGMENT);
+
+      g2_ranges_merge(&t->w[x][0], &t->w[x][1]);
+      g2_ranges_merge(&t->a[x][0], &t->a[x][1]);
+      if (direct) {
+         g2_ranges_clear(&t->w[x][1]);
+         g2_ranges_clear(&t->a[x][1]);
+      }
+   }
+}
+
+/* Memory of an image a render pass writes: a buffer may alias it. */
+static inline void
+g2_track_attachment(struct g2_track *t, const struct vk_image *vk)
+{
+   const struct panvk_image *img = container_of(vk, struct panvk_image, vk);
+   struct g2_ranges *w = &t->w[PANVK_SUBQUEUE_VERTEX_TILER][1];
+
+   for (uint32_t p = 0; p < img->plane_count; p++) {
+      const uint64_t base = img->planes[p].plane.base;
+
+      if (!base || img->sparse.device_address)
+         w->all = true;
+      else
+         g2_ranges_add(w, base, base + img->planes[p].plane.layout.data_size_B);
+   }
 }
 
 static inline void

@@ -1663,7 +1663,7 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
       for (unsigned q = 0; q < 2; q++) {
          const unsigned long *w = &rec[q ? PANVK_G2_REC_TRACK_C : PANVK_G2_REC_TRACK_F];
 
-         panvk_g2_trace("vttrack per_s %s tex=%.0f unknown=%.0f shader=%.0f vb=%.0f ib=%.0f "
+         panvk_g2_trace("recstat vttrack per_s %s tex=%.0f unknown=%.0f shader=%.0f vb=%.0f ib=%.0f "
                         "ind=%.0f vsr=%.0f vsw=%.0f fsr=%.0f end=%.0f pass=%.0f cunk=%.0f/%.0f",
                         q ? "compute" : "frag", w[0] / secs, w[1] / secs, w[2] / secs, w[3] / secs,
                         w[4] / secs, w[5] / secs, w[6] / secs, w[7] / secs, w[8] / secs, w[9] / secs,

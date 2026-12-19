@@ -146,6 +146,7 @@ panvk_CreateBuffer(VkDevice _device, const VkBufferCreateInfo *pCreateInfo,
    if (buffer->vk.create_flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) {
       uint64_t va_range = panvk_buffer_get_sparse_size(buffer);
 
+      p_atomic_set(&device->g2_sparse_buffer_seen, 1);
       buffer->vk.device_address =
          panvk_as_alloc(device, PANVK_NO_EXEC_VA_HEAP, va_range,
                         pan_choose_gpu_va_alignment(device->kmod.vm, va_range));

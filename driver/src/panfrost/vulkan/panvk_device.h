@@ -146,6 +146,8 @@ struct panvk_device {
     * SHADER_DEVICE_ADDRESS usage was created, and once a shader with promoted words was loaded
     * (compiled or from a cache). */
    uint32_t g2_bda_buffer_seen;
+   /* A sparse buffer was created: the same memory may have two addresses (PANVK_G2_VT_TRACK). */
+   uint32_t g2_sparse_buffer_seen;
    uint32_t g2_promo_seen;
    /* PANVK_G2_BDA_WIDEN_TRACK: set once a buffer was created that can be bound both as a
     * uniform buffer and as a storage (texel) buffer. Until then a shader cannot write what a

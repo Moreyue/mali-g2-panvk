@@ -591,7 +591,8 @@ struct g2_ranges {
 
 /* Per subqueue the vertex/tiler subqueue can depend on: what it wrote (w) and touched at all (a),
  * [0] before the last barrier the vertex/tiler subqueue has to wait at, [1] since. pend: the
- * subqueues such a wait is outstanding for. */
+ * subqueues such a wait is outstanding for. Index 0, the vertex/tiler subqueue itself, holds the
+ * memory of the images render passes write. */
 struct g2_track {
    uint32_t pend;
    /* Where the compute subqueue stood after the last thing recorded on it that said what it
@@ -698,6 +699,10 @@ struct panvk_cmd_buffer {
          bool cfs_w_before, cfs_w_after, cfs_g_before, cfs_g_after;
          /* PANVK_G2_SKIP_CLEAN_SITES: the draw emitting the wait needs it anyway */
          bool keep_clean;
+         /* PANVK_G2_VT_TRACK bit 1: whoever the barrier being recorded makes wait for the
+          * vertex/tiler subqueue waits for the other two at this barrier itself, so the signal
+          * need not stand for waits the vertex/tiler subqueue has not done yet. */
+         bool vt_signal_covered;
          /* Diagnostics: a dispatch writing buffers was recorded since the vertex/tiler
           * subqueue last emitted a wait on the compute subqueue. */
          bool cs_wbuf;

@@ -395,7 +395,10 @@ panvk_per_arch(g2_vt_follow_buffers)(void)
 }
 /* PANVK_G2_VT_TRACK (debug.mesa.panvk.g2.vt.track), default 0. Follow by address what the
  * fragment and compute subqueues write, see panvk_g2_track.h. Bit 0: only count which draws
- * would still have to wait (with PANVK_G2_DIAGNOSTICS), nothing recorded changes. */
+ * would still have to wait (with PANVK_G2_DIAGNOSTICS), nothing recorded changes. Bit 1: the
+ * vertex/tiler subqueue leaves the waits of pipeline barriers (PANVK_G2_QUIET_SKIP bit 1)
+ * pending until a draw touches memory the work waited for wrote, a vertex shader reads a
+ * texture, or the command buffer ends. Needs PANVK_G2_BARRIER_SB. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_vt_track, "PANVK_G2_VT_TRACK", 0)
 
 unsigned
@@ -950,6 +953,11 @@ g2_track_check_compute(struct panvk_cmd_buffer *cmdbuf)
    struct g2_track *t = &cmdbuf->state.g2_track;
    const uintptr_t pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
 
+   /* No chunk yet: nothing has been recorded. */
+   if (!pos && !t->compute_pos &&
+       cs_cur_block(&cmdbuf->state.cs[PANVK_SUBQUEUE_COMPUTE].builder) == NULL)
+      return;
+
    if (!pos || pos != t->compute_pos) {
       g2_track_unknown(t, PANVK_SUBQUEUE_COMPUTE);
       panvk_g2_rec_stat(PANVK_G2_REC_TRACK_CUNK_OTHER);
@@ -1121,7 +1129,9 @@ panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
 
       /* The barrier's own flush may still be on its way too. */
       const uint16_t flush_sb =
-         (debug_get_option_g2_skip_clean_sites() & BITFIELD_BIT(19)) ? SB_MASK(DEFERRED_FLUSH) : 0;
+         (debug_get_option_g2_skip_clean_sites() & BITFIELD_BIT(19)) ||
+               (dst == PANVK_SUBQUEUE_VERTEX_TILER && (panvk_per_arch(g2_vt_track)() & 2))
+            ? SB_MASK(DEFERRED_FLUSH) : 0;
 
       g2_sbw_give(cmdbuf, src, dst, dev->csf.sb.all_iters_mask | flush_sb);
       panvk_g2_rec_stat(PANVK_G2_REC_SBW_ONDEMAND);
@@ -1392,6 +1402,8 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
 
    if (track)
       cmdbuf->state.g2_track.compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
+   if (i == PANVK_SUBQUEUE_VERTEX_TILER && !lazy->mask[i] && (panvk_per_arch(g2_vt_track)() & 2))
+      g2_track_settle(&cmdbuf->state.g2_track);
    lazy->suppress = suppress;
 }
 
@@ -1642,10 +1654,9 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
    const bool g2_tracking = panvk_per_arch(g2_vt_track)();
    if (g2_tracking) {
       g2_track_check_compute(cmdbuf);
-      for (uint32_t x = PANVK_SUBQUEUE_FRAGMENT; x <= PANVK_SUBQUEUE_COMPUTE; x++) {
-         if (deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask & BITFIELD_BIT(x))
-            g2_track_barrier(&cmdbuf->state.g2_track, x);
-      }
+      g2_track_barrier(&cmdbuf->state.g2_track,
+                       deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask &
+                          ~BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER));
    }
    if (cmdbuf->state.g2_lazy.owed_frag) {
       bool resolve = deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask &
@@ -1781,7 +1792,8 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
           * keeps values in scratch registers across it. */
          if ((g2_plan.defer ||
               (debug_get_option_g2_lazy_waits() && !g2_conditional_barrier)) &&
-             cmdbuf->state.g2_lazy.mask[i])
+             cmdbuf->state.g2_lazy.mask[i] &&
+             !(i == PANVK_SUBQUEUE_VERTEX_TILER && cmdbuf->state.g2_lazy.vt_signal_covered))
             panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, 0, PANVK_G2_LAZY_SITE_SIGNAL);
 
          if (debug_get_option_g2_barrier_sb()) {
@@ -1791,6 +1803,9 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
             for (uint32_t k = 0; k < PANVK_SUBQUEUE_COUNT; k++) {
                if (i == PANVK_SUBQUEUE_FRAGMENT &&
                    (debug_get_option_g2_skip_clean_sites() & BITFIELD_BIT(19)))
+                  continue;
+               /* Most of these waits never happen: the token would only pile up. */
+               if (k == PANVK_SUBQUEUE_VERTEX_TILER && (panvk_per_arch(g2_vt_track)() & 2))
                   continue;
                if (k != i && (deps.dst[k].wait_subqueue_mask & BITFIELD_BIT(i)))
                   g2_sbw_give(cmdbuf, i, k, deps.g2_signal_defer_sb[i]);
@@ -2093,6 +2108,23 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
 
    panvk_per_arch(add_cs_deps)(cmdbuf, pDependencyInfo, &deps, false);
 
+#if PAN_ARCH == 15
+   bool g2_covered = panvk_per_arch(g2_vt_track)() & 2;
+   if (g2_covered) {
+      const uint32_t iters = to_panvk_device(cmdbuf->vk.base.device)->csf.sb.all_iters_mask;
+
+      for (uint32_t k = PANVK_SUBQUEUE_FRAGMENT; k <= PANVK_SUBQUEUE_COMPUTE; k++) {
+         const uint32_t wait = deps.dst[k].wait_subqueue_mask;
+         const uint32_t other = k == PANVK_SUBQUEUE_FRAGMENT ? PANVK_SUBQUEUE_COMPUTE
+                                                             : PANVK_SUBQUEUE_FRAGMENT;
+
+         if (wait & BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER))
+            g2_covered &= (wait & BITFIELD_BIT(other)) &&
+                          (deps.src[k].wait_sb_mask & iters) == iters;
+      }
+   }
+#endif
+
    if (deps.needs_fb_barrier)
       panvk_per_arch(cmd_fb_barrier)(cmdbuf);
 
@@ -2152,9 +2184,11 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
    /* Only plain pipeline barriers defer waits; the CRC path and other callers
     * of emit_barrier record work right after it on cached builders. */
    cmdbuf->state.g2_lazy.allow = !deps.crc.count;
+   cmdbuf->state.g2_lazy.vt_signal_covered = g2_covered && !deps.crc.count;
 #endif
    panvk_per_arch(emit_barrier)(cmdbuf, deps);
 #if PAN_ARCH == 15
+   cmdbuf->state.g2_lazy.vt_signal_covered = false;
    cmdbuf->state.g2_lazy.allow = false;
 #endif
 

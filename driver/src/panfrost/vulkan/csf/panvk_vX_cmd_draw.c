@@ -5411,12 +5411,14 @@ g2_track_draw_needs(const struct panvk_cmd_buffer *cmdbuf, const struct panvk_dr
                     unsigned x)
 {
    const struct g2_track *t = &cmdbuf->state.g2_track;
-   const struct g2_ranges *w = &t->w[x][0], *a = &t->a[x][0];
+   const struct g2_ranges *w = &t->w[x][0];
+   /* What render passes write has no list of its own for reads. */
+   const struct g2_ranges *a = x ? &t->a[x][0] : w;
    const struct panvk_descriptor_state *ds = &cmdbuf->state.gfx.desc_state;
 
    if (vs->info.reads_images || cmdbuf->state.cond_render.enabled)
       return PANVK_G2_TRACK_TEX;
-   if (w->all)
+   if (w->all || p_atomic_read(&to_panvk_device(cmdbuf->vk.base.device)->g2_sparse_buffer_seen))
       return PANVK_G2_TRACK_UNKNOWN;
 
    switch (g2_track_shader_hits(w, a, ds, &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem, false)) {
@@ -5429,12 +5431,14 @@ g2_track_draw_needs(const struct panvk_cmd_buffer *cmdbuf, const struct panvk_dr
       return PANVK_G2_TRACK_NONE;
 
    /* The command stream copies uniforms for the fragment shader when it reaches the draw. */
-   if (fs) {
-      switch (g2_track_shader_hits(w, a, ds, &fs->desc_info.g2_mem, true)) {
-      case 0: break;
-      case 3: return PANVK_G2_TRACK_SHADER;
-      default: return PANVK_G2_TRACK_FS_READ;
-      }
+   const struct panvk_shader_variant *fs_var = panvk_shader_only_variant(fs);
+   for (uint32_t k = 0; fs_var && k < fs_var->fau.promo_count; k++) {
+      const struct panvk_g2_promo_run *run = &fs_var->fau.promo[k];
+      unsigned words;
+      const uint64_t addr = g2_promo_run_src_ds(cmdbuf, ds, run, &words);
+
+      if (words && g2_ranges_hit(w, addr + run->src_off, addr + run->src_off + words * 4))
+         return PANVK_G2_TRACK_FS_READ;
    }
 
    const struct vk_vertex_input_state *vi = cmdbuf->vk.dynamic_graphics_state.vi;
@@ -5461,27 +5465,52 @@ g2_track_draw_needs(const struct panvk_cmd_buffer *cmdbuf, const struct panvk_dr
    return PANVK_G2_TRACK_NONE;
 }
 
-static void
+static bool
 g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw,
               const struct panvk_shader_variant *vs, const struct panvk_shader *fs)
 {
    struct g2_track *t = &cmdbuf->state.g2_track;
 
-   u_foreach_bit(x, t->pend) {
+   bool wait = false;
+
+   for (uint32_t x = 0; t->pend && x < PANVK_SUBQUEUE_COUNT; x++) {
       const enum panvk_g2_track_why why = g2_track_draw_needs(cmdbuf, draw, vs, fs, x);
 
       if (why == PANVK_G2_TRACK_NONE) {
          panvk_g2_rec_stat(PANVK_G2_REC_TRACK_PASS);
          continue;
       }
-      panvk_g2_rec_stat((x == PANVK_SUBQUEUE_FRAGMENT ? PANVK_G2_REC_TRACK_F
-                                                      : PANVK_G2_REC_TRACK_C) + why);
-      g2_track_settle(t, x);
+      /* Images written by render passes count with the fragment subqueue. */
+      panvk_g2_rec_stat((x == PANVK_SUBQUEUE_COMPUTE ? PANVK_G2_REC_TRACK_C
+                                                     : PANVK_G2_REC_TRACK_F) + why);
+      wait = true;
    }
+   if (wait)
+      g2_track_settle(t);
 
    if (fs)
       g2_track_add_shader(&t->w[PANVK_SUBQUEUE_FRAGMENT][1], &t->a[PANVK_SUBQUEUE_FRAGMENT][1],
                           &cmdbuf->state.gfx.desc_state, &fs->desc_info.g2_mem);
+   return wait;
+}
+
+static void
+g2_track_begin_rendering(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
+{
+   for (uint32_t i = 0; i < info->colorAttachmentCount + 2; i++) {
+      const VkRenderingAttachmentInfo *att =
+         i < info->colorAttachmentCount ? &info->pColorAttachments[i]
+         : i == info->colorAttachmentCount ? info->pDepthAttachment
+                                           : info->pStencilAttachment;
+      if (!att)
+         continue;
+      VK_FROM_HANDLE(vk_image_view, view, att->imageView);
+      VK_FROM_HANDLE(vk_image_view, resolve, att->resolveImageView);
+      if (view)
+         g2_track_attachment(&cmdbuf->state.g2_track, view->image);
+      if (resolve && att->resolveMode != VK_RESOLVE_MODE_NONE)
+         g2_track_attachment(&cmdbuf->state.g2_track, resolve->image);
+   }
 }
 #endif
 
@@ -5596,8 +5625,12 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
 
       const bool vt_images = vs->info.reads_images && !(follow & 16);
 
+      const unsigned track = panvk_per_arch(g2_vt_track)();
+      const bool track_wait = track && g2_track_draw(cmdbuf, &draw, vs, get_fs(cmdbuf));
+
       if (lazy->mask[PANVK_SUBQUEUE_VERTEX_TILER] &&
-          (vt_images || vt_buffers || cmdbuf->state.cond_render.enabled)) {
+          ((track & 2) ? track_wait
+                       : vt_images || vt_buffers || cmdbuf->state.cond_render.enabled)) {
          if (panvk_g2_diagnostics) {
             panvk_g2_rec_stat(vs->info.reads_images ? PANVK_G2_REC_LAZY_VT_TEX
                               : vs->info.writes_global ? PANVK_G2_REC_LAZY_VT_VSSTORE
@@ -5616,9 +5649,6 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
                                                 PANVK_G2_LAZY_SITE_DRAW);
          lazy->keep_clean = false;
       }
-
-      if (panvk_per_arch(g2_vt_track)())
-         g2_track_draw(cmdbuf, &draw, vs, get_fs(cmdbuf));
 
       panvk_g2_rec_stat(PANVK_G2_REC_DRAW);
       if (fs_var && fs_var->info.fs.g2_no_atest) {
@@ -6041,7 +6071,7 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
 
    /* Until the pass ends, the draw path decides when the vertex/tiler
     * subqueue emits barrier waits it deferred. */
-   if (cmdbuf->state.g2_lazy.vt_any) {
+   if (cmdbuf->state.g2_lazy.vt_any && !(panvk_per_arch(g2_vt_track)() & 2)) {
       const uint32_t keep = (panvk_per_arch(g2_vt_split)() & 1)
                                ? BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT) : 0;
 
@@ -6049,6 +6079,8 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
                                              PANVK_G2_LAZY_SITE_BEGIN);
    }
    cmdbuf->state.g2_lazy.in_render = true;
+   if (panvk_per_arch(g2_vt_track)())
+      g2_track_begin_rendering(cmdbuf, pRenderingInfo);
 #endif
    if (panvk_g2_diagnostics) {
       const VkRenderingAttachmentInfo *c0 =

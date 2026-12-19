@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# chain321 (exp231, TOTK 238.74 MHz, DDR 2750): PANVK_G2_VT_TRACK=1, count only: which draws would still have to wait for the
+# chain321 (exp232, TOTK 238.74 MHz, DDR 2750): PANVK_G2_VT_TRACK=1, count only: which draws would still have to wait for the
 # fragment / compute subqueue if waits followed the memory they touch, and why. One warm-up and one diagnostic round
-# (2.69 section 132). usage: sh chain321.sh exp231
+# (2.69 section 132). usage: sh chain321.sh exp232 (exp231 printed nothing: its line had a prefix the trace filter drops)
 VT=debug.mesa.panvk.g2.vt.track
 CK=debug.mesa.panvk.g2.skip.clean.sites
 VS=debug.mesa.panvk.g2.idvs.stage; FF=debug.mesa.panvk.g2.finish.noflush; SP=debug.mesa.panvk.g2.barrier.skip.pairs; NG=debug.mesa.panvk.g2.skip.noglobal; PT=debug.mesa.panvk.g2.sbw.partial; PR=debug.mesa.panvk.g2.promo.reuse
@@ -70,6 +70,6 @@ F=238740000
 one $F w0 $BS
 : > $EV; chmod 666 $EV
 one $F dk $BS:$VT=1:$DG=1:$TA=9999
-grep -a -E "vttrack|recstat|bufwstat" $EV | grep -a -v -E "memsync|memmap" | sed 's/^PANVK_G2_V1 pid=[0-9]* tid=[0-9]* //' | tail -40 | cut -c1-760 > $C/dk-diag.txt
-tail -10 $C/dk-diag.txt
+grep -a -E "recstat|bufwstat" $EV | grep -a -v -E "memsync|memmap" | sed 's/^PANVK_G2_V1 pid=[0-9]* tid=[0-9]* //' | tail -40 | cut -c1-760 > $C/dk-diag.txt
+grep vttrack $C/dk-diag.txt
 rm -f $EV
