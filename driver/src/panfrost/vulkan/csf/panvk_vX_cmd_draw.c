@@ -5504,9 +5504,13 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
       const struct panvk_shader_variant *fs_var =
          panvk_shader_only_variant(get_fs(cmdbuf));
 
+      const bool vt_buffers =
+         panvk_per_arch(g2_vt_follow_buffers)()
+            ? lazy->fs_storage_before && (vs->info.uses_global || vs->info.writes_global)
+            : vs->info.writes_global || lazy->fs_storage_before;
+
       if (lazy->mask[PANVK_SUBQUEUE_VERTEX_TILER] &&
-          (vs->info.reads_images || vs->info.writes_global ||
-           lazy->fs_storage_before || cmdbuf->state.cond_render.enabled)) {
+          (vs->info.reads_images || vt_buffers || cmdbuf->state.cond_render.enabled)) {
          if (panvk_g2_diagnostics) {
             panvk_g2_rec_stat(vs->info.reads_images ? PANVK_G2_REC_LAZY_VT_TEX
                               : vs->info.writes_global ? PANVK_G2_REC_LAZY_VT_VSSTORE

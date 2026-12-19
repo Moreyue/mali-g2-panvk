@@ -369,8 +369,18 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_idvs_stage, "PANVK_G2_IDVS_STAGE", 0)
 /* Measurement only, not safe: a deferred vertex/tiler (bit = site) or compute (bit = 8 + site)
  * wait on the fragment subqueue is dropped instead of emitted at the sites set here
  * (enum panvk_g2_lazy_site) when no fragment shader recorded before it touched global memory.
- * Draws whose vertex shader reads textures and conditional rendering keep it (2.69 §87). */
+ * Draws whose vertex shader reads textures and conditional rendering keep it (2.69 §87).
+ * Bit 16: the vertex/tiler half asks for fragment shaders that wrote global memory instead, and a
+ * draw leaves the wait deferred unless its vertex shader touches global memory too (the ceiling of
+ * following buffers by address, vertex, index and uniform buffers taken as never written by the
+ * GPU). Bit 17: signals and the end of the command buffer drop it in any case (2.69 §132). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_clean_sites, "PANVK_G2_SKIP_CLEAN_SITES", 0)
+
+bool
+panvk_per_arch(g2_vt_follow_buffers)(void)
+{
+   return debug_get_option_g2_skip_clean_sites() & BITFIELD_BIT(16);
+}
 /* PANVK_G2_BARRIER_SB (debug.mesa.panvk.g2.barrier.sb), default 3, 0 turns it off. N > 0: a subqueue
  * that has to wait for another one at a barrier takes a token from a shared scoreboard entry
  * instead of waiting on the other's sync object, the way the vendor driver orders its queues
@@ -1170,9 +1180,14 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
        (i == PANVK_SUBQUEUE_VERTEX_TILER || i == PANVK_SUBQUEUE_COMPUTE)) {
       const bool vt = i == PANVK_SUBQUEUE_VERTEX_TILER;
       const unsigned bit = (vt ? 0 : 8) + MIN2(site, PANVK_G2_LAZY_SITE_OTHER);
+      const uint32_t sites = debug_get_option_g2_skip_clean_sites();
+      const bool vt_dirty =
+         (sites & BITFIELD_BIT(17)) &&
+               (site == PANVK_G2_LAZY_SITE_SIGNAL || site == PANVK_G2_LAZY_SITE_END) ? false
+         : (sites & BITFIELD_BIT(16)) ? lazy->fs_storage_before
+                                      : lazy->fs_global_before;
 
-      if ((debug_get_option_g2_skip_clean_sites() & BITFIELD_BIT(bit)) &&
-          (vt ? !lazy->fs_global_before : !lazy->cfs_g_before)) {
+      if ((sites & BITFIELD_BIT(bit)) && (vt ? !vt_dirty : !lazy->cfs_g_before)) {
          lazy->mask[i] &= ~frag_bit;
          panvk_g2_rec_stat(PANVK_G2_REC_CLEAN_DROP + (vt ? 0 : 1));
          if (vt) {
