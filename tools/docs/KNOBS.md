@@ -122,7 +122,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_SKIP_VARY` | 0 | **只测量**：丢掉有片元 shader、每顶点 generic varying 不少于 N 字节的 draw（2.69 §125） |
 | `PAN_G2_LINK_VARY` 位 1 | **开**（exp221） | v15：VS 和 FS 一起编译时用 `nir_opt_varyings` 删掉没用的和常量的 varying，再按分量打包（位 0 是旧的只删不打包）。tiler 迭代器 −10.5%，片元 +4.4%，`GPU_ACTIVE` +1.4%（2.69 §125） |
 | `PANVK_G2_EARLY_VS` | **8192**（exp221） | N：顶点 shader 二进制不少于 N 字节、有片元 shader 的 draw，`VARY_SIZE` 至少报 96，硬件就不延迟它的 varying 着色；0 关。和 `PAN_G2_LINK_VARY` 位 1 一起：TOTK 每三角形 `GPU_ACTIVE` −2.0%，LOR −4.0%；TOTK 只开打包会慢 1.4%，收益几乎都来自这个开关（2.69 §126） |
-| `PANVK_G2_BARRIER_SKIP_PAIRS` | 0 | **不安全，只测量**。第 i*3+j 位：子队列 i 不再等 j（0 VT、1 FRAG、2 计算）（2.4）。exp203 之前，IRD 延后片元信号的屏障里会连带删掉其他等片元队列的边（2.69 §97）。130（两条一起去）TOTK 每三角形 `GPU_ACTIVE` −10%，2 或 128 单去各 −1–2%（§98）；6（VT←FRAG 加 VT←COMPUTE）同样 −10%（§100） |
+| `PANVK_G2_BARRIER_SKIP_PAIRS` | 0 | **不安全，只测量**。第 i*3+j 位：子队列 i 不再等 j（0 VT、1 FRAG、2 计算）（2.4）。exp203 之前，IRD 延后片元信号的屏障里会连带删掉其他等片元队列的边（2.69 §97）。130（两条一起去）TOTK 每三角形 `GPU_ACTIVE` −10%，2 或 128 单去各 −1–2%（§98）；6（VT←FRAG 加 VT←COMPUTE）同样 −10%（§100）。exp227 之前单用 4 时 VT 仍有传递来的等计算队列（§132） |
 | `PANVK_G2_FINISH_NOFLUSH` | **1**（exp209 起；exp203 加，原 0） | 1：kbase 上命令缓冲结束时不再做 L2/LSC clean（提交末尾已有 clean+invalidate）。TOTK 每帧 `CACHE_FLUSH_CYCLES` 240k → 176k，`GPU_ACTIVE` 不变（2.69 §98）；exp209 起和其他几项一起作为默认，叠加每三角形 `GPU_ACTIVE` −1.9%（2.69 §108） |
 | `PANVK_G2_IDVS_STAGE` | 0（exp203） | `RUN_IDVS2.stage` 字段；原厂是 2（Vertex）。TOTK 无作用（2.69 §98） |
 | `PANVK_G2_PROMO_REUSE` | **1**（exp209 起；exp203 加，原 0） | 1：push uniform 不脏、shader 和提升字的源都相同、中间没有依赖时，沿用上一个 draw 的 uniform 块，不再重拷提升字。TOTK `LSU_ACTIVE` −10%，`GPU_ACTIVE` 在噪声内；命中约 13%（2.69 §98、§99）；exp209 起和其他几项一起作为默认，叠加每三角形 `GPU_ACTIVE` −1.9%（2.69 §108） |

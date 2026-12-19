@@ -1383,6 +1383,9 @@ g2_quiet_need(const __typeof__(((struct panvk_cmd_buffer *)0)->state.g2_quiet) *
 {
    if (x == i || point <= 0 || q->waited[i][x] >= point)
       return;
+   /* Nor through a third subqueue, or the pair is not really gone (2.69 §132). */
+   if (debug_get_option_g2_barrier_skip_pairs() & BITFIELD_BIT(i * 3 + x))
+      return;
    /* It signals now and i waits for that newer point anyway. */
    if (deps->dst[i].wait_subqueue_mask & BITFIELD_BIT(x))
       return;
