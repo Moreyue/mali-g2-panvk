@@ -724,3 +724,19 @@ Policy marker: biblioklept
    - chain328（标题，解锁，`sgtotk/c328`）：979.2 MHz、DDR 9600，我们 45.43 / 45.41 fps，原厂 42.75 / 42.12（我们 +7%），每千三角形 `GPU_ACTIVE` +0.7%，GPU 只忙约 44%。系统调频解锁后我们 23.56 / 23.34，原厂 23.09 / 22.52，和不解锁一样：系统把 GPU 放在 300–400 MHz、L3 417.8 MHz，`user_freq` 一直是 0（SchedGenius 没接管）。
    - chain329（exp236，系统调频，`sgtotk/c329`）：`PANVK_KBASE_FRAME_FENCE_DONE=1` 没有作用，解锁 23.8 / 23.3 对 23.0 / 22.6，不解锁 23.0 / 22.8 对 23.0 / 23.2，`user_freq` 仍是 0。
    - 游戏内用 `tools/device/totkworld.sh` 测：直接读平板上的测试存档，约 33 秒进到山洞场景，站着不动采样。chain330（exp236，系统调频）只看了一轮：约 1370 draw/帧，每帧应用用 CPU 搬约 65 MB，GPU 只忙约 41%。
+   - chain331（exp236，`sgtotk/c331`，世界里站着不动）：系统调频下我们 6.18 / 6.08 fps，原厂 6.31；GPU 979.2 MHz 加 DDR 9600 下我们 14.29，原厂 15.73。原厂的“导入”轮（j1 6.83）其实仍是拷贝模式，应用日志是 `guest heap import failed (2144 MB)`。
+   - chain332（exp236，系统调频，`sgtotk/c332`）：`LARECOMP_UCLAMP_MIN=1024` 没用（6.37 对 6.33）；`LARECOMP_RENDER_BIG=1` 没生效，应用每秒会重设一次亲和性，要同时设 `LARECOMP_FOLLOW_CLOCK=0`。
+   - 线程采样（`tools/device/worldprof.sh`，`c332/p1`）：渲染线程约 86% 忙，72% 的时间在 `libmain.so` 的一个三方合并循环（GPU 写过的内存每次 8 字节和快照比较，再写回客体内存），16% 在 `memmove`，我们的驱动只占 3.6%；IPC 0.5，绝大多数是等内存的停顿。也就是说约 85% 的时间在搬数据，原因是游戏的客体堆要在 CPU 和 GPU 之间来回拷贝。
+   - 去掉拷贝要让 GPU 直接用客体堆：`VK_EXT_external_memory_host`。原厂 r56p0 虽然列出这个扩展，但主机指针能用的内存类型（0x2）和缓冲能用的（0x4100）没有交集，所以应用的导入在原厂驱动上必定失败；内核本身接受 2144 MB 的导入（用 `libtrace_ioctl.so` 抓原厂的 ioctl 得到参数）。
+   - exp239 在 kbase 上实现这个扩展（用户内存导入加 sticky 映射），由 `PANVK_G2_HOST_IMPORT` 控制。`vulkan_hostimport` 16、512、2144 MB 全部 0 错；2144 MB 第一次导入约 1.2 s，再次约 0.5 s。
+   - chain333（exp239，系统调频，`sgtotk/c333`，dmesg 0，已还原）：
+
+     | 组 | fps 均值 | GPU 平均频率 | 渲染线程 | 每帧上传 |
+     | --- | --- | --- | --- | --- |
+     | b1 拷贝（默认） | 8.79 | 282 MHz | 80% | 约 65 MB |
+     | r1 拷贝，线程绑快核 | 10.32 | 307 MHz | 79% | 约 65 MB |
+     | v1 原厂 | 7.32 | 276 MHz | 86% | 约 70 MB |
+     | m1 导入 | **60.00**（最低 60.00） | 966 MHz | 55% | 约 1.2 MB |
+     | n1 导入，线程绑快核 | 60.00 | 966 MHz | 52% | 约 1.2 MB |
+
+   - 60 fps 是游戏设置里的上限（`frame_rate = 60`），真实上限更高。收益来自应用不再用 CPU 搬数据，不是 GPU 变快。
