@@ -58,6 +58,9 @@ struct panvk_physical_device {
       const struct pan_format *all;
    } formats;
 
+   /* PANVK_G2_HOST_IMPORT, or the application's default when it is not set. */
+   uint32_t g2_host_import;
+
    char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
    uint8_t cache_uuid[VK_UUID_SIZE];
 

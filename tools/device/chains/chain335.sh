@@ -60,7 +60,7 @@ done
 echo "== TOTK world"
 timeout 30 am force-stop com.totkrecompandroid
 w() { # knob label tag [env]
-  k=$1; shift; [ -n "$k" ] && setprop $HI $k
+  kn=$1; shift; [ -n "$kn" ] && setprop $HI $kn
   sh $R/totkworld.sh gov $1 $2 $C $3
   echo "$1 faults $(faults) $(grep -o -E 'guest heap import[^:]*: [0-9]+ MB|guest heap import failed|external memory host [a-z ]*' $C/$1.log | sort -u | tr '\n' ';') $(grep '\[vk\] t=' $C/$1.log | tail -4 | head -1 | cut -c1-200)"
   for p in $ALL; do setprop $p ""; done

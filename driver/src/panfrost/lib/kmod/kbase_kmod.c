@@ -39,6 +39,7 @@
 
 #include "drm-uapi/drm.h"
 #include "drm-uapi/panthor_drm.h"
+#include "util/cache_ops.h"
 #include "util/macros.h"
 #include "util/os_file.h"
 #include "util/os_mman.h"
@@ -321,8 +322,8 @@ struct kbase_kmod_bo {
     * the allocation's. NULL for an executable one, whose address comes from the kernel. */
    void *anchor;
    bool exec;
-   /* Pages of the process (kbase_kmod_bo_import_host_ptr): the anchor only reserves the GPU VA. */
-   bool user_pages;
+   /* Pages of the process (kbase_kmod_bo_import_host_ptr), NULL otherwise: the anchor only reserves the GPU VA. */
+   void *user_pages;
    /* The dma-buf behind an exportable or imported BO, owned by the BO, so it can be handed out
     * again (kbase memory of its own has none). -1 when there is none. */
    int dmabuf;
@@ -698,6 +699,15 @@ kbase_alloc_exportable(struct pan_kmod_dev *dev, struct kbase_kmod_bo *bo, uint6
    return &bo->base;
 }
 
+/* A cookie that was never mapped: the region behind it would stay until the context closes. */
+static void
+kbase_drop_cookie(struct pan_kmod_dev *dev, uint64_t cookie)
+{
+   struct kbase_ioctl_mem_free req = {.gpu_addr = cookie};
+   if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_FREE, &req))
+      mesa_loge("kbase: MEM_FREE of the cookie 0x%" PRIx64 " failed (err=%d)", cookie, errno);
+}
+
 static struct pan_kmod_bo *
 kbase_kmod_bo_alloc(struct pan_kmod_dev *dev, struct pan_kmod_vm *exclusive_vm, uint64_t size,
                     uint32_t flags)
@@ -793,6 +803,7 @@ allocated:
       if (anchor == MAP_FAILED) {
          mesa_loge("kbase: could not map the anchor for cookie 0x%" PRIx64 " (err=%d)",
                    (uint64_t)req.out.gpu_va, errno);
+         kbase_drop_cookie(dev, req.out.gpu_va);
          pan_kmod_dev_free(dev, bo);
          return NULL;
       }
@@ -832,8 +843,12 @@ kbase_kmod_bo_free(struct pan_kmod_bo *bo)
       if (pan_kmod_ioctl(bo->dev->fd, KBASE_IOCTL_MEM_FREE, &req))
          mesa_loge("kbase: MEM_FREE(0x%" PRIx64 ") failed (err=%d)", kbase_bo->gpu_va, errno);
    } else if (kbase_bo->anchor) {
-      if (kbase_bo->user_pages)
+      if (kbase_bo->user_pages) {
+         /* kbase ends the DMA mapping with a sync for the CPU, which throws away what the CPU caches hold of these
+          * pages. The memory stays the application's: write it back first. */
+         util_flush_range(kbase_bo->user_pages, bo->size);
          kbase_sticky_resource(bo->dev, kbase_bo->gpu_va, false);
+      }
       /* Dropping the anchor IS the free for a SAME_VA region. MEM_FREE refuses these. */
       if (munmap(kbase_bo->anchor, bo->size))
          mesa_loge("kbase: releasing the anchor at %p failed (err=%d)", kbase_bo->anchor, errno);
@@ -1027,6 +1042,7 @@ kbase_kmod_bo_import_host_ptr(struct pan_kmod_dev *dev, void *ptr, uint64_t size
    if (anchor == MAP_FAILED) {
       mesa_loge("kbase: could not map the host memory cookie 0x%" PRIx64 " (err=%d)",
                 (uint64_t)req.out.gpu_va, errno);
+      kbase_drop_cookie(dev, req.out.gpu_va);
       goto err_free;
    }
 
@@ -1036,7 +1052,7 @@ kbase_kmod_bo_import_host_ptr(struct pan_kmod_dev *dev, void *ptr, uint64_t size
    }
 
    bo->exec = false;
-   bo->user_pages = true;
+   bo->user_pages = ptr;
    bo->anchor = anchor;
    bo->gpu_va = (uint64_t)(uintptr_t)anchor;
    bo->dmabuf = -1;

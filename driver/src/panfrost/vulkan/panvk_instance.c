@@ -272,39 +272,6 @@ panvk_init_dri_options(struct panvk_instance *instance)
                            });
 }
 
-/* Bit 0: offer VK_EXT_external_memory_host where the kernel side can import host memory. Bit 1: do not offer
- * VK_EXT_map_memory_placed: kbase maps its memory only at addresses of its own choice, and TOTKDroid prefers a placed
- * heap over an imported one. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_host_import, "PANVK_G2_HOST_IMPORT", -1)
-
-static bool
-panvk_process_is(const char *name)
-{
-   /* The package name on Android, where getprogname() may still be app_process64. */
-   char cmd[128] = {0};
-   FILE *f = fopen("/proc/self/cmdline", "re");
-   if (!f)
-      return false;
-   size_t n = fread(cmd, 1, sizeof(cmd) - 1, f);
-   fclose(f);
-   return n && !strcmp(cmd, name);
-}
-
-static void
-panvk_init_host_import(struct panvk_instance *instance)
-{
-   int64_t knob = debug_get_option_g2_host_import();
-   instance->g2_host_import = MAX2(knob, 0);
-
-   /* TOTKDroid copies the guest heap back and forth on one CPU thread unless it can import it (6 fps in the world, 60
-    * with the import). It leaves the import alone on every Mali-G2-Ultra because Arm's driver offers no memory type that
-    * fits, so ask for it the way its own switch does. The switch set to 0 by the user stays. */
-   if (knob < 0 && panvk_process_is("com.totkrecompandroid")) {
-      instance->g2_host_import = 3;
-      setenv("LARECOMP_VK_HOST_IMPORT", "1", 0);
-   }
-}
-
 VKAPI_ATTR VkResult VKAPI_CALL
 panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
                      const VkAllocationCallbacks *pAllocator,
@@ -352,7 +319,6 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
    }
 
    panvk_init_dri_options(instance);
-   panvk_init_host_import(instance);
 
    instance->kmod.allocator = (struct pan_kmod_allocator){
       .zalloc = panvk_kmod_zalloc,

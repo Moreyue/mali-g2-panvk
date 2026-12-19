@@ -5,12 +5,17 @@
  * Each round: the CPU writes the first half and cleans it, the GPU copies it to the second half (in two pieces), the CPU
  * cleans and invalidates the second half and compares. Round 0 runs on pages touched before the import only by reads,
  * the last one after a second import of the same range (the app re-imports when the heap grows).
+ * Then the free: the CPU writes 1 MiB of an import and the import is freed with the lines still dirty; the kernel ends its
+ * DMA mapping with a cache invalidate. DIRTY counts what was lost (a failure). RACE does the same with a thread that keeps
+ * writing during the free, which a driver cannot protect; it is only reported.
  * Run it under "strace -f -e trace=ioctl,mmap,munmap" to see what the driver asks of the kernel.
  */
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include <hardware/hwvulkan.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +51,24 @@ cache_clean_inv(const void *at, size_t size)
    for (uintptr_t p = (uintptr_t)at & ~63ull; p < (uintptr_t)at + size; p += 64)
       __asm__ volatile("dc civac, %0" :: "r"(p) : "memory");
    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+#define DIRTY_SIZE (1u << 20)
+static atomic_int race_stop;
+static unsigned race_lost;
+
+/* Every word it wrote must still be there on the next pass. */
+static void *
+race_thread(void *arg)
+{
+   volatile uint32_t *at = arg;
+   for (uint32_t v = 1; !atomic_load_explicit(&race_stop, memory_order_relaxed); v++) {
+      for (size_t i = 0; i < DIRTY_SIZE / 4; i += 16) {
+         if (v > 1 && at[i] != v - 1) race_lost++;
+         at[i] = v;
+      }
+   }
+   return NULL;
 }
 
 int
@@ -245,6 +268,35 @@ main(int argc, char **argv)
    }
    vkDestroyBuffer(device, buffer, NULL);
    vkFreeMemory(device, memory, NULL);
+
+   for (int race = 0; race < 2; race++) {
+      VkMemoryHostPointerPropertiesEXT mhp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+      CHECK(host_props(device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host, &mhp));
+      VkImportMemoryHostPointerInfoEXT imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+         .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, .pHostPointer = host};
+      VkMemoryAllocateInfo mai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &imp,
+         .allocationSize = DIRTY_SIZE, .memoryTypeIndex = (uint32_t)__builtin_ctz(mhp.memoryTypeBits)};
+      uint32_t *at = (uint32_t *)host;
+      pthread_t thread;
+      if (race && pthread_create(&thread, NULL, race_thread, at)) return 1;
+      unsigned lost = 0;
+      for (uint32_t k = 1; k <= 200; k++) {
+         CHECK(vkAllocateMemory(device, &mai, NULL, &memory));
+         if (!race)
+            for (size_t i = 0; i < DIRTY_SIZE / 4; i++) at[i] = k * 0x01000193u + (uint32_t)i;
+         vkFreeMemory(device, memory, NULL);
+         if (!race)
+            for (size_t i = 0; i < DIRTY_SIZE / 4; i++) lost += at[i] != k * 0x01000193u + (uint32_t)i;
+      }
+      if (race) {
+         atomic_store(&race_stop, 1);
+         pthread_join(thread, NULL);
+         printf("RACE lost %u\n", race_lost);
+      } else {
+         printf("DIRTY 200 frees, words lost %u%s\n", lost, lost ? " BAD" : "");
+         bad += lost != 0;
+      }
+   }
    vkDestroyCommandPool(device, pool, NULL);
    vkDestroyDevice(device, NULL);
    vkDestroyInstance(instance, NULL);

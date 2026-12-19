@@ -12,6 +12,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -430,6 +431,44 @@ panvk_physical_device_finish(struct panvk_physical_device *device)
    vk_physical_device_finish(&device->vk);
 }
 
+/* Bit 0: offer VK_EXT_external_memory_host where the kernel side can import host memory. Bit 1: do not offer
+ * VK_EXT_map_memory_placed: kbase maps its memory only at addresses of its own choice, and TOTKDroid prefers a placed
+ * heap over an imported one. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_host_import, "PANVK_G2_HOST_IMPORT", -1)
+
+static bool
+panvk_process_is(const char *name)
+{
+   /* The package name on Android, where getprogname() may still be app_process64. */
+   char cmd[128] = {0};
+   FILE *f = fopen("/proc/self/cmdline", "re");
+   if (!f)
+      return false;
+   size_t n = fread(cmd, 1, sizeof(cmd) - 1, f);
+   fclose(f);
+   return n && !strcmp(cmd, name);
+}
+
+static void
+panvk_init_host_import(struct panvk_physical_device *device, unsigned arch)
+{
+   int64_t knob = debug_get_option_g2_host_import();
+   uint64_t ram;
+
+   device->g2_host_import = MAX2(knob, 0);
+
+   /* TOTKDroid copies the guest heap back and forth on one CPU thread unless it can import it (8 fps in the world, 60
+    * with the import). It leaves the import alone on every Mali-G2-Ultra because Arm's driver offers no memory type that
+    * fits, so ask for it the way its own switch does. The switch set to 0 by the user stays. The import pins all of the
+    * heap, 2.1 GB: not on less memory than the application itself asks for. */
+   if (knob < 0 && arch == 15 && device->kmod.dev->props.can_import_host_ptr &&
+       os_get_total_physical_memory(&ram) && ram >= 7ull << 30 &&
+       panvk_process_is("com.totkrecompandroid")) {
+      device->g2_host_import = 3;
+      setenv("LARECOMP_VK_HOST_IMPORT", "1", 0);
+   }
+}
+
 VkResult
 panvk_physical_device_init(struct panvk_physical_device *device,
                            struct panvk_instance *instance,
@@ -528,6 +567,8 @@ panvk_physical_device_init(struct panvk_physical_device *device,
             debug_get_num_option("PANVK_G2_TILER_INITIAL_CHUNKS", 5);
       }
    }
+
+   panvk_init_host_import(device, arch);
 
    if (arch != 10)
       vk_warn_non_conformant_implementation("panvk");

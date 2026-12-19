@@ -5418,7 +5418,8 @@ g2_track_draw_needs(const struct panvk_cmd_buffer *cmdbuf, const struct panvk_dr
 
    if (vs->info.reads_images || cmdbuf->state.cond_render.enabled)
       return PANVK_G2_TRACK_TEX;
-   if (w->all || p_atomic_read(&to_panvk_device(cmdbuf->vk.base.device)->g2_sparse_buffer_seen))
+   const struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   if (w->all || p_atomic_read(&dev->g2_sparse_buffer_seen) || p_atomic_read(&dev->g2_host_imports) > 1)
       return PANVK_G2_TRACK_UNKNOWN;
 
    switch (g2_track_shader_hits(w, a, ds, &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem, false)) {

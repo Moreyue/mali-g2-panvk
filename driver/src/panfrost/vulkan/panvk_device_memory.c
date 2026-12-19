@@ -116,10 +116,7 @@ panvk_AllocateMemory(VkDevice _device,
          goto err_destroy_mem;
       }
 
-      /* Two imports may cover the same pages at two GPU addresses: nothing that compares
-       * addresses may trust them from now on. */
-      if (p_atomic_inc_return(&device->g2_host_imports) > 1)
-         p_atomic_set(&device->g2_sparse_buffer_seen, 1);
+      p_atomic_inc(&device->g2_host_imports);
       mesa_logi("panvk g2: host memory %p, %" PRIu64 " MiB imported", mem->vk.host_ptr,
                 (uint64_t)pAllocateInfo->allocationSize >> 20);
    } else {
@@ -215,7 +212,7 @@ panvk_AllocateMemory(VkDevice _device,
    }
 
    if (device->debug.decode_ctx) {
-      if (PANVK_DEBUG(DUMP) || PANVK_DEBUG(TRACE)) {
+      if (!mem->vk.host_ptr && (PANVK_DEBUG(DUMP) || PANVK_DEBUG(TRACE))) {
          void *cpu =
             pan_kmod_bo_mmap(mem->bo, PROT_READ | PROT_WRITE, MAP_SHARED, NULL);
          if (cpu != MAP_FAILED)
@@ -226,8 +223,8 @@ panvk_AllocateMemory(VkDevice _device,
       }
 
       pandecode_inject_mmap(device->debug.decode_ctx, mem->addr.dev,
-                            mem->debug.host_mapping, pan_kmod_bo_size(mem->bo),
-                            NULL);
+                            mem->vk.host_ptr ?: mem->debug.host_mapping,
+                            pan_kmod_bo_size(mem->bo), NULL);
    }
 
    panvk_memory_emit_report(device, mem, pAllocateInfo, VK_SUCCESS);
