@@ -132,7 +132,10 @@ panvk_CreateBuffer(VkDevice _device, const VkBufferCreateInfo *pCreateInfo,
 
    const VkExternalMemoryBufferCreateInfo *ext =
       vk_find_struct_const(pCreateInfo->pNext, EXTERNAL_MEMORY_BUFFER_CREATE_INFO);
-   if (ext && ext->handleTypes && !p_atomic_xchg(&device->g2_sparse_buffer_seen, 1))
+   /* Host memory has one GPU address unless it is imported twice, which AllocateMemory sees. */
+   if (ext &&
+       (ext->handleTypes & ~VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT) &&
+       !p_atomic_xchg(&device->g2_sparse_buffer_seen, 1))
       mesa_logi("panvk g2: first buffer for external memory, size %llu usage %#llx",
                 (unsigned long long)buffer->vk.size, (unsigned long long)buffer->vk.usage);
 

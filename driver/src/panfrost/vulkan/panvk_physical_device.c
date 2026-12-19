@@ -1935,6 +1935,23 @@ panvk_GetPhysicalDeviceExternalBufferProperties(
       return;
    }
 
+   /* Host memory can only come in, and only as host memory. */
+   if (pExternalBufferInfo->handleType ==
+       VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT) {
+      VK_FROM_HANDLE(panvk_physical_device, pdev, physicalDevice);
+
+      pExternalBufferProperties->externalMemoryProperties =
+         (VkExternalMemoryProperties){
+            .externalMemoryFeatures =
+               pdev->vk.supported_extensions.EXT_external_memory_host
+                  ? VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT
+                  : 0,
+            .compatibleHandleTypes =
+               VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+         };
+      return;
+   }
+
    const VkExternalMemoryHandleTypeFlags supported_handle_types =
       VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT |
       VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;

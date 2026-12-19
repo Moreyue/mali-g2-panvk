@@ -108,6 +108,20 @@ panvk_AllocateMemory(VkDevice _device,
          result = panvk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
          goto err_destroy_mem;
       }
+   } else if (mem->vk.host_ptr) {
+      mem->bo = pan_kmod_bo_import_host_ptr(device->kmod.dev, mem->vk.host_ptr,
+                                            pAllocateInfo->allocationSize);
+      if (!mem->bo) {
+         result = panvk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+         goto err_destroy_mem;
+      }
+
+      /* Two imports may cover the same pages at two GPU addresses: nothing that compares
+       * addresses may trust them from now on. */
+      if (p_atomic_inc_return(&device->g2_host_imports) > 1)
+         p_atomic_set(&device->g2_sparse_buffer_seen, 1);
+      mesa_logi("panvk g2: host memory %p, %" PRIu64 " MiB imported", mem->vk.host_ptr,
+                (uint64_t)pAllocateInfo->allocationSize >> 20);
    } else {
       uint32_t bo_flags = 0;
 
@@ -245,6 +259,8 @@ err_return_va:
    }
 
 err_put_bo:
+   if (mem->vk.host_ptr)
+      p_atomic_dec(&device->g2_host_imports);
    pan_kmod_bo_put(mem->bo);
 
 err_destroy_mem:
@@ -286,7 +302,9 @@ panvk_FreeMemory(VkDevice _device, VkDeviceMemory _mem,
          os_munmap(mem->debug.host_mapping, pan_kmod_bo_size(mem->bo));
    }
 
-   if (mem->addr.host) {
+   if (mem->vk.host_ptr) {
+      p_atomic_dec(&device->g2_host_imports);
+   } else if (mem->addr.host) {
       ASSERTED int ret = os_munmap(mem->addr.host, pan_kmod_bo_size(mem->bo));
       assert(!ret);
    }
@@ -357,6 +375,13 @@ panvk_MapMemory2KHR(VkDevice _device, const VkMemoryMapInfoKHR *pMemoryMapInfo,
       return panvk_errorf(device, VK_ERROR_MEMORY_MAP_FAILED,
                           "Memory object already mapped.");
 
+   /* Imported host memory is mapped where the application has it. */
+   if (mem->vk.host_ptr) {
+      mem->addr.host = mem->vk.host_ptr;
+      *ppData = (char *)mem->addr.host + offset;
+      return VK_SUCCESS;
+   }
+
    void *host_addr = NULL;
    int map_flags = MAP_SHARED;
 
@@ -393,6 +418,11 @@ panvk_UnmapMemory2KHR(VkDevice _device,
 {
    VK_FROM_HANDLE(panvk_device, device, _device);
    VK_FROM_HANDLE(panvk_device_memory, mem, pMemoryUnmapInfo->memory);
+
+   if (mem->vk.host_ptr) {
+      mem->addr.host = NULL;
+      return VK_SUCCESS;
+   }
 
    if (pMemoryUnmapInfo->flags & VK_MEMORY_UNMAP_RESERVE_BIT_EXT) {
       void *reserved =
@@ -527,6 +557,31 @@ panvk_GetMemoryFdPropertiesKHR(VkDevice _device,
    }
 
    pan_kmod_bo_put(bo);
+   return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+panvk_GetMemoryHostPointerPropertiesEXT(
+   VkDevice _device, VkExternalMemoryHandleTypeFlagBits handleType,
+   const void *pHostPointer,
+   VkMemoryHostPointerPropertiesEXT *pMemoryHostPointerProperties)
+{
+   VK_FROM_HANDLE(panvk_device, device, _device);
+   const struct panvk_physical_device *phys_dev =
+      to_panvk_physical_device(device->vk.physical);
+
+   pMemoryHostPointerProperties->memoryTypeBits = 0;
+   if (handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
+   /* The process has the pages mapped cacheable: only the cached types tell the truth about
+    * them. Without IO coherency that type is not HOST_COHERENT. */
+   for (uint32_t i = 0; i < phys_dev->memory.type_count; i++) {
+      if (phys_dev->memory.types[i].propertyFlags &
+          VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
+         pMemoryHostPointerProperties->memoryTypeBits |= BITFIELD_BIT(i);
+   }
+
    return VK_SUCCESS;
 }
 

@@ -199,6 +199,24 @@ union kbase_ioctl_mem_import {
 };
 #define KBASE_IOCTL_MEM_IMPORT _IOWR(KBASE_IOCTL_TYPE, 22, union kbase_ioctl_mem_import)
 #define BASE_MEM_IMPORT_TYPE_UMM 2
+/* Pages of the process itself: phandle points at this. The GPU side is not coherent with the CPU
+ * here, so kbase only records the range at import; the pages are pinned and mapped on the GPU by
+ * STICKY_RESOURCE_MAP, until STICKY_RESOURCE_UNMAP or the end of the context. Traced from the
+ * vendor driver (r56p0, tools/vulkan_hostimport.c under libtrace_ioctl): flags 0x180f, the cookie
+ * mapped for the GPU VA, then one sticky resource. */
+#define BASE_MEM_IMPORT_TYPE_USER_BUFFER 3
+struct base_mem_import_user_buffer {
+   uint64_t ptr;
+   uint64_t length;
+};
+struct kbase_ioctl_sticky_resource {
+   uint64_t count;
+   uint64_t address; /* count u64 GPU VAs */
+};
+#define KBASE_IOCTL_STICKY_RESOURCE_MAP                                                            \
+   _IOW(KBASE_IOCTL_TYPE, 29, struct kbase_ioctl_sticky_resource)
+#define KBASE_IOCTL_STICKY_RESOURCE_UNMAP                                                          \
+   _IOW(KBASE_IOCTL_TYPE, 30, struct kbase_ioctl_sticky_resource)
 #define BASE_MEM_SAME_VA         (1ull << 13)
 /* What a SAME_VA import reports back instead of SAME_VA: gpu_va is a cookie to mmap. Measured,
  * the returned flags are 0x500f for a request of 0x200f. */
@@ -303,6 +321,8 @@ struct kbase_kmod_bo {
     * the allocation's. NULL for an executable one, whose address comes from the kernel. */
    void *anchor;
    bool exec;
+   /* Pages of the process (kbase_kmod_bo_import_host_ptr): the anchor only reserves the GPU VA. */
+   bool user_pages;
    /* The dma-buf behind an exportable or imported BO, owned by the BO, so it can be handed out
     * again (kbase memory of its own has none). -1 when there is none. */
    int dmabuf;
@@ -398,6 +418,7 @@ kbase_kmod_query_props(int fd, struct pan_kmod_dev_props *props)
     * silently drop cache maintenance. */
    props->pgsize_bitmap = PAN_PGSIZE_4K | PAN_PGSIZE_2M;
    props->is_io_coherent = false;
+   props->can_import_host_ptr = PAN_ARCH_MAJOR(props->gpu_id) >= 10;
 
    /* CPU-cached mappings, which the vendor driver also hands out (its 0x380f allocations carry
     * CACHED_CPU). Not coherent with the GPU -- RAW_COHERENCY_MODE reads COHERENCY_NONE on the
@@ -784,6 +805,23 @@ allocated:
    return &bo->base;
 }
 
+/* Pins an imported range of process memory and maps it on the GPU, or undoes that. */
+static bool
+kbase_sticky_resource(struct pan_kmod_dev *dev, uint64_t gpu_va, bool map)
+{
+   struct kbase_ioctl_sticky_resource req = {
+      .count = 1,
+      .address = (uint64_t)(uintptr_t)&gpu_va,
+   };
+   if (!pan_kmod_ioctl(dev->fd,
+                       map ? KBASE_IOCTL_STICKY_RESOURCE_MAP : KBASE_IOCTL_STICKY_RESOURCE_UNMAP,
+                       &req))
+      return true;
+   mesa_loge("kbase: STICKY_RESOURCE_%s(0x%" PRIx64 ") failed (err=%d)", map ? "MAP" : "UNMAP",
+             gpu_va, errno);
+   return false;
+}
+
 static void
 kbase_kmod_bo_free(struct pan_kmod_bo *bo)
 {
@@ -794,6 +832,8 @@ kbase_kmod_bo_free(struct pan_kmod_bo *bo)
       if (pan_kmod_ioctl(bo->dev->fd, KBASE_IOCTL_MEM_FREE, &req))
          mesa_loge("kbase: MEM_FREE(0x%" PRIx64 ") failed (err=%d)", kbase_bo->gpu_va, errno);
    } else if (kbase_bo->anchor) {
+      if (kbase_bo->user_pages)
+         kbase_sticky_resource(bo->dev, kbase_bo->gpu_va, false);
       /* Dropping the anchor IS the free for a SAME_VA region. MEM_FREE refuses these. */
       if (munmap(kbase_bo->anchor, bo->size))
          mesa_loge("kbase: releasing the anchor at %p failed (err=%d)", kbase_bo->anchor, errno);
@@ -812,6 +852,10 @@ kbase_kmod_bo_mmap(struct pan_kmod_bo *bo, int prot, int flags, void *host_addr)
     * returned; for an ordinary one it is the anchor's address, and mapping it again yields a
     * second CPU view of the same memory. */
    const struct kbase_kmod_bo *kbase_bo = container_of(bo, struct kbase_kmod_bo, base);
+
+   /* The process has these pages mapped already; the anchor is no CPU view of them. */
+   if (kbase_bo->user_pages)
+      return MAP_FAILED;
 
    /* A BO backed by a dma-buf is mapped through the dma-buf itself: kbase refuses MAP_FIXED
     * and address hints on its own mappings, the dma-buf does not (VK_EXT_map_memory_placed). */
@@ -940,6 +984,69 @@ kbase_kmod_bo_import(struct pan_kmod_dev *dev, int fd)
    }
    *slot = &bo->base;
    return &bo->base;
+}
+
+/* VK_EXT_external_memory_host. The CPU keeps using its own mapping of the pages, which is cached,
+ * and the GPU does not snoop it: cache maintenance is the application's, or goes through the
+ * WB_MMAP flag (pan_kmod_queue_bo_map_sync) when the memory object is mapped. */
+static struct pan_kmod_bo *
+kbase_kmod_bo_import_host_ptr(struct pan_kmod_dev *dev, void *ptr, uint64_t size)
+{
+   struct kbase_kmod_dev *kbase_dev = container_of(dev, struct kbase_kmod_dev, base);
+
+   if (!size || ((uintptr_t)ptr & 4095) || (size & 4095)) {
+      mesa_loge("kbase: host memory %p, %" PRIu64 " bytes is not page aligned", ptr, size);
+      return NULL;
+   }
+
+   struct kbase_kmod_bo *bo = pan_kmod_dev_alloc(dev, sizeof(*bo));
+   if (!bo)
+      return NULL;
+
+   struct base_mem_import_user_buffer range = {.ptr = (uintptr_t)ptr, .length = size};
+   union kbase_ioctl_mem_import req = {
+      .in = {
+         .flags = 0xfull | BASE_MEM_COHERENT_LOCAL | BASE_MEM_CACHED_CPU,
+         .phandle = (uint64_t)(uintptr_t)&range,
+         .type = BASE_MEM_IMPORT_TYPE_USER_BUFFER,
+      },
+   };
+   if (pan_kmod_ioctl(dev->fd, KBASE_IOCTL_MEM_IMPORT, &req)) {
+      mesa_loge("kbase: MEM_IMPORT of %" PRIu64 " bytes at %p failed (err=%d)", size, ptr, errno);
+      goto err_free;
+   }
+   if (!(req.out.flags & BASE_MEM_NEED_MMAP) || req.out.va_pages * 4096 < size) {
+      mesa_loge("kbase: MEM_IMPORT of host memory returned flags 0x%" PRIx64 ", %" PRIu64
+                " pages", (uint64_t)req.out.flags, (uint64_t)req.out.va_pages);
+      goto err_free;
+   }
+
+   size = req.out.va_pages * 4096;
+   void *anchor = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, dev->fd,
+                       (off_t)req.out.gpu_va);
+   if (anchor == MAP_FAILED) {
+      mesa_loge("kbase: could not map the host memory cookie 0x%" PRIx64 " (err=%d)",
+                (uint64_t)req.out.gpu_va, errno);
+      goto err_free;
+   }
+
+   if (!kbase_sticky_resource(dev, (uintptr_t)anchor, true)) {
+      munmap(anchor, size);
+      goto err_free;
+   }
+
+   bo->exec = false;
+   bo->user_pages = true;
+   bo->anchor = anchor;
+   bo->gpu_va = (uint64_t)(uintptr_t)anchor;
+   bo->dmabuf = -1;
+   pan_kmod_bo_init(&bo->base, dev, NULL, size, PAN_KMOD_BO_FLAG_WB_MMAP,
+                    p_atomic_inc_return(&kbase_dev->next_handle));
+   return &bo->base;
+
+err_free:
+   pan_kmod_dev_free(dev, bo);
+   return NULL;
 }
 
 /* ---- address space -------------------------------------------------------------------------
@@ -3369,6 +3476,7 @@ const struct pan_kmod_ops kbase_kmod_ops = {
    .bo_alloc = kbase_kmod_bo_alloc,
    .bo_free = kbase_kmod_bo_free,
    .bo_import = kbase_kmod_bo_import,
+   .bo_import_host_ptr = kbase_kmod_bo_import_host_ptr,
    .bo_export = kbase_kmod_bo_export,
    .bo_mmap = kbase_kmod_bo_mmap,
    .bo_wait = kbase_kmod_bo_wait,

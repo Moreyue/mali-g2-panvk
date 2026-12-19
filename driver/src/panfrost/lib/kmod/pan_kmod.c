@@ -125,15 +125,14 @@ pan_kmod_dev_destroy(struct pan_kmod_dev *dev)
    dev->ops->dev_destroy(dev);
 }
 
-struct pan_kmod_bo *
-pan_kmod_bo_alloc(struct pan_kmod_dev *dev, struct pan_kmod_vm *exclusive_vm,
-                  uint64_t size, uint32_t flags)
+/* Enters a BO that was just created in the handle table. Frees it when that fails. */
+static struct pan_kmod_bo *
+pan_kmod_bo_register(struct pan_kmod_bo *bo)
 {
-   struct pan_kmod_bo *bo;
-
-   bo = dev->ops->bo_alloc(dev, exclusive_vm, size, flags);
    if (!bo)
       return NULL;
+
+   struct pan_kmod_dev *dev = bo->dev;
 
    /* We intentionally don't take the lock when filling the sparse array,
     * because we just created the BO, and haven't exported it yet, so
@@ -151,6 +150,25 @@ pan_kmod_bo_alloc(struct pan_kmod_dev *dev, struct pan_kmod_vm *exclusive_vm,
    assert(*slot == NULL);
    *slot = bo;
    return bo;
+}
+
+struct pan_kmod_bo *
+pan_kmod_bo_alloc(struct pan_kmod_dev *dev, struct pan_kmod_vm *exclusive_vm,
+                  uint64_t size, uint32_t flags)
+{
+   struct pan_kmod_bo *bo;
+
+   bo = dev->ops->bo_alloc(dev, exclusive_vm, size, flags);
+   return pan_kmod_bo_register(bo);
+}
+
+struct pan_kmod_bo *
+pan_kmod_bo_import_host_ptr(struct pan_kmod_dev *dev, void *ptr, uint64_t size)
+{
+   if (!dev->props.can_import_host_ptr)
+      return NULL;
+
+   return pan_kmod_bo_register(dev->ops->bo_import_host_ptr(dev, ptr, size));
 }
 
 void

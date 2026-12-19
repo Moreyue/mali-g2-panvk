@@ -149,6 +149,8 @@ struct panvk_device {
    /* A sparse buffer or one for external memory was created: the same memory may have two
     * addresses (PANVK_G2_VT_TRACK). */
    uint32_t g2_sparse_buffer_seen;
+   /* Memory objects imported from host pointers alive now. */
+   uint32_t g2_host_imports;
    uint32_t g2_promo_seen;
    /* PANVK_G2_BDA_WIDEN_TRACK: set once a buffer was created that can be bound both as a
     * uniform buffer and as a storage (texel) buffer. Until then a shader cannot write what a

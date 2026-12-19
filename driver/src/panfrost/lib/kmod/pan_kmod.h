@@ -271,6 +271,9 @@ struct pan_kmod_dev_props {
     */
    bool is_io_coherent;
 
+   /* The process's own pages can be made a BO (pan_kmod_bo_import_host_ptr). */
+   bool can_import_host_ptr;
+
    /* Bitmask encoding the available GPU page sizes */
    uint64_t pgsize_bitmap;
 };
@@ -486,6 +489,13 @@ struct pan_kmod_ops {
     */
    struct pan_kmod_bo *(*bo_import)(struct pan_kmod_dev *dev, int fd);
 
+   /* Make pages of this process a buffer object (VK_EXT_external_memory_host). Optional: set
+    * when props.can_import_host_ptr is. ptr and size are page aligned. The pages stay pinned
+    * and mapped on the GPU until the BO is freed; bo_mmap is not available on such a BO.
+    */
+   struct pan_kmod_bo *(*bo_import_host_ptr)(struct pan_kmod_dev *dev, void *ptr,
+                                             uint64_t size);
+
    /* Export buffer object. */
    int (*bo_export)(struct pan_kmod_bo *bo);
 
@@ -700,6 +710,9 @@ pan_kmod_bo_get_user_priv(const struct pan_kmod_bo *bo)
 }
 
 struct pan_kmod_bo *pan_kmod_bo_import(struct pan_kmod_dev *dev, int fd);
+
+struct pan_kmod_bo *pan_kmod_bo_import_host_ptr(struct pan_kmod_dev *dev, void *ptr,
+                                                uint64_t size);
 
 static inline int
 pan_kmod_bo_export(struct pan_kmod_bo *bo)
