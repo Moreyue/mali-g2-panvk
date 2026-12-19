@@ -5504,9 +5504,10 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
       const struct panvk_shader_variant *fs_var =
          panvk_shader_only_variant(get_fs(cmdbuf));
 
+      const unsigned follow = panvk_per_arch(g2_vt_follow_buffers)();
       const bool vt_buffers =
-         panvk_per_arch(g2_vt_follow_buffers)()
-            ? lazy->fs_storage_before && (vs->info.uses_global || vs->info.writes_global)
+         follow
+            ? !(follow & 4) && lazy->fs_storage_before && (vs->info.uses_global || vs->info.writes_global)
             : vs->info.writes_global || lazy->fs_storage_before;
 
       if (lazy->mask[PANVK_SUBQUEUE_VERTEX_TILER] &&

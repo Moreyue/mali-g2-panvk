@@ -850,7 +850,7 @@ bool panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
                                  uint32_t src, int32_t point);
 unsigned panvk_per_arch(g2_ird_mode)(void);
 unsigned panvk_per_arch(g2_vt_split)(void);
-bool panvk_per_arch(g2_vt_follow_buffers)(void);
+unsigned panvk_per_arch(g2_vt_follow_buffers)(void);
 /* PANVK_G2_EMPTY_CLEAR bit 1: issue a deferred clear now (outside a render pass). */
 void panvk_per_arch(g2_flush_pending_clear)(struct panvk_cmd_buffer *cmdbuf);
 /* The same when an image barrier lets something other than a colour attachment see it. */

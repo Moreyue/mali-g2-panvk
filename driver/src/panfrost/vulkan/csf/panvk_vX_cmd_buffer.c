@@ -373,13 +373,14 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_idvs_stage, "PANVK_G2_IDVS_STAGE", 0)
  * Bit 16: the vertex/tiler half asks for fragment shaders that wrote global memory instead, and a
  * draw leaves the wait deferred unless its vertex shader touches global memory too (the ceiling of
  * following buffers by address, vertex, index and uniform buffers taken as never written by the
- * GPU). Bit 17: signals and the end of the command buffer drop it in any case (2.69 §132). */
+ * GPU). Bit 17: signals and the end of the command buffer drop it in any case. Bit 18, with bit 16:
+ * buffers never make a draw wait, as if no two shaders used the same range (2.69 §132). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_clean_sites, "PANVK_G2_SKIP_CLEAN_SITES", 0)
 
-bool
+unsigned
 panvk_per_arch(g2_vt_follow_buffers)(void)
 {
-   return debug_get_option_g2_skip_clean_sites() & BITFIELD_BIT(16);
+   return (debug_get_option_g2_skip_clean_sites() >> 16) & 5;
 }
 /* PANVK_G2_BARRIER_SB (debug.mesa.panvk.g2.barrier.sb), default 3, 0 turns it off. N > 0: a subqueue
  * that has to wait for another one at a barrier takes a token from a shared scoreboard entry
