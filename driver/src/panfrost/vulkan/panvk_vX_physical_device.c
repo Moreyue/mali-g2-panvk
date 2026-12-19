@@ -36,11 +36,6 @@
 #define RESERVED_UBO_COUNT                   6
 #define MAX_INLINE_UNIFORM_BLOCK_DESCRIPTORS (32 - RESERVED_UBO_COUNT)
 
-/* Bit 0: offer VK_EXT_external_memory_host where the kernel side can import host memory. Bit 1: do not offer
- * VK_EXT_map_memory_placed: kbase maps its memory only at addresses of its own choice, and TOTKDroid prefers a placed
- * heap over an imported one. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_host_import, "PANVK_G2_HOST_IMPORT", 0)
-
 void
 panvk_per_arch(get_physical_device_extensions)(
    const struct panvk_physical_device *device,
@@ -181,7 +176,7 @@ panvk_per_arch(get_physical_device_extensions)(
       .EXT_external_memory_acquire_unmodified = true,
       .EXT_external_memory_dma_buf = true,
       .EXT_external_memory_host = device->kmod.dev->props.can_import_host_ptr &&
-                                  (debug_get_option_g2_host_import() & 1),
+                                  (instance->g2_host_import & 1),
       .EXT_global_priority = true,
       .EXT_global_priority_query = true,
       .EXT_graphics_pipeline_library = true,
@@ -199,7 +194,7 @@ panvk_per_arch(get_physical_device_extensions)(
       .EXT_legacy_dithering = true,
       .EXT_line_rasterization = true,
       .EXT_load_store_op_none = true,
-      .EXT_map_memory_placed = !(debug_get_option_g2_host_import() & 2),
+      .EXT_map_memory_placed = !(instance->g2_host_import & 2),
       .EXT_nested_command_buffer = PAN_ARCH >= 10,
       .EXT_memory_budget = true,
       .EXT_non_seamless_cube_map = true,

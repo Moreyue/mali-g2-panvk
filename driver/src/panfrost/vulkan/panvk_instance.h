@@ -53,6 +53,9 @@ struct panvk_instance {
 
    struct panvk_drirc drirc;
 
+   /* PANVK_G2_HOST_IMPORT, or the application's default when it is not set. */
+   uint32_t g2_host_import;
+
    uint8_t driver_build_sha[BLAKE3_KEY_LEN];
 
    struct {
