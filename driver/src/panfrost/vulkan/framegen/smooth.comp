@@ -1,0 +1,47 @@
+/*
+ * Copyright 2026 mali-g2-project
+ * SPDX-License-Identifier: MIT
+ *
+ * Replaces each vector by the one of its 3x3 neighbourhood closest to all the others (a vector
+ * median), which drops single bad matches and keeps the edges of moving things. Sums up how well
+ * the blocks match, to tell a cut from motion.
+ */
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D source;
+layout(binding = 1, rgba16f) writeonly uniform image2D flow;
+layout(binding = 2) buffer totals {
+   uint difference;
+   uint moving;
+};
+
+layout(push_constant) uniform params {
+   ivec2 grid;
+};
+
+void
+main()
+{
+   const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+   if (any(greaterThanEqual(at, grid)))
+      return;
+   vec3 v[9];
+   for (int i = 0; i < 9; i++)
+      v[i] = texelFetch(source, clamp(at + ivec2(i % 3, i / 3) - 1, ivec2(0), grid - 1), 0).xyz;
+   float least = 1e30;
+   int pick = 4;
+   for (int i = 0; i < 9; i++) {
+      float sum = i == 4 ? -0.5 : 0.0;
+      for (int j = 0; j < 9; j++)
+         sum += distance(v[i].xy, v[j].xy);
+      if (sum < least) {
+         least = sum;
+         pick = i;
+      }
+   }
+   imageStore(flow, at, vec4(v[pick], 0.0));
+   atomicAdd(difference, uint(v[4].z * 4096.0));
+   if (dot(v[pick].xy, v[pick].xy) > 0.25)
+      atomicAdd(moving, 1u);
+}

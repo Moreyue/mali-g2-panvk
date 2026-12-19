@@ -28,6 +28,7 @@
 #include "pan_trace.h"
 
 #include "panvk_entrypoints.h"
+#include "panvk_g2_framegen.h"
 #include "panvk_g2_trace.h"
 #include "panvk_instance.h"
 #include "panvk_macros.h"
@@ -283,6 +284,9 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
    assert(pCreateInfo->sType == VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
 
    panvk_debug_init();
+#ifdef VK_USE_PLATFORM_ANDROID_KHR
+   panvk_g2_framegen_hook_loader(__builtin_extract_return_addr(__builtin_return_address(0)));
+#endif
    if (panvk_g2_diagnostics)
       pan_trace_init();
 

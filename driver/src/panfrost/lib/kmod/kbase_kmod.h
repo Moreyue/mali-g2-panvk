@@ -119,10 +119,11 @@ int pan_kmod_kbase_sync_merged_fd(const uint32_t *handles, unsigned count);
 /* Records that handles are signaled by submission seq of a CSF group. */
 void pan_kmod_kbase_sync_attach_csf(const uint32_t *handles, unsigned count, const void *group,
                                     uint64_t seq);
-/* True when every handle is signaled or pending on a submission of group; *seq is the latest of
- * those (0 for none), which a submission on the group can wait for on the GPU. */
-bool pan_kmod_kbase_sync_csf_wait_seq(const uint32_t *handles, unsigned count, const void *group,
-                                      uint64_t *seq);
+/* Sorts the waits of a submission of this group: *seq is the latest of the group's own submissions
+ * among them, for the GPU to wait for (0 for none). Those that something else signals move to the
+ * front of handles; returns how many. They need a wait on the CPU. */
+unsigned pan_kmod_kbase_sync_csf_split(uint32_t *handles, unsigned count, const void *group,
+                                       uint64_t *seq);
 
 /* Maps the whole BO count times back to back (MEM_ALIAS) at a VA aligned to align, which is
  * both its GPU and CPU address (CPU read-only). 0 on failure. */

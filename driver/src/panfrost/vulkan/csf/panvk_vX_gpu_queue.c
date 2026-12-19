@@ -1742,10 +1742,11 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
       }
 
       /* Signaled by our own earlier submissions: the rings wait for them on the GPU. */
-      if (!pan_kmod_kbase_sync_csf_wait_seq(waits, vk_submit->wait_count, queue->kbase_group,
-                                            &wait_seq)) {
+      const unsigned others = pan_kmod_kbase_sync_csf_split(waits, vk_submit->wait_count,
+                                                            queue->kbase_group, &wait_seq);
+      if (others) {
          const uint64_t t0 = panvk_g2_diagnostics ? g2_now_ns() : 0;
-         dev->vk.sync->wait(dev->vk.sync, waits, vk_submit->wait_count, INT64_MAX,
+         dev->vk.sync->wait(dev->vk.sync, waits, others, INT64_MAX,
                             DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, NULL);
          if (panvk_g2_diagnostics)
             g2_extwait_ns += MAX2(g2_now_ns() - t0, 1);

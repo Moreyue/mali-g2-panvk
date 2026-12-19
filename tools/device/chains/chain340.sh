@@ -12,8 +12,8 @@ restore() { for p in $(pidof vulkan_optflow); do kill -9 $p; done; pkill -f pinf
   echo $hi > $G/max_freq; echo $lo > $G/min_freq; echo 9600000000 > $DD/max_freq; echo 836000000 > $DD/min_freq
   echo "ddr $(cat $DD/min_freq) $(cat $DD/max_freq) gpu $(cat $G/max_freq) $(cat $G/min_freq)"; echo "dmesg $(faults)"; echo CHAIN340_DONE; }
 trap restore EXIT; trap 'exit 4' INT TERM HUP
+input keyevent KEYCODE_WAKEUP # before the next line: with these libraries input never returns
 export LD_LIBRARY_PATH=/vendor/lib64:/vendor/lib64/egl:/system/lib64
-input keyevent KEYCODE_WAKEUP
 o() { timeout 60 $B $V "$@" 2>&1 | grep -E "^FLOW|failed|missing|no " | cut -c1-260; [ "$(faults)" = 0 ] || { echo "fault after $*"; exit 5; }; }
 echo "== first"; o 256 256 r8 8 3 1
 timeout 20 $B $V 1920 1080 r8 4 3 1 2>&1 | grep SESSION

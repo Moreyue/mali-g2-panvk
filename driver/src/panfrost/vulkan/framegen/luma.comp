@@ -1,0 +1,45 @@
+/*
+ * Copyright 2026 mali-g2-project
+ * SPDX-License-Identifier: MIT
+ *
+ * One level of the brightness pyramid. Level 0 averages 4x4 pixels of the frame, every other one
+ * 2x2 texels of the level before it.
+ */
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D source;
+layout(binding = 1, r8) writeonly uniform image2D level;
+
+layout(push_constant) uniform params {
+   vec2 source_texel;
+   ivec2 size;
+   int first; /* 1: the source is the frame, 2: and decoded from sRGB */
+};
+
+float
+brightness(vec3 c)
+{
+   return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+void
+main()
+{
+   const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+   if (any(greaterThanEqual(at, size)))
+      return;
+   float v;
+   if (first != 0) {
+      const vec2 c = vec2(at) * 4.0 + 2.0;
+      v = 0.25 * (brightness(textureLod(source, (c + vec2(-1, -1)) * source_texel, 0).rgb) +
+                  brightness(textureLod(source, (c + vec2(1, -1)) * source_texel, 0).rgb) +
+                  brightness(textureLod(source, (c + vec2(-1, 1)) * source_texel, 0).rgb) +
+                  brightness(textureLod(source, (c + vec2(1, 1)) * source_texel, 0).rgb));
+      if (first == 2)
+         v = sqrt(v);
+   } else {
+      v = textureLod(source, (vec2(at) * 2.0 + 1.0) * source_texel, 0).r;
+   }
+   imageStore(level, at, vec4(v, 0, 0, 1));
+}

@@ -231,7 +231,20 @@ if with_platform_wayland
 endif
 
 if with_platform_android
-  libpanvk_files += files('panvk_android.c')
+  libpanvk_files += files('panvk_android.c', 'panvk_g2_framegen.c', 'panvk_g2_interp.c')
+  foreach f : [['luma', 'comp'], ['flow', 'comp'], ['smooth', 'comp'], ['screen', 'vert'],
+               ['blend', 'frag']]
+    libpanvk_files += custom_target(
+      'g2_fg_@0@_spv.h'.format(f[0]),
+      input : 'framegen/@0@.@1@'.format(f[0], f[1]),
+      output : 'g2_fg_@0@_spv.h'.format(f[0]),
+      command : [
+        prog_glslang, '-V', '-x', '--target-env', 'vulkan1.1', '-o', '@OUTPUT@', '@INPUT@',
+        glslang_quiet, glslang_depfile,
+      ],
+      depfile : 'g2_fg_@0@_spv.h.d'.format(f[0]),
+    )
+  endforeach
 endif
 
 libvulkan_panfrost = shared_library(

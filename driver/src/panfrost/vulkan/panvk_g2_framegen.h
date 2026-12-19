@@ -1,0 +1,22 @@
+/*
+ * Copyright 2026 mali-g2-project
+ * SPDX-License-Identifier: MIT
+ */
+
+#ifndef PANVK_G2_FRAMEGEN_H
+#define PANVK_G2_FRAMEGEN_H
+
+/* Frame generation at present time, for any application. On Android the swapchain belongs to the
+ * system's Vulkan loader and the driver only sees single images, so with the switch on the driver
+ * puts its own functions in the loader's table of swapchain entry points (the copy of the loader
+ * that opened this driver, found from the caller's address) and works like a layer: it asks for
+ * spare swapchain images, and at each vkQueuePresentKHR acquires one, draws a frame into it and
+ * presents it ahead of the application's.
+ *
+ * PANVK_G2_FRAMEGEN (debug.mesa.panvk.g2.framegen), default 0: nothing is touched.
+ *   1  the entry points are taken and presents counted, nothing else changes
+ *   2  the previous frame is shown once more before each new one (pacing test)
+ */
+void panvk_g2_framegen_hook_loader(const void *caller);
+
+#endif

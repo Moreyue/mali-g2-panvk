@@ -911,13 +911,14 @@ kbase_kmod_bo_wait(struct pan_kmod_bo *bo, int64_t timeout_ns, bool for_read_onl
 static uint64_t
 kbase_import_dmabuf(struct pan_kmod_dev *dev, int fd, off_t size, void **anchor_out)
 {
-
-   /* CPU and GPU read/write, SAME_VA. Not COHERENT_LOCAL: that is a property of memory kbase
-    * allocates, and an import is the exporter's. */
+   /* The vendor driver's flags, traced. COHERENT_LOCAL decides how the GPU's page table marks the
+    * pages: inner shareable. Every driver that maps the same buffer must agree on it. SurfaceFlinger
+    * composes with the vendor driver, and when both read one screen buffer at the same time and we had
+    * mapped it without the flag, the GPU raised GPU_SHAREABILITY_FAULT (0x88) and was reset. */
    int dmabuf = fd;
    union kbase_ioctl_mem_import req = {
       .in = {
-         .flags = 0xfull | BASE_MEM_SAME_VA,
+         .flags = 0xfull | BASE_MEM_COHERENT_LOCAL,
          .phandle = (uint64_t)(uintptr_t)&dmabuf,
          .type = BASE_MEM_IMPORT_TYPE_UMM,
       },
@@ -1166,7 +1167,7 @@ struct ks_obj {
    bool external;
    int fd; /* KS_SUBMITTED: a sync file signaling with it, or -1 */
    /* KS_SUBMITTED by a CSF submission: its group and seqno, so a later submission on the same
-    * group can wait for it on the GPU (pan_kmod_kbase_sync_csf_wait_seq). */
+    * group can wait for it on the GPU (pan_kmod_kbase_sync_csf_split). */
    const void *csf_group;
    uint64_t csf_seq;
    /* Diagnostics: when the event thread signaled it, 0 otherwise. */
@@ -1367,24 +1368,23 @@ pan_kmod_kbase_sync_attach_csf(const uint32_t *handles, unsigned count, const vo
    pthread_mutex_unlock(&ks_lock);
 }
 
-bool
-pan_kmod_kbase_sync_csf_wait_seq(const uint32_t *handles, unsigned count, const void *group,
-                                 uint64_t *seq)
+unsigned
+pan_kmod_kbase_sync_csf_split(uint32_t *handles, unsigned count, const void *group, uint64_t *seq)
 {
-   bool ok = true;
+   unsigned others = 0;
    *seq = 0;
    pthread_mutex_lock(&ks_lock);
-   for (unsigned i = 0; i < count && ok; i++) {
+   for (unsigned i = 0; i < count; i++) {
       const struct ks_obj *o = ks_get(handles[i]);
       if (o && o->state == KS_SIGNALED)
          continue;
-      if (!o || o->state != KS_SUBMITTED || o->csf_group != group)
-         ok = false;
-      else
+      if (o && o->state == KS_SUBMITTED && o->csf_group == group)
          *seq = MAX2(*seq, o->csf_seq);
+      else
+         handles[others++] = handles[i];
    }
    pthread_mutex_unlock(&ks_lock);
-   return ok;
+   return others;
 }
 
 struct ks_sync_merge_data {

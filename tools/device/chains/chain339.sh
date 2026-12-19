@@ -66,13 +66,13 @@ rep() {
   awk '/^layerName/ {k=/totkrecomp/} k && /^(layerName|totalFrames|droppedFrames|averageFPS)/' $C/$1-sf.txt | tr '\n' ' '; echo; }
 GPU_PAGES=1441792; WARM=60; SAMP=40; SHOTS=95; MOVE=; export GPU_PAGES WARM SAMP SHOTS MOVE
 L=LARECOMP_LSFG=1,LARECOMP_LSFG_MULT=2
-r() { shown $1; w "" $1 $2 $3; wait; rep $1; }
-for k in 1 2 3; do r o$k $tag LARECOMP_LSFG=0; r g$k $tag $L,LARECOMP_LSFG_FLOW=75; r h$k $tag $L,LARECOMP_LSFG_FLOW=50; done
-r v1 vendor $L,LARECOMP_LSFG_FLOW=75
+one() { shown $1; w "" $1 $2 $3; wait; rep $1; }
+for k in 1 2 3; do one o$k $tag LARECOMP_LSFG=0; one g$k $tag $L,LARECOMP_LSFG_FLOW=75; one h$k $tag $L,LARECOMP_LSFG_FLOW=50; done
+one v1 vendor $L,LARECOMP_LSFG_FLOW=75
 echo "== walking, picture"
 m=2600; s=2600:STICK_UP:600
 while [ $m -lt 9000 ]; do m=$((m+900)); s=$s,$m:STICK_LEFT:150,$((m+200)):STICK_UP:500; done
 SB=$E/save-bench; rm -rf $SB
 MOVE=$s; ( sleep $((WARM + SAMP - 6)); screenrecord --time-limit 4 --size 1704x1136 --bit-rate 60000000 $C/m1.mp4 ) &
-r m1 $tag $L,LARECOMP_LSFG_FLOW=75,LARECOMP_SAVE_DIR=save-bench,LARECOMP_SAVE_SEED=save
+one m1 $tag $L,LARECOMP_LSFG_FLOW=75,LARECOMP_SAVE_DIR=save-bench,LARECOMP_SAVE_SEED=save
 rm -rf $SB; ls -la $C/m1.mp4

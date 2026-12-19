@@ -1,0 +1,853 @@
+/*
+ * Copyright 2026 mali-g2-project
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "panvk_g2_framegen.h"
+#include "panvk_g2_interp.h"
+
+#include <dlfcn.h>
+#include <link.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include "util/log.h"
+#include "util/macros.h"
+#include "util/os_time.h"
+#include "util/u_debug.h"
+
+#include "vk_device.h"
+#include "vk_format.h"
+#include "vk_physical_device.h"
+#include "vk_queue.h"
+#include "vulkan/vulkan.h"
+#include "vulkan/vulkan_android.h"
+
+#include <system/window.h>
+
+DEBUG_GET_ONCE_NUM_OPTION(g2_framegen, "PANVK_G2_FRAMEGEN", 0)
+
+enum {
+   FG_OFF = 0,
+   FG_COUNT = 1,
+   FG_REPEAT = 2,
+   FG_INTERPOLATE = 3,
+   FG_VECTORS = 4,
+};
+
+#define FG_MAX_SWAPCHAINS 4
+#define FG_MAX_IMAGES     16
+#define FG_SLOTS          G2_INTERP_SLOTS
+/* Spare images: the generated frame being drawn, and one waiting for its refresh. */
+#define FG_EXTRA_IMAGES 2
+/* A slower screen has no refresh left for generated frames, and waiting for one would halve the
+ * application's rate. */
+#define FG_SLOWEST_REFRESH_NS 12000000ull
+
+/* One generated frame's objects, reused once its fence has signalled. */
+struct fg_slot {
+   VkCommandBuffer cmd;
+   VkFence fence;
+   VkSemaphore acquired, drawn_generated, drawn_real;
+   bool pending;
+};
+
+struct fg_swapchain {
+   VkSwapchainKHR handle;
+   VkDevice device;
+   VkSurfaceKHR surface;
+   VkExtent2D extent;
+   VkFormat format;
+   VkImage images[FG_MAX_IMAGES];
+   VkImageView views[FG_MAX_IMAGES]; /* with interp only */
+   struct g2_interp *interp;
+   uint32_t image_count;
+   bool ready, failed;
+   VkCommandPool pool;
+   struct fg_slot slots[FG_SLOTS];
+   unsigned next_slot;
+   /* The image the next slot draws into, UINT32_MAX for none yet. It is acquired one frame ahead:
+    * a submission waits on the CPU for the screen to let go of it. */
+   uint32_t spare;
+   /* The application's last presented image, UINT32_MAX for none. It stays with the compositor
+    * until the generated frame queued after it is on screen, so its contents are still there. */
+   uint32_t previous;
+   uint64_t refresh_ns;
+   int64_t last_watch_ns;
+   struct ANativeWindow *window;
+   /* Time between the application's presents and of drawing a generated frame, both smoothed. */
+   int64_t last_frame_ns;
+   uint64_t interval_ns, draw_ns;
+   bool paced;
+   uint64_t frames, generated, skipped;
+   int64_t last_report_ns;
+   uint64_t last_frames, last_generated, last_skipped;
+   uint64_t acquire_ns, submit_ns, present_ns;
+   struct {
+      unsigned count, cuts;
+      float gpu_ms, difference, moving;
+   } made;
+};
+
+static struct {
+   pthread_mutex_t lock;
+   struct fg_swapchain swapchains[FG_MAX_SWAPCHAINS];
+   struct {
+      VkSurfaceKHR surface;
+      struct ANativeWindow *window;
+   } surfaces[FG_MAX_SWAPCHAINS];
+} fg = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+/* The loader's functions ours stand in for. */
+static PFN_vkCreateAndroidSurfaceKHR real_CreateAndroidSurface;
+static PFN_vkDestroySurfaceKHR real_DestroySurface;
+static PFN_vkCreateSwapchainKHR real_CreateSwapchain;
+static PFN_vkDestroySwapchainKHR real_DestroySwapchain;
+static PFN_vkGetSwapchainImagesKHR real_GetSwapchainImages;
+static PFN_vkAcquireNextImageKHR real_AcquireNextImage;
+static PFN_vkQueuePresentKHR real_QueuePresent;
+static PFN_vkGetRefreshCycleDurationGOOGLE real_GetRefreshCycleDuration;
+
+static struct fg_swapchain *
+fg_find(VkSwapchainKHR handle)
+{
+   struct fg_swapchain *found = NULL;
+   pthread_mutex_lock(&fg.lock);
+   for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++)
+      if (handle && fg.swapchains[i].handle == handle)
+         found = &fg.swapchains[i];
+   pthread_mutex_unlock(&fg.lock);
+   return found;
+}
+
+/* Not in our system/window.h. Android 17's loader connects with it instead of API_CONNECT: the API
+ * and three flags, all of them int. */
+#define FG_WINDOW_API_CONNECT_WITH_LISTENER 57
+
+typedef int (*fg_perform_fn)(struct ANativeWindow *, int, va_list);
+
+static int
+fg_perform_with(fg_perform_fn perform, struct ANativeWindow *window, int operation, ...)
+{
+   va_list args;
+   va_start(args, operation);
+   const int result = perform(window, operation, args);
+   va_end(args);
+   return result;
+}
+
+/* The loader connects to the window as EGL, and for EGL the window makes every queued buffer wait
+ * for the one queued before it to be drawn. With two buffers a frame that holds the application's
+ * thread until its own frame is finished. No other kind of producer waits. */
+static int
+fg_perform(struct ANativeWindow *window, fg_perform_fn perform, void *data, int operation,
+           va_list args)
+{
+   if (operation != NATIVE_WINDOW_API_CONNECT && operation != NATIVE_WINDOW_API_DISCONNECT &&
+       operation != FG_WINDOW_API_CONNECT_WITH_LISTENER)
+      return perform(window, operation, args);
+   int api = va_arg(args, int);
+   if (api == NATIVE_WINDOW_API_EGL)
+      api = NATIVE_WINDOW_API_MEDIA;
+   if (operation != FG_WINDOW_API_CONNECT_WITH_LISTENER)
+      return fg_perform_with(perform, window, operation, api);
+   const int flag0 = va_arg(args, int), flag1 = va_arg(args, int), flag2 = va_arg(args, int);
+   return fg_perform_with(perform, window, operation, api, flag0, flag1, flag2);
+}
+
+static void
+fg_intercept_connect(struct ANativeWindow *window)
+{
+   int (*intercept)(struct ANativeWindow *,
+                    int (*)(struct ANativeWindow *, fg_perform_fn, void *, int, va_list),
+                    void *) = NULL;
+   void *lib = dlopen("libnativewindow.so", RTLD_NOW | RTLD_LOCAL);
+   if (lib)
+      intercept = dlsym(lib, "ANativeWindow_setPerformInterceptor");
+   const int result = intercept ? intercept(window, fg_perform, NULL) : -1;
+   if (result)
+      mesa_logw("panvk framegen: the window keeps its wait per buffer (%d)", result);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+fg_CreateAndroidSurface(VkInstance instance, const VkAndroidSurfaceCreateInfoKHR *info,
+                        const VkAllocationCallbacks *alloc, VkSurfaceKHR *surface)
+{
+   if (debug_get_option_g2_framegen() >= FG_REPEAT)
+      fg_intercept_connect(info->window);
+   const VkResult result = real_CreateAndroidSurface(instance, info, alloc, surface);
+   if (result == VK_SUCCESS) {
+      pthread_mutex_lock(&fg.lock);
+      for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++) {
+         if (!fg.surfaces[i].surface) {
+            fg.surfaces[i].surface = *surface;
+            fg.surfaces[i].window = info->window;
+            break;
+         }
+      }
+      pthread_mutex_unlock(&fg.lock);
+   }
+   return result;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+fg_DestroySurface(VkInstance instance, VkSurfaceKHR surface, const VkAllocationCallbacks *alloc)
+{
+   pthread_mutex_lock(&fg.lock);
+   for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++)
+      if (surface && fg.surfaces[i].surface == surface)
+         memset(&fg.surfaces[i], 0, sizeof(fg.surfaces[i]));
+   pthread_mutex_unlock(&fg.lock);
+   real_DestroySurface(instance, surface, alloc);
+}
+
+/* HyperOS leaves a game at 60 Hz until its window asks for more. */
+static int
+fg_ask_refresh(VkSurfaceKHR surface, float fps)
+{
+   static int (*set_rate)(struct ANativeWindow *, float, int8_t, int8_t);
+   if (!set_rate) {
+      void *lib = dlopen("libnativewindow.so", RTLD_NOW | RTLD_LOCAL);
+      if (lib)
+         set_rate = dlsym(lib, "ANativeWindow_setFrameRateWithChangeStrategy");
+      if (!set_rate)
+         return -1;
+   }
+   int result = -1;
+   pthread_mutex_lock(&fg.lock);
+   for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++)
+      if (fg.surfaces[i].surface == surface)
+         result = set_rate(fg.surfaces[i].window, fps, 0 /* at least this rate */, 1 /* always */);
+   pthread_mutex_unlock(&fg.lock);
+   return result;
+}
+
+/* The time from which the screen may show what is queued next. */
+static void
+fg_show_from(struct fg_swapchain *sc, int64_t time)
+{
+   native_window_set_buffers_timestamp(sc->window, time);
+}
+
+static void
+fg_measure_interval(struct fg_swapchain *sc, int64_t now)
+{
+   const int64_t interval = now - sc->last_frame_ns;
+   if (!sc->last_frame_ns || interval > 100000000ll)
+      sc->interval_ns = 0;
+   else
+      sc->interval_ns = sc->interval_ns ? (sc->interval_ns * 7 + interval) / 8 : interval;
+   sc->last_frame_ns = now;
+
+   /* Left alone, a pair takes two refreshes in a row. That is even motion only when the application
+    * makes a frame every second refresh; a slower one needs its own frame held back. */
+   const uint64_t half = sc->interval_ns / 2;
+   const bool paced = sc->window && half * 4 > sc->refresh_ns * (sc->paced ? 5 : 6);
+   if (sc->paced && !paced)
+      fg_show_from(sc, NATIVE_WINDOW_TIMESTAMP_AUTO);
+   sc->paced = paced;
+}
+
+/* Keeps asking, since the application may ask for its own rate at any time, and looks at what the
+ * screen does. */
+static void
+fg_watch_refresh(struct fg_swapchain *sc)
+{
+   const int64_t now = os_time_get_nano();
+   const bool slow = !sc->refresh_ns || sc->refresh_ns > FG_SLOWEST_REFRESH_NS;
+   if (sc->last_watch_ns && now - sc->last_watch_ns < (slow ? 500000000ll : 5000000000ll))
+      return;
+   const int asked = fg_ask_refresh(sc->surface, 120.0f);
+   VkRefreshCycleDurationGOOGLE cycle = {0};
+   if (real_GetRefreshCycleDuration(sc->device, sc->handle, &cycle) != VK_SUCCESS)
+      cycle.refreshDuration = 0;
+   if (!sc->last_watch_ns || cycle.refreshDuration != sc->refresh_ns)
+      mesa_logi("panvk framegen: the screen refreshes every %.2f ms (asked for 120 Hz: %d)",
+                cycle.refreshDuration / 1e6, asked);
+   sc->refresh_ns = cycle.refreshDuration;
+   sc->last_watch_ns = now;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
+                   const VkAllocationCallbacks *alloc, VkSwapchainKHR *swapchain)
+{
+   const int mode = debug_get_option_g2_framegen();
+   const bool usable = mode >= FG_REPEAT && info->imageArrayLayers == 1 && !info->flags &&
+                       (info->presentMode == VK_PRESENT_MODE_FIFO_KHR ||
+                        info->presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR ||
+                        info->presentMode == VK_PRESENT_MODE_MAILBOX_KHR ||
+                        info->presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR);
+   VkResult result;
+
+   mesa_logi("panvk framegen: swapchain %ux%u format %d mode %d images %u usage 0x%x flags 0x%x%s",
+             info->imageExtent.width, info->imageExtent.height, info->imageFormat,
+             info->presentMode, info->minImageCount, info->imageUsage, info->flags,
+             usable ? "" : ", left as it is");
+   if (!usable)
+      return real_CreateSwapchain(device, info, alloc, swapchain);
+
+   VkSwapchainCreateInfoKHR ours = *info;
+   ours.minImageCount += FG_EXTRA_IMAGES;
+   ours.imageUsage |= mode >= FG_INTERPOLATE
+                         ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                         : VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+   /* Both frames of a pair are queued together: only FIFO shows each of them. */
+   ours.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+   result = real_CreateSwapchain(device, &ours, alloc, swapchain);
+   if (result != VK_SUCCESS) {
+      mesa_logw("panvk framegen: the swapchain with spare images failed (%d)", result);
+      return real_CreateSwapchain(device, info, alloc, swapchain);
+   }
+
+   struct fg_swapchain sc = {
+      .handle = *swapchain,
+      .device = device,
+      .surface = info->surface,
+      .extent = info->imageExtent,
+      .format = info->imageFormat,
+      .image_count = FG_MAX_IMAGES,
+      .spare = UINT32_MAX,
+      .previous = UINT32_MAX,
+   };
+   result = real_GetSwapchainImages(device, *swapchain, &sc.image_count, sc.images);
+   if (result != VK_SUCCESS) {
+      mesa_logw("panvk framegen: %u images or more, not generating", sc.image_count);
+      return VK_SUCCESS;
+   }
+   mesa_logi("panvk framegen: %u images, %u of them spare", sc.image_count, FG_EXTRA_IMAGES);
+
+   pthread_mutex_lock(&fg.lock);
+   for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++)
+      if (fg.surfaces[i].surface == sc.surface)
+         sc.window = fg.surfaces[i].window;
+   for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++) {
+      if (!fg.swapchains[i].handle) {
+         fg.swapchains[i] = sc;
+         break;
+      }
+   }
+   pthread_mutex_unlock(&fg.lock);
+   return VK_SUCCESS;
+}
+
+static const struct vk_device_dispatch_table *
+fg_table(VkDevice device)
+{
+   VK_FROM_HANDLE(vk_device, dev, device);
+   return &dev->dispatch_table;
+}
+
+static void
+fg_free_objects(struct fg_swapchain *sc)
+{
+   const struct vk_device_dispatch_table *t = fg_table(sc->device);
+   for (unsigned i = 0; i < FG_SLOTS; i++) {
+      struct fg_slot *slot = &sc->slots[i];
+      if (slot->pending)
+         t->WaitForFences(sc->device, 1, &slot->fence, VK_TRUE, 1000000000ull);
+      t->DestroyFence(sc->device, slot->fence, NULL);
+      t->DestroySemaphore(sc->device, slot->acquired, NULL);
+      t->DestroySemaphore(sc->device, slot->drawn_generated, NULL);
+      t->DestroySemaphore(sc->device, slot->drawn_real, NULL);
+   }
+   t->DestroyCommandPool(sc->device, sc->pool, NULL);
+   panvk_g2_interp_destroy(sc->interp);
+   for (unsigned i = 0; i < sc->image_count; i++)
+      t->DestroyImageView(sc->device, sc->views[i], NULL);
+   memset(sc->slots, 0, sizeof(sc->slots));
+   sc->pool = VK_NULL_HANDLE;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+fg_DestroySwapchain(VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks *alloc)
+{
+   struct fg_swapchain *sc = fg_find(swapchain);
+   if (sc) {
+      fg_free_objects(sc);
+      pthread_mutex_lock(&fg.lock);
+      memset(sc, 0, sizeof(*sc));
+      pthread_mutex_unlock(&fg.lock);
+   }
+   real_DestroySwapchain(device, swapchain, alloc);
+}
+
+static bool
+fg_make_interp(struct fg_swapchain *sc)
+{
+   VK_FROM_HANDLE(vk_device, dev, sc->device);
+   const struct vk_device_dispatch_table *t = &dev->dispatch_table;
+   for (unsigned i = 0; i < sc->image_count; i++) {
+      const VkImageViewCreateInfo view = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+         .image = sc->images[i],
+         .viewType = VK_IMAGE_VIEW_TYPE_2D,
+         .format = sc->format,
+         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+      };
+      if (t->CreateImageView(sc->device, &view, NULL, &sc->views[i]) != VK_SUCCESS)
+         return false;
+   }
+   VkPhysicalDeviceMemoryProperties2 memory = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+   };
+   dev->physical->dispatch_table.GetPhysicalDeviceMemoryProperties2(
+      vk_physical_device_to_handle(dev->physical), &memory);
+   const struct g2_interp_info info = {
+      .device = sc->device,
+      .table = t,
+      .memory = &memory.memoryProperties,
+      .tick_ms = dev->physical->properties.timestampPeriod / 1e6,
+      .extent = sc->extent,
+      .format = sc->format,
+      .srgb = vk_format_is_srgb(sc->format),
+      .show_vectors = debug_get_option_g2_framegen() == FG_VECTORS,
+   };
+   sc->interp = panvk_g2_interp_create(&info);
+   return sc->interp != NULL;
+}
+
+static bool
+fg_make_objects(struct fg_swapchain *sc, uint32_t queue_family)
+{
+   const struct vk_device_dispatch_table *t = fg_table(sc->device);
+   const VkCommandPoolCreateInfo pool_info = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+      .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+      .queueFamilyIndex = queue_family,
+   };
+   if (t->CreateCommandPool(sc->device, &pool_info, NULL, &sc->pool) != VK_SUCCESS)
+      return false;
+   for (unsigned i = 0; i < FG_SLOTS; i++) {
+      struct fg_slot *slot = &sc->slots[i];
+      const VkCommandBufferAllocateInfo cmd_info = {
+         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+         .commandPool = sc->pool,
+         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+         .commandBufferCount = 1,
+      };
+      const VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+      /* Exported as a sync file when the image goes back to the window. */
+      const VkSemaphoreCreateInfo sem_info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+      if (t->AllocateCommandBuffers(sc->device, &cmd_info, &slot->cmd) != VK_SUCCESS ||
+          t->CreateFence(sc->device, &fence_info, NULL, &slot->fence) != VK_SUCCESS ||
+          t->CreateSemaphore(sc->device, &sem_info, NULL, &slot->acquired) != VK_SUCCESS ||
+          t->CreateSemaphore(sc->device, &sem_info, NULL, &slot->drawn_generated) != VK_SUCCESS ||
+          t->CreateSemaphore(sc->device, &sem_info, NULL, &slot->drawn_real) != VK_SUCCESS)
+         return false;
+   }
+   return debug_get_option_g2_framegen() < FG_INTERPOLATE || fg_make_interp(sc);
+}
+
+static void
+fg_image_barrier(const struct vk_device_dispatch_table *t, VkCommandBuffer cmd, VkImage image,
+                 VkImageLayout from, VkImageLayout to)
+{
+   const VkImageMemoryBarrier2 barrier = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+      .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+      .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
+      .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+      .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+      .oldLayout = from,
+      .newLayout = to,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .image = image,
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+   };
+   const VkDependencyInfo dep = {
+      .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+      .imageMemoryBarrierCount = 1,
+      .pImageMemoryBarriers = &barrier,
+   };
+   t->CmdPipelineBarrier2(cmd, &dep);
+}
+
+static void
+fg_record_repeat(struct fg_swapchain *sc, VkCommandBuffer cmd, VkImage from, VkImage to)
+{
+   const struct vk_device_dispatch_table *t = fg_table(sc->device);
+   const VkImageCopy region = {
+      .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+      .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+      .extent = {sc->extent.width, sc->extent.height, 1},
+   };
+   fg_image_barrier(t, cmd, from, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+   fg_image_barrier(t, cmd, to, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+   t->CmdCopyImage(cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+   fg_image_barrier(t, cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+   fg_image_barrier(t, cmd, to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+}
+
+/* Draws the frame between the previous image and the current one into the spare image. */
+static VkResult
+fg_record(struct fg_swapchain *sc, unsigned slot_index, uint32_t current, uint32_t spare)
+{
+   const struct vk_device_dispatch_table *t = fg_table(sc->device);
+   const VkCommandBuffer cmd = sc->slots[slot_index].cmd;
+   const VkCommandBufferBeginInfo begin = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+   };
+   const VkImage frames[2] = {sc->images[sc->previous], sc->images[current]};
+
+   VkResult result = t->ResetCommandBuffer(cmd, 0);
+   if (result == VK_SUCCESS)
+      result = t->BeginCommandBuffer(cmd, &begin);
+   if (result != VK_SUCCESS)
+      return result;
+   if (!sc->interp) {
+      fg_record_repeat(sc, cmd, frames[0], sc->images[spare]);
+      return t->EndCommandBuffer(cmd);
+   }
+
+   for (unsigned i = 0; i < 2; i++)
+      fg_image_barrier(t, cmd, frames[i], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+   fg_image_barrier(t, cmd, sc->images[spare], VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+   /* sc->frames counts every frame the application presents, so the previous one is right before. */
+   panvk_g2_interp_record(sc->interp, cmd, slot_index, sc->views[sc->previous], sc->frames - 1,
+                          sc->views[current], sc->frames, sc->views[spare]);
+   for (unsigned i = 0; i < 2; i++)
+      fg_image_barrier(t, cmd, frames[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+   fg_image_barrier(t, cmd, sc->images[spare], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+   return t->EndCommandBuffer(cmd);
+}
+
+static void
+fg_report(struct fg_swapchain *sc)
+{
+   const int64_t now = os_time_get_nano();
+   if (!sc->last_report_ns)
+      sc->last_report_ns = now;
+   if (now - sc->last_report_ns < 5000000000ll)
+      return;
+   const double secs = (now - sc->last_report_ns) / 1e9;
+   const uint64_t frames = sc->frames - sc->last_frames;
+   mesa_logi("panvk framegen: %.1f frames/s, %.1f generated/s, %.1f skipped/s, per frame acquire "
+             "%.2f ms submit %.2f ms all %.2f ms%s", frames / secs,
+             (sc->generated - sc->last_generated) / secs, (sc->skipped - sc->last_skipped) / secs,
+             sc->acquire_ns / 1e6 / MAX2(frames, 1), sc->submit_ns / 1e6 / MAX2(frames, 1),
+             sc->present_ns / 1e6 / MAX2(frames, 1), sc->paced ? ", spaced evenly" : "");
+   if (sc->made.count)
+      mesa_logi("panvk framegen: GPU %.2f ms per generated frame, difference left %.4f, moving "
+                "%.0f%%, %u cuts in %u", sc->made.gpu_ms / sc->made.count,
+                sc->made.difference / sc->made.count, 100 * sc->made.moving / sc->made.count,
+                sc->made.cuts, sc->made.count);
+   memset(&sc->made, 0, sizeof(sc->made));
+   sc->last_report_ns = now;
+   sc->last_frames = sc->frames;
+   sc->last_generated = sc->generated;
+   sc->last_skipped = sc->skipped;
+   sc->acquire_ns = sc->submit_ns = sc->present_ns = 0;
+}
+
+/* Takes an image for the next slot to draw into, if there is none yet. */
+static bool
+fg_acquire(struct fg_swapchain *sc, uint64_t timeout_ns)
+{
+   const struct vk_device_dispatch_table *t = fg_table(sc->device);
+   const unsigned slot_index = sc->next_slot;
+   struct fg_slot *slot = &sc->slots[slot_index];
+   struct g2_interp_stats stats;
+
+   if (sc->spare != UINT32_MAX)
+      return true;
+   if (slot->pending) {
+      if (t->WaitForFences(sc->device, 1, &slot->fence, VK_TRUE, timeout_ns) != VK_SUCCESS)
+         return false;
+      t->ResetFences(sc->device, 1, &slot->fence);
+      slot->pending = false;
+      if (sc->interp && panvk_g2_interp_stats(sc->interp, slot_index, &stats)) {
+         sc->made.count++;
+         sc->made.cuts += stats.cut;
+         sc->made.gpu_ms += stats.gpu_ms;
+         sc->draw_ns = (sc->draw_ns * 7 + (uint64_t)(stats.gpu_ms * 1e6)) / 8;
+         sc->made.difference += stats.difference;
+         sc->made.moving += stats.moving;
+      }
+   }
+   const int64_t t0 = os_time_get_nano();
+   const VkResult result = real_AcquireNextImage(sc->device, sc->handle, timeout_ns, slot->acquired,
+                                                 VK_NULL_HANDLE, &sc->spare);
+   sc->acquire_ns += os_time_get_nano() - t0;
+   if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+      sc->spare = UINT32_MAX;
+   return sc->spare != UINT32_MAX;
+}
+
+/* Presents a generated frame ahead of the application's. False: nothing was presented and the
+ * application's semaphores are untouched. */
+static bool
+fg_generate(struct fg_swapchain *sc, VkQueue queue, const VkPresentInfoKHR *info, VkResult *result)
+{
+   VK_FROM_HANDLE(vk_queue, vk_queue, queue);
+   const struct vk_device_dispatch_table *t = fg_table(sc->device);
+
+   if (sc->failed || sc->previous == UINT32_MAX || info->waitSemaphoreCount > 8 ||
+       !sc->refresh_ns || sc->refresh_ns > FG_SLOWEST_REFRESH_NS)
+      return false;
+   if (!sc->ready) {
+      sc->ready = fg_make_objects(sc, vk_queue->queue_family_index);
+      if (!sc->ready) {
+         mesa_logw("panvk framegen: no objects, not generating");
+         sc->failed = true;
+         return false;
+      }
+   }
+
+   if (!fg_acquire(sc, 8000000ull))
+      return false;
+
+   const unsigned slot_index = sc->next_slot;
+   struct fg_slot *slot = &sc->slots[slot_index];
+   const uint32_t spare = sc->spare;
+   const int64_t t0 = os_time_get_nano();
+   VkResult r = fg_record(sc, slot_index, info->pImageIndices[0], spare);
+   if (r != VK_SUCCESS) {
+      /* The spare image is lost to the swapchain; so is the chance to go on. */
+      mesa_logw("panvk framegen: recording failed (%d), not generating any more", r);
+      sc->failed = true;
+      return false;
+   }
+
+   VkSemaphoreSubmitInfo waits[9];
+   uint32_t wait_count = 0;
+   waits[wait_count++] = (VkSemaphoreSubmitInfo){
+      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+      .semaphore = slot->acquired,
+      .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+   };
+   for (uint32_t i = 0; i < info->waitSemaphoreCount; i++)
+      waits[wait_count++] = (VkSemaphoreSubmitInfo){
+         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+         .semaphore = info->pWaitSemaphores[i],
+         .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+      };
+   const VkSemaphoreSubmitInfo signals[2] = {
+      {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = slot->drawn_generated,
+       .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+      {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = slot->drawn_real,
+       .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT},
+   };
+   const VkCommandBufferSubmitInfo cmd = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+      .commandBuffer = slot->cmd,
+   };
+   const VkSubmitInfo2 submit = {
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+      .waitSemaphoreInfoCount = wait_count,
+      .pWaitSemaphoreInfos = waits,
+      .commandBufferInfoCount = 1,
+      .pCommandBufferInfos = &cmd,
+      .signalSemaphoreInfoCount = 2,
+      .pSignalSemaphoreInfos = signals,
+   };
+   r = t->QueueSubmit2(queue, 1, &submit, slot->fence);
+   if (r != VK_SUCCESS) {
+      mesa_logw("panvk framegen: the submission failed (%d), not generating any more", r);
+      sc->failed = true;
+      *result = r;
+      return true;
+   }
+   sc->submit_ns += os_time_get_nano() - t0;
+   slot->pending = true;
+   sc->next_slot = (slot_index + 1) % FG_SLOTS;
+   sc->spare = UINT32_MAX;
+
+   const VkPresentInfoKHR generated = {
+      .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+      .waitSemaphoreCount = 1,
+      .pWaitSemaphores = &slot->drawn_generated,
+      .swapchainCount = 1,
+      .pSwapchains = &sc->handle,
+      .pImageIndices = &spare,
+   };
+   /* The soonest the generated frame can be on screen: drawn, then two refreshes to compose it. */
+   const int64_t soonest = t0 + sc->draw_ns + 2 * sc->refresh_ns;
+   if (sc->paced)
+      fg_show_from(sc, soonest);
+   real_QueuePresent(queue, &generated);
+   VkPresentInfoKHR real = *info;
+   real.waitSemaphoreCount = 1;
+   real.pWaitSemaphores = &slot->drawn_real;
+   if (sc->paced)
+      fg_show_from(sc, soonest + sc->interval_ns / 2);
+   *result = real_QueuePresent(queue, &real);
+   sc->generated++;
+   fg_acquire(sc, 0);
+   return true;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+fg_QueuePresent(VkQueue queue, const VkPresentInfoKHR *info)
+{
+   struct fg_swapchain *sc = info->swapchainCount == 1 ? fg_find(info->pSwapchains[0]) : NULL;
+   if (!sc) {
+      static uint64_t presents;
+      static int64_t last;
+      const uint64_t n = __atomic_add_fetch(&presents, 1, __ATOMIC_RELAXED);
+      if (n % 600 == 1) {
+         const int64_t now = os_time_get_nano();
+         mesa_logi("panvk framegen: present %llu passed on, %.1f/s", (unsigned long long)n,
+                   last ? 600 / ((now - last) / 1e9) : 0.0);
+         last = now;
+      }
+      return real_QueuePresent(queue, info);
+   }
+
+   VkResult result;
+   fg_watch_refresh(sc);
+   const int64_t t0 = os_time_get_nano();
+   fg_measure_interval(sc, t0);
+   if (!fg_generate(sc, queue, info, &result)) {
+      if (sc->paced)
+         fg_show_from(sc, NATIVE_WINDOW_TIMESTAMP_AUTO);
+      result = real_QueuePresent(queue, info);
+      sc->skipped++;
+   }
+   sc->present_ns += os_time_get_nano() - t0;
+   sc->frames++;
+   sc->previous = info->pImageIndices[0];
+   fg_report(sc);
+   return result;
+}
+
+/* The loader's table (frameworks/native/vulkan/libvulkan/driver_gen.cpp, g_proc_hooks):
+ * struct { const char *name; enum type; enum extension; PFN proc; PFN checked_proc; }. */
+struct loader_entry {
+   const char *name;
+   uint32_t type, extension;
+   void *proc, *checked_proc;
+};
+
+struct loader_image {
+   uintptr_t address, base;
+   const ElfW(Phdr) *phdr;
+   unsigned phnum;
+};
+
+static int
+fg_find_loader(struct dl_phdr_info *info, size_t size, void *data)
+{
+   struct loader_image *image = data;
+   for (unsigned i = 0; i < info->dlpi_phnum; i++) {
+      const ElfW(Phdr) *p = &info->dlpi_phdr[i];
+      if (p->p_type == PT_LOAD && image->address - info->dlpi_addr - p->p_vaddr < p->p_memsz) {
+         image->base = info->dlpi_addr;
+         image->phdr = info->dlpi_phdr;
+         image->phnum = info->dlpi_phnum;
+         return 1;
+      }
+   }
+   return 0;
+}
+
+/* Bytes left in the image's segment at this address, 0 outside or without all of the flags. */
+static size_t
+fg_segment_left(const struct loader_image *image, uintptr_t address, unsigned flags)
+{
+   for (unsigned i = 0; i < image->phnum; i++) {
+      const ElfW(Phdr) *p = &image->phdr[i];
+      const uintptr_t start = image->base + p->p_vaddr;
+      if (p->p_type == PT_LOAD && (p->p_flags & flags) == flags && address - start < p->p_memsz)
+         return start + p->p_memsz - address;
+   }
+   return 0;
+}
+
+void
+panvk_g2_framegen_hook_loader(const void *caller)
+{
+   static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+   static bool done;
+   struct hook {
+      const char *name;
+      void *ours;
+      void **real;
+      struct loader_entry *entry;
+   } hooks[] = {
+      {"vkCreateAndroidSurfaceKHR", fg_CreateAndroidSurface, (void **)&real_CreateAndroidSurface},
+      {"vkDestroySurfaceKHR", fg_DestroySurface, (void **)&real_DestroySurface},
+      {"vkCreateSwapchainKHR", fg_CreateSwapchain, (void **)&real_CreateSwapchain},
+      {"vkDestroySwapchainKHR", fg_DestroySwapchain, (void **)&real_DestroySwapchain},
+      {"vkGetSwapchainImagesKHR", NULL, (void **)&real_GetSwapchainImages},
+      {"vkAcquireNextImageKHR", NULL, (void **)&real_AcquireNextImage},
+      {"vkQueuePresentKHR", fg_QueuePresent, (void **)&real_QueuePresent},
+      {"vkGetRefreshCycleDurationGOOGLE", NULL, (void **)&real_GetRefreshCycleDuration},
+   };
+
+   if (debug_get_option_g2_framegen() <= FG_OFF)
+      return;
+   pthread_mutex_lock(&lock);
+   if (done)
+      goto out;
+
+   struct loader_image image = {.address = (uintptr_t)caller};
+   if (!dl_iterate_phdr(fg_find_loader, &image)) {
+      mesa_logw("panvk framegen: nothing known at the caller's address, not hooked");
+      goto out;
+   }
+
+   const ElfW(Phdr) *relro = NULL;
+   for (unsigned i = 0; i < image.phnum; i++)
+      if (image.phdr[i].p_type == PT_GNU_RELRO)
+         relro = &image.phdr[i];
+   if (!relro)
+      goto missing;
+   const uintptr_t start = image.base + relro->p_vaddr;
+   for (uintptr_t at = ALIGN_POT(start, 8);
+        at + sizeof(struct loader_entry) <= start + relro->p_filesz; at += 8) {
+      struct loader_entry *e = (struct loader_entry *)at;
+      const size_t left = fg_segment_left(&image, (uintptr_t)e->name, PF_R);
+      if (!left || e->type > 2 || e->extension > 255 ||
+          !fg_segment_left(&image, (uintptr_t)e->proc, PF_X) ||
+          (e->checked_proc && !fg_segment_left(&image, (uintptr_t)e->checked_proc, PF_X)))
+         continue;
+      for (unsigned i = 0; i < ARRAY_SIZE(hooks); i++) {
+         const size_t length = strlen(hooks[i].name) + 1;
+         if (left >= length && !memcmp(e->name, hooks[i].name, length)) {
+            if (hooks[i].entry)
+               goto missing; /* twice: not the table we think it is */
+            hooks[i].entry = e;
+         }
+      }
+   }
+   for (unsigned i = 0; i < ARRAY_SIZE(hooks); i++)
+      if (!hooks[i].entry)
+         goto missing;
+
+   const uintptr_t page = sysconf(_SC_PAGESIZE);
+   const uintptr_t first = start & ~(page - 1);
+   const size_t size = ALIGN_POT(start + relro->p_memsz, page) - first;
+   if (mprotect((void *)first, size, PROT_READ | PROT_WRITE)) {
+      mesa_logw("panvk framegen: the loader's table cannot be written, not hooked");
+      goto out;
+   }
+   for (unsigned i = 0; i < ARRAY_SIZE(hooks); i++) {
+      *hooks[i].real = hooks[i].entry->proc;
+      if (hooks[i].ours)
+         hooks[i].entry->proc = hooks[i].ours;
+   }
+   mprotect((void *)first, size, PROT_READ);
+   done = true;
+   mesa_logi("panvk framegen: hooked the loader at %p, mode %d", (void *)image.base,
+             (int)debug_get_option_g2_framegen());
+   goto out;
+
+missing:
+   mesa_logw("panvk framegen: the loader's table was not found, not hooked");
+out:
+   pthread_mutex_unlock(&lock);
+}
