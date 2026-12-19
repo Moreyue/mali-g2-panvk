@@ -5506,12 +5506,14 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
 
       const unsigned follow = panvk_per_arch(g2_vt_follow_buffers)();
       const bool vt_buffers =
-         follow
+         (follow & 1)
             ? !(follow & 4) && lazy->fs_storage_before && (vs->info.uses_global || vs->info.writes_global)
             : vs->info.writes_global || lazy->fs_storage_before;
 
+      const bool vt_images = vs->info.reads_images && !(follow & 16);
+
       if (lazy->mask[PANVK_SUBQUEUE_VERTEX_TILER] &&
-          (vs->info.reads_images || vt_buffers || cmdbuf->state.cond_render.enabled)) {
+          (vt_images || vt_buffers || cmdbuf->state.cond_render.enabled)) {
          if (panvk_g2_diagnostics) {
             panvk_g2_rec_stat(vs->info.reads_images ? PANVK_G2_REC_LAZY_VT_TEX
                               : vs->info.writes_global ? PANVK_G2_REC_LAZY_VT_VSSTORE
@@ -5525,7 +5527,7 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
                                : lazy->fs_storage_before ? 1
                                : lazy->fs_global_before ? 2 : 3));
          }
-         lazy->keep_clean = vs->info.reads_images || cmdbuf->state.cond_render.enabled;
+         lazy->keep_clean = vt_images || cmdbuf->state.cond_render.enabled;
          panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER, 0,
                                                 PANVK_G2_LAZY_SITE_DRAW);
          lazy->keep_clean = false;
