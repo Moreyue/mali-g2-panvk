@@ -1,0 +1,210 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * PANVK_G2_VT_TRACK: which memory the fragment and compute subqueues touch, and whether a draw's
+ * vertex/tiler work overlaps it (2.69 section 132).
+ *
+ * A barrier makes the vertex/tiler subqueue depend on everything the other two did before it.
+ * The dependency only matters to a draw that reads memory they wrote, or writes memory they
+ * touched. Whatever is not known counts as all of memory: work of earlier or secondary command
+ * buffers, anything recorded on the compute subqueue that does not say what it writes, shaders
+ * with global pointers, descriptors the CPU cannot read when the draw is recorded.
+ */
+#ifndef PANVK_G2_TRACK_H
+#define PANVK_G2_TRACK_H
+
+#include "panvk_cmd_buffer.h"
+#include "panvk_cmd_desc_state.h"
+#include "panvk_descriptor_set.h"
+#include "panvk_g2_trace.h"
+#include "panvk_shader.h"
+
+#if PAN_ARCH == 15
+
+static inline void
+g2_ranges_add(struct g2_ranges *r, uint64_t lo, uint64_t hi)
+{
+   if (r->all || hi <= lo)
+      return;
+
+   /* The last entries are the likeliest to match: rings move forward. */
+   uint32_t best = 0;
+   uint64_t best_growth = UINT64_MAX;
+   for (uint32_t k = r->count; k-- > 0;) {
+      const uint64_t l = MIN2(r->r[k].lo, lo), h = MAX2(r->r[k].hi, hi);
+      const uint64_t size = r->r[k].hi - r->r[k].lo;
+
+      if (lo <= r->r[k].hi && hi >= r->r[k].lo) {
+         r->r[k].lo = l;
+         r->r[k].hi = h;
+         return;
+      }
+      if (h - l - size < best_growth) {
+         best_growth = h - l - size;
+         best = k;
+      }
+   }
+   if (r->count < G2_TRACK_RANGES) {
+      r->r[r->count].lo = lo;
+      r->r[r->count++].hi = hi;
+      return;
+   }
+   /* Full: cover the gap to the nearest one as well. */
+   r->r[best].lo = MIN2(r->r[best].lo, lo);
+   r->r[best].hi = MAX2(r->r[best].hi, hi);
+}
+
+static inline bool
+g2_ranges_hit(const struct g2_ranges *r, uint64_t lo, uint64_t hi)
+{
+   if (hi <= lo)
+      return false;
+   if (r->all)
+      return true;
+   for (uint32_t k = 0; k < r->count; k++) {
+      if (lo < r->r[k].hi && hi > r->r[k].lo)
+         return true;
+   }
+   return false;
+}
+
+static inline bool
+g2_ranges_empty(const struct g2_ranges *r)
+{
+   return !r->all && !r->count;
+}
+
+static inline void
+g2_ranges_move(struct g2_ranges *dst, struct g2_ranges *src)
+{
+   if (src->all)
+      dst->all = true;
+   for (uint32_t k = 0; k < src->count; k++)
+      g2_ranges_add(dst, src->r[k].lo, src->r[k].hi);
+   src->all = false;
+   src->count = 0;
+}
+
+static inline void
+g2_ranges_clear(struct g2_ranges *r)
+{
+   r->all = false;
+   r->count = 0;
+}
+
+/* The buffer a use refers to. False: unknown. An empty range means nothing is bound. */
+static inline bool
+g2_track_use_range(const struct panvk_descriptor_state *ds, const struct panvk_g2_mem_use *u,
+                   uint32_t elem, uint64_t *lo, uint64_t *hi)
+{
+   const struct panvk_descriptor_set *set = u->set < MAX_SETS ? ds->sets[u->set] : NULL;
+   const uint32_t idx = u->index + elem;
+
+   *lo = *hi = 0;
+   if (!set)
+      return false;
+   if (u->dyn) {
+      if (idx >= MAX_DYNAMIC_BUFFERS)
+         return false;
+      *lo = set->dyn_bufs[idx].dev_addr + ds->dyn_buf_offsets[u->set][idx];
+      *hi = *lo + align64(set->dyn_bufs[idx].size, 16);
+      return true;
+   }
+   if (!set->descs.host || idx >= set->desc_count)
+      return false;
+
+   struct mali_buffer_packed packed;
+   memcpy(&packed, (const uint8_t *)set->descs.host + (size_t)idx * PANVK_DESCRIPTOR_SIZE,
+          sizeof(packed));
+   pan_unpack(&packed, BUFFER, desc);
+   *lo = desc.address;
+   *hi = desc.address + desc.size;
+   return true;
+}
+
+/* Adds what a shader writes to w and all it touches to a. */
+static inline void
+g2_track_add_shader(struct g2_ranges *w, struct g2_ranges *a,
+                    const struct panvk_descriptor_state *ds,
+                    const struct panvk_g2_mem_info *m)
+{
+   if (!m->valid || m->unknown_w)
+      w->all = true;
+   if (!m->valid || m->unknown_w || m->unknown_r)
+      a->all = true;
+   for (uint32_t k = 0; k < m->count; k++) {
+      const struct panvk_g2_mem_use *u = &m->use[k];
+
+      for (uint32_t e = 0; e < u->count; e++) {
+         uint64_t lo, hi;
+
+         if (!g2_track_use_range(ds, u, e, &lo, &hi)) {
+            a->all = true;
+            w->all |= u->write;
+            continue;
+         }
+         g2_ranges_add(a, lo, hi);
+         if (u->write)
+            g2_ranges_add(w, lo, hi);
+      }
+   }
+}
+
+/* Whether a shader run by (or copied for by) the vertex/tiler subqueue overlaps: reads against
+ * w, writes against a. Returns 0, or 1 for a read, 2 for a write, 3 for something unknown. */
+static inline unsigned
+g2_track_shader_hits(const struct g2_ranges *w, const struct g2_ranges *a,
+                     const struct panvk_descriptor_state *ds,
+                     const struct panvk_g2_mem_info *m, bool reads_only)
+{
+   const bool any_w = !g2_ranges_empty(w), any_a = !g2_ranges_empty(a);
+
+   if (!any_w && (reads_only || !any_a))
+      return 0;
+   if (!m->valid || (m->unknown_r && any_w) || (m->unknown_w && !reads_only && any_a))
+      return 3;
+   for (uint32_t k = 0; k < m->count; k++) {
+      const struct panvk_g2_mem_use *u = &m->use[k];
+      const bool write = u->write && !reads_only;
+
+      for (uint32_t e = 0; e < u->count; e++) {
+         uint64_t lo, hi;
+
+         if (!g2_track_use_range(ds, u, e, &lo, &hi))
+            return 3;
+         if (g2_ranges_hit(w, lo, hi))
+            return write ? 2 : 1;
+         if (write && g2_ranges_hit(a, lo, hi))
+            return 2;
+      }
+   }
+   return 0;
+}
+
+/* The dependency the last barriers left on subqueue x is settled: the vertex/tiler subqueue
+ * waited for it. */
+static inline void
+g2_track_settle(struct g2_track *t, unsigned x)
+{
+   t->pend &= ~BITFIELD_BIT(x);
+   g2_ranges_clear(&t->w[x][0]);
+   g2_ranges_clear(&t->a[x][0]);
+}
+
+/* A barrier makes the vertex/tiler subqueue wait for subqueue x. */
+static inline void
+g2_track_barrier(struct g2_track *t, unsigned x)
+{
+   t->pend |= BITFIELD_BIT(x);
+   g2_ranges_move(&t->w[x][0], &t->w[x][1]);
+   g2_ranges_move(&t->a[x][0], &t->a[x][1]);
+}
+
+static inline void
+g2_track_unknown(struct g2_track *t, unsigned x)
+{
+   t->w[x][1].all = t->a[x][1].all = true;
+}
+
+#endif
+#endif

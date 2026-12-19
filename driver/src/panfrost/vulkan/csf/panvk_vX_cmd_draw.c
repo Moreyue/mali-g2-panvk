@@ -24,6 +24,7 @@
 #include "panvk_cmd_desc_state.h"
 #include "panvk_cmd_draw.h"
 #include "panvk_g2_trace.h"
+#include "panvk_g2_track.h"
 #include "panvk_entrypoints.h"
 #include "panvk_image.h"
 #include "panvk_image_view.h"
@@ -5401,6 +5402,89 @@ launch_indirect_draw(struct panvk_cmd_buffer *cmdbuf,
    }
 }
 
+#if PAN_ARCH == 15
+/* PANVK_G2_VT_TRACK: whether the vertex/tiler half of this draw has to wait for what subqueue x
+ * did before the last barrier. */
+static enum panvk_g2_track_why
+g2_track_draw_needs(const struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw,
+                    const struct panvk_shader_variant *vs, const struct panvk_shader *fs,
+                    unsigned x)
+{
+   const struct g2_track *t = &cmdbuf->state.g2_track;
+   const struct g2_ranges *w = &t->w[x][0], *a = &t->a[x][0];
+   const struct panvk_descriptor_state *ds = &cmdbuf->state.gfx.desc_state;
+
+   if (vs->info.reads_images || cmdbuf->state.cond_render.enabled)
+      return PANVK_G2_TRACK_TEX;
+   if (w->all)
+      return PANVK_G2_TRACK_UNKNOWN;
+
+   switch (g2_track_shader_hits(w, a, ds, &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem, false)) {
+   case 1: return PANVK_G2_TRACK_VS_READ;
+   case 2: return PANVK_G2_TRACK_VS_WRITE;
+   case 3: return PANVK_G2_TRACK_SHADER;
+   default: break;
+   }
+   if (g2_ranges_empty(w))
+      return PANVK_G2_TRACK_NONE;
+
+   /* The command stream copies uniforms for the fragment shader when it reaches the draw. */
+   if (fs) {
+      switch (g2_track_shader_hits(w, a, ds, &fs->desc_info.g2_mem, true)) {
+      case 0: break;
+      case 3: return PANVK_G2_TRACK_SHADER;
+      default: return PANVK_G2_TRACK_FS_READ;
+      }
+   }
+
+   const struct vk_vertex_input_state *vi = cmdbuf->vk.dynamic_graphics_state.vi;
+   u_foreach_bit(i, vi->bindings_valid) {
+      if (i >= cmdbuf->state.gfx.vb.count)
+         continue;
+      const struct panvk_attrib_buf *vb = &cmdbuf->state.gfx.vb.bufs[i];
+      if (g2_ranges_hit(w, vb->address, vb->address + vb->size))
+         return PANVK_G2_TRACK_VB;
+   }
+   if (draw->index.index_size &&
+       g2_ranges_hit(w, draw->index.buffer_dev_addr,
+                     draw->index.buffer_dev_addr + draw->index.buffer_size))
+      return PANVK_G2_TRACK_IB;
+   if (draw->indirect.buffer_dev_addr &&
+       (g2_ranges_hit(w, draw->indirect.buffer_dev_addr,
+                      draw->indirect.buffer_dev_addr +
+                         (uint64_t)draw->indirect.draw_count * draw->indirect.stride + 20) ||
+        (draw->indirect.count_buffer_dev_addr &&
+         g2_ranges_hit(w, draw->indirect.count_buffer_dev_addr,
+                       draw->indirect.count_buffer_dev_addr + 4))))
+      return PANVK_G2_TRACK_INDIRECT;
+
+   return PANVK_G2_TRACK_NONE;
+}
+
+static void
+g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw,
+              const struct panvk_shader_variant *vs, const struct panvk_shader *fs)
+{
+   struct g2_track *t = &cmdbuf->state.g2_track;
+
+   u_foreach_bit(x, t->pend) {
+      const enum panvk_g2_track_why why = g2_track_draw_needs(cmdbuf, draw, vs, fs, x);
+
+      if (why == PANVK_G2_TRACK_NONE) {
+         panvk_g2_rec_stat(PANVK_G2_REC_TRACK_PASS);
+         continue;
+      }
+      panvk_g2_rec_stat((x == PANVK_SUBQUEUE_FRAGMENT ? PANVK_G2_REC_TRACK_F
+                                                      : PANVK_G2_REC_TRACK_C) + why);
+      g2_track_settle(t, x);
+   }
+
+   if (fs)
+      g2_track_add_shader(&t->w[PANVK_SUBQUEUE_FRAGMENT][1], &t->a[PANVK_SUBQUEUE_FRAGMENT][1],
+                          &cmdbuf->state.gfx.desc_state, &fs->desc_info.g2_mem);
+}
+#endif
+
 static void
 panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
 {
@@ -5532,6 +5616,9 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
                                                 PANVK_G2_LAZY_SITE_DRAW);
          lazy->keep_clean = false;
       }
+
+      if (panvk_per_arch(g2_vt_track)())
+         g2_track_draw(cmdbuf, &draw, vs, get_fs(cmdbuf));
 
       panvk_g2_rec_stat(PANVK_G2_REC_DRAW);
       if (fs_var && fs_var->info.fs.g2_no_atest) {

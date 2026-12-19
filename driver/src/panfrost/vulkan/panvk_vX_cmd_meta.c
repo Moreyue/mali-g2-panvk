@@ -521,7 +521,26 @@ panvk_per_arch(CmdCopyBuffer2)(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(panvk_buffer, dst, pCopyBufferInfo->dstBuffer);
 
    cmdbuf->state.g2_xfer_dst = g2_xfer_dst_kind(dst);
+   if (panvk_per_arch(g2_vt_track)()) {
+      VK_FROM_HANDLE(panvk_buffer, src, pCopyBufferInfo->srcBuffer);
+      uint64_t *w = cmdbuf->state.g2_xfer_w, *r = cmdbuf->state.g2_xfer_r;
+
+      w[0] = r[0] = UINT64_MAX;
+      w[1] = r[1] = 0;
+      for (uint32_t i = 0; i < pCopyBufferInfo->regionCount; i++) {
+         const VkBufferCopy2 *c = &pCopyBufferInfo->pRegions[i];
+         const uint64_t d = panvk_buffer_gpu_ptr(dst, c->dstOffset);
+         const uint64_t s = panvk_buffer_gpu_ptr(src, c->srcOffset);
+
+         w[0] = MIN2(w[0], d);
+         w[1] = MAX2(w[1], d + c->size);
+         r[0] = MIN2(r[0], s);
+         r[1] = MAX2(r[1], s + c->size);
+      }
+      cmdbuf->state.g2_xfer_known = true;
+   }
    vk_common_CmdCopyBuffer2(commandBuffer, pCopyBufferInfo);
+   cmdbuf->state.g2_xfer_known = false;
    cmdbuf->state.g2_xfer_dst = 0;
 }
 #endif

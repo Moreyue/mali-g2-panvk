@@ -103,10 +103,34 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_VTC_OTHER_NOBUF,
    /* the first such wait of a command buffer, not counted above */
    PANVK_G2_REC_VTC_FIRST,
+   /* PANVK_G2_VT_TRACK: why a draw (or the end of the command buffer) would have to wait for the
+    * fragment / compute subqueue (enum panvk_g2_track_why), and the draws that found such a
+    * wait outstanding and would not need it. */
+   PANVK_G2_REC_TRACK_F,
+   PANVK_G2_REC_TRACK_C = PANVK_G2_REC_TRACK_F + 12,
+   PANVK_G2_REC_TRACK_PASS = PANVK_G2_REC_TRACK_C + 12,
+   /* things recorded on the compute subqueue that don't say what they write: a meta dispatch,
+    * anything else */
+   PANVK_G2_REC_TRACK_CUNK_META,
+   PANVK_G2_REC_TRACK_CUNK_OTHER,
    PANVK_G2_REC_COUNT,
 };
 
 extern unsigned long panvk_g2_rec_stats[PANVK_G2_REC_COUNT];
+
+enum panvk_g2_track_why {
+   PANVK_G2_TRACK_TEX,     /* the vertex shader reads textures, or conditional rendering */
+   PANVK_G2_TRACK_UNKNOWN, /* nothing is known about the work waited for */
+   PANVK_G2_TRACK_SHADER,  /* nothing is known about the draw's shaders */
+   PANVK_G2_TRACK_VB,
+   PANVK_G2_TRACK_IB,
+   PANVK_G2_TRACK_INDIRECT,
+   PANVK_G2_TRACK_VS_READ,
+   PANVK_G2_TRACK_VS_WRITE,
+   PANVK_G2_TRACK_FS_READ, /* uniforms the command stream copies for the fragment shader */
+   PANVK_G2_TRACK_END,
+   PANVK_G2_TRACK_NONE,
+};
 
 enum panvk_g2_lazy_site {
    PANVK_G2_LAZY_SITE_SIGNAL,  /* a barrier signals the waiting subqueue */

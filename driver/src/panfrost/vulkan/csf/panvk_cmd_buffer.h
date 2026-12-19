@@ -579,6 +579,27 @@ struct panvk_wls_cache {
    uint32_t shared_busy;
 };
 
+/* PANVK_G2_VT_TRACK, see panvk_g2_track.h. all: every address. */
+#define G2_TRACK_RANGES 48
+struct g2_ranges {
+   bool all;
+   uint32_t count;
+   struct {
+      uint64_t lo, hi;
+   } r[G2_TRACK_RANGES];
+};
+
+/* Per subqueue the vertex/tiler subqueue can depend on: what it wrote (w) and touched at all (a),
+ * [0] before the last barrier the vertex/tiler subqueue has to wait at, [1] since. pend: the
+ * subqueues such a wait is outstanding for. */
+struct g2_track {
+   uint32_t pend;
+   /* Where the compute subqueue stood after the last thing recorded on it that said what it
+    * writes: elsewhere means something did not. */
+   uintptr_t compute_pos;
+   struct g2_ranges w[PANVK_SUBQUEUE_COUNT][2], a[PANVK_SUBQUEUE_COUNT][2];
+};
+
 struct panvk_cmd_buffer {
    struct vk_command_buffer vk;
    VkCommandBufferUsageFlags flags;
@@ -759,6 +780,10 @@ struct panvk_cmd_buffer {
        * cannot be read by a promoted load (no uniform and no device address usage), 2 when it
        * can; 0 outside. g2_meta_compute counts open meta compute brackets. */
       uint8_t g2_xfer_dst;
+      /* PANVK_G2_VT_TRACK: the memory the transfer command being recorded writes and reads. */
+      bool g2_xfer_known;
+      uint64_t g2_xfer_w[2], g2_xfer_r[2];
+      struct g2_track g2_track;
       uint8_t g2_meta_compute;
 
       struct panvk_cond_render_state cond_render;
@@ -851,6 +876,10 @@ bool panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
 unsigned panvk_per_arch(g2_ird_mode)(void);
 unsigned panvk_per_arch(g2_vt_split)(void);
 unsigned panvk_per_arch(g2_vt_follow_buffers)(void);
+unsigned panvk_per_arch(g2_vt_track)(void);
+uintptr_t panvk_per_arch(g2_compute_pos)(struct panvk_cmd_buffer *cmdbuf);
+void panvk_per_arch(g2_track_dispatch)(struct panvk_cmd_buffer *cmdbuf,
+                                       const struct panvk_shader *shader);
 /* PANVK_G2_EMPTY_CLEAR bit 1: issue a deferred clear now (outside a render pass). */
 void panvk_per_arch(g2_flush_pending_clear)(struct panvk_cmd_buffer *cmdbuf);
 /* The same when an image barrier lets something other than a colour attachment see it. */

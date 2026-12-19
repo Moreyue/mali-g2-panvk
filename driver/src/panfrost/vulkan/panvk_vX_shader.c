@@ -1619,6 +1619,139 @@ glsl_type_size(const struct glsl_type *type, bool bindless)
    return glsl_count_attribute_slots(type, false);
 }
 
+#if PAN_ARCH == 15
+static bool
+g2_set_is_host_readable(const struct panvk_descriptor_set_layout *l)
+{
+   if (l->flags & (VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT |
+                   VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT |
+                   VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT))
+      return false;
+   for (uint32_t i = 0; i < l->binding_count; i++) {
+      if (l->bindings[i].flags & (VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
+                                  VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT |
+                                  VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT))
+         return false;
+   }
+   return true;
+}
+
+static void
+g2_mem_use_add(struct panvk_g2_mem_info *m, uint32_t set_layout_count,
+               struct vk_descriptor_set_layout *const *set_layouts, uint32_t set,
+               uint32_t binding, bool write)
+{
+   const struct panvk_descriptor_set_layout *l =
+      set < MIN2(set_layout_count, MAX_SETS) && set_layouts[set]
+         ? to_panvk_descriptor_set_layout(set_layouts[set]) : NULL;
+
+   if (l && g2_set_is_host_readable(l) && binding < l->binding_count) {
+      const struct panvk_descriptor_set_binding_layout *bl = &l->bindings[binding];
+      const bool dyn = vk_descriptor_type_is_dynamic(bl->type);
+
+      for (uint32_t k = 0; k < m->count; k++) {
+         struct panvk_g2_mem_use *u = &m->use[k];
+
+         if (u->set == set && u->dyn == dyn && u->index == bl->desc_idx) {
+            u->write |= write;
+            return;
+         }
+      }
+      if (m->count < PANVK_G2_MEM_USES && bl->desc_count <= 8 && bl->desc_idx <= UINT16_MAX &&
+          (dyn || bl->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
+           bl->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)) {
+         m->use[m->count++] = (struct panvk_g2_mem_use){
+            .set = set, .dyn = dyn, .write = write,
+            .index = bl->desc_idx, .count = bl->desc_count,
+         };
+         return;
+      }
+   }
+   m->unknown_r = true;
+   m->unknown_w |= write;
+}
+
+/* Which buffers the shader reads and writes, before descriptors and memory derefs are lowered.
+ * Every buffer it has an index of counts as read. A store whose buffer can't be told writes all
+ * the storage buffers the shader has. Image stores and texel buffers count as unknown. */
+static void
+g2_collect_mem_uses(nir_shader *nir, uint32_t set_layout_count,
+                    struct vk_descriptor_set_layout *const *set_layouts,
+                    struct panvk_g2_mem_info *m)
+{
+   bool write_any = false;
+
+   memset(m, 0, sizeof(*m));
+   for (unsigned pass = 0; pass < 2; pass++) {
+      nir_foreach_function_impl(impl, nir) {
+         nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+               if (instr->type == nir_instr_type_tex) {
+                  if (nir_instr_as_tex(instr)->sampler_dim == GLSL_SAMPLER_DIM_BUF)
+                     m->unknown_r = true;
+                  continue;
+               }
+               if (instr->type != nir_instr_type_intrinsic)
+                  continue;
+
+               nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+               const char *name = nir_intrinsic_infos[intr->intrinsic].name;
+
+               if (intr->intrinsic == nir_intrinsic_vulkan_resource_index) {
+                  const VkDescriptorType type = nir_intrinsic_desc_type(intr);
+                  const bool ssbo = type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER ||
+                                    type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
+
+                  g2_mem_use_add(m, set_layout_count, set_layouts,
+                                 nir_intrinsic_desc_set(intr), nir_intrinsic_binding(intr),
+                                 pass == 1 && write_any && ssbo);
+                  continue;
+               }
+               if (pass)
+                  continue;
+
+               const bool store = strstr(name, "store") || strstr(name, "atomic");
+
+               if (strstr(name, "image")) {
+                  m->unknown_r = true;
+                  m->unknown_w |= store;
+               } else if (strstr(name, "global")) {
+                  m->unknown_r = true;
+                  m->unknown_w |= store;
+               } else if (strstr(name, "ssbo")) {
+                  write_any |= store;
+               } else if (strstr(name, "deref")) {
+                  for (unsigned s = 0; s < nir_intrinsic_infos[intr->intrinsic].num_srcs; s++) {
+                     nir_deref_instr *d = nir_src_as_deref(intr->src[s]);
+
+                     if (!d)
+                        continue;
+                     if (nir_deref_mode_may_be(d, nir_var_mem_global)) {
+                        m->unknown_r = true;
+                        m->unknown_w |= !strstr(name, "load");
+                     }
+                     if (nir_deref_mode_may_be(d, nir_var_mem_ssbo) && !strstr(name, "load")) {
+                        nir_binding b = s == 0 ? nir_chase_binding(intr->src[s])
+                                               : (nir_binding){0};
+
+                        if (b.success)
+                           g2_mem_use_add(m, set_layout_count, set_layouts, b.desc_set,
+                                          b.binding, true);
+                        else if (s == 0)
+                           write_any = true;
+                     }
+                  }
+               }
+            }
+         }
+      }
+      if (!write_any)
+         break;
+   }
+   m->valid = true;
+}
+#endif
+
 static void
 panvk_lower_nir(struct panvk_device *dev, nir_shader *nir,
                 uint32_t set_layout_count,
@@ -1655,6 +1788,10 @@ panvk_lower_nir(struct panvk_device *dev, nir_shader *nir,
     */
    if (PAN_ARCH < 9)
       NIR_PASS(_, nir, pan_nir_lower_image_ms);
+
+#if PAN_ARCH == 15
+   g2_collect_mem_uses(nir, set_layout_count, set_layouts, &desc_info->g2_mem);
+#endif
 
    panvk_per_arch(nir_lower_descriptors)(nir, dev, rs, set_layout_count,
                                          set_layouts, state, desc_info);
@@ -3731,6 +3868,7 @@ shader_desc_info_deserialize(struct panvk_device *dev,
                    sizeof(*shader->desc_info.dyn_bufs.map) *
                       shader->desc_info.dyn_bufs.count);
    shader->desc_info.fs_varying_attr_desc_count = blob_read_uint32(blob);
+   blob_copy_bytes(blob, &shader->desc_info.g2_mem, sizeof(shader->desc_info.g2_mem));
 #endif
 
    return VK_SUCCESS;
@@ -3910,6 +4048,7 @@ shader_desc_info_serialize(struct blob *blob,
                     sizeof(*shader->desc_info.dyn_bufs.map) *
                        shader->desc_info.dyn_bufs.count);
    blob_write_uint32(blob, shader->desc_info.fs_varying_attr_desc_count);
+   blob_write_bytes(blob, &shader->desc_info.g2_mem, sizeof(shader->desc_info.g2_mem));
 #endif
 }
 

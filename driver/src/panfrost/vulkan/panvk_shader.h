@@ -430,6 +430,22 @@ enum panvk_g2_guard_src {
    PANVK_G2_GUARD_PROMOTED, /* in promo[zs_guard_run]; the draw reads it from the FAU buffer */
 };
 
+/* PANVK_G2_VT_TRACK: the buffers a shader reaches through descriptors. index is the descriptor
+ * index in the set, or the dynamic buffer index when dyn is set. Nothing is known while valid is
+ * not set. unknown_r / unknown_w: it also reads / writes memory some other way. */
+#define PANVK_G2_MEM_USES 24
+struct panvk_g2_mem_use {
+   uint8_t set;
+   uint8_t dyn : 1, write : 1;
+   uint16_t index;
+   uint16_t count;
+};
+struct panvk_g2_mem_info {
+   uint8_t valid, unknown_r, unknown_w;
+   uint8_t count;
+   struct panvk_g2_mem_use use[PANVK_G2_MEM_USES];
+};
+
 struct panvk_shader_desc_info {
    uint32_t used_set_mask;
 
@@ -457,6 +473,7 @@ struct panvk_shader_desc_info {
     * a push-descriptor or descriptor-buffer set), and their descriptor counts. */
    uint32_t g2_host_sets;
    uint32_t g2_host_desc_count[MAX_SETS];
+   struct panvk_g2_mem_info g2_mem;
    /* PAN_G2_UBO_PUSH: index of the first dynamic buffer in the driver table. */
    uint32_t g2_dyn_bufs_start;
 #endif

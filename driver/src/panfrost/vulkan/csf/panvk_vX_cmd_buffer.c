@@ -32,6 +32,7 @@
 #include "panvk_tracepoints.h"
 #include "panvk_utrace.h"
 #include "panvk_g2_trace.h"
+#include "panvk_g2_track.h"
 
 #include "pan_desc.h"
 #include "pan_encoder.h"
@@ -310,6 +311,12 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
 
    emit_tls(cmdbuf);
 #if PAN_ARCH == 15
+   if (panvk_per_arch(g2_vt_track)()) {
+      if (cmdbuf->state.g2_track.pend & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT))
+         panvk_g2_rec_stat(PANVK_G2_REC_TRACK_F + PANVK_G2_TRACK_END);
+      if (cmdbuf->state.g2_track.pend & BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE))
+         panvk_g2_rec_stat(PANVK_G2_REC_TRACK_C + PANVK_G2_TRACK_END);
+   }
    for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++)
       panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, 0, PANVK_G2_LAZY_SITE_END);
 #endif
@@ -386,6 +393,17 @@ panvk_per_arch(g2_vt_follow_buffers)(void)
 {
    return (debug_get_option_g2_skip_clean_sites() >> 16) & 21;
 }
+/* PANVK_G2_VT_TRACK (debug.mesa.panvk.g2.vt.track), default 0. Follow by address what the
+ * fragment and compute subqueues write, see panvk_g2_track.h. Bit 0: only count which draws
+ * would still have to wait (with PANVK_G2_DIAGNOSTICS), nothing recorded changes. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_vt_track, "PANVK_G2_VT_TRACK", 0)
+
+unsigned
+panvk_per_arch(g2_vt_track)(void)
+{
+   return debug_get_option_g2_vt_track();
+}
+
 /* PANVK_G2_BARRIER_SB (debug.mesa.panvk.g2.barrier.sb), default 3, 0 turns it off. N > 0: a subqueue
  * that has to wait for another one at a barrier takes a token from a shared scoreboard entry
  * instead of waiting on the other's sync object, the way the vendor driver orders its queues
@@ -918,6 +936,48 @@ g2_cs_pos(struct cs_builder *b)
    return (uintptr_t)((uint64_t *)b->cur_chunk.buffer.cpu + b->cur_chunk.pos);
 }
 
+uintptr_t
+panvk_per_arch(g2_compute_pos)(struct panvk_cmd_buffer *cmdbuf)
+{
+   return g2_cs_pos(&cmdbuf->state.cs[PANVK_SUBQUEUE_COMPUTE].builder);
+}
+
+/* Called before recording anything on the compute subqueue that is accounted for: whatever was
+ * recorded since the last such thing is not. */
+static void
+g2_track_check_compute(struct panvk_cmd_buffer *cmdbuf)
+{
+   struct g2_track *t = &cmdbuf->state.g2_track;
+   const uintptr_t pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
+
+   if (!pos || pos != t->compute_pos) {
+      g2_track_unknown(t, PANVK_SUBQUEUE_COMPUTE);
+      panvk_g2_rec_stat(PANVK_G2_REC_TRACK_CUNK_OTHER);
+      t->compute_pos = pos;
+   }
+}
+
+void
+panvk_per_arch(g2_track_dispatch)(struct panvk_cmd_buffer *cmdbuf,
+                                  const struct panvk_shader *shader)
+{
+   struct g2_track *t = &cmdbuf->state.g2_track;
+   struct g2_ranges *w = &t->w[PANVK_SUBQUEUE_COMPUTE][1];
+   struct g2_ranges *a = &t->a[PANVK_SUBQUEUE_COMPUTE][1];
+
+   g2_track_check_compute(cmdbuf);
+   if (!cmdbuf->state.g2_meta_compute) {
+      g2_track_add_shader(w, a, &cmdbuf->state.compute.desc_state, &shader->desc_info.g2_mem);
+   } else if (cmdbuf->state.g2_xfer_known) {
+      g2_ranges_add(w, cmdbuf->state.g2_xfer_w[0], cmdbuf->state.g2_xfer_w[1]);
+      g2_ranges_add(a, cmdbuf->state.g2_xfer_w[0], cmdbuf->state.g2_xfer_w[1]);
+      g2_ranges_add(a, cmdbuf->state.g2_xfer_r[0], cmdbuf->state.g2_xfer_r[1]);
+   } else {
+      g2_track_unknown(t, PANVK_SUBQUEUE_COMPUTE);
+      panvk_g2_rec_stat(PANVK_G2_REC_TRACK_CUNK_META);
+   }
+}
+
 /* PANVK_G2_BARRIER_SB: the shared scoreboard entry of the ordered pair (source, waiter). Entry 1
  * is the tiling one (panvk_vX_cmd_draw.c). */
 static uint32_t
@@ -1026,6 +1086,8 @@ g2_sbw_give(struct panvk_cmd_buffer *cmdbuf, uint32_t src, uint32_t dst, uint16_
          cmdbuf->state.g2_last_barrier.pos[src] = after;
       if (src == PANVK_SUBQUEUE_COMPUTE && cmdbuf->state.g2_lazy.compute_pos == before)
          cmdbuf->state.g2_lazy.compute_pos = after;
+      if (src == PANVK_SUBQUEUE_COMPUTE && cmdbuf->state.g2_track.compute_pos == before)
+         cmdbuf->state.g2_track.compute_pos = after;
    }
    if (sbw->out[src][dst] < 16) {
       const uint32_t t = (sbw->head[src][dst] + sbw->out[src][dst]) % 16;
@@ -1230,6 +1292,9 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
 
    if (!mask)
       return;
+   const bool track = panvk_per_arch(g2_vt_track)() && i == PANVK_SUBQUEUE_COMPUTE;
+   if (track)
+      g2_track_check_compute(cmdbuf);
    if (panvk_g2_diagnostics && i == PANVK_SUBQUEUE_VERTEX_TILER &&
        (mask & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)))
       panvk_g2_rec_stat(PANVK_G2_REC_VTF_SITE + MIN2(site, PANVK_G2_LAZY_SITE_OTHER));
@@ -1325,6 +1390,8 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
        !(lazy->mask[i] & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)))
       lazy->cfs_w_before = lazy->cfs_g_before = false;
 
+   if (track)
+      cmdbuf->state.g2_track.compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
    lazy->suppress = suppress;
 }
 
@@ -1572,6 +1639,14 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
    uint32_t wait_subqueue_mask = 0;
    uint32_t utrace_subqueue_mask = 0;
 #if PAN_ARCH == 15
+   const bool g2_tracking = panvk_per_arch(g2_vt_track)();
+   if (g2_tracking) {
+      g2_track_check_compute(cmdbuf);
+      for (uint32_t x = PANVK_SUBQUEUE_FRAGMENT; x <= PANVK_SUBQUEUE_COMPUTE; x++) {
+         if (deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask & BITFIELD_BIT(x))
+            g2_track_barrier(&cmdbuf->state.g2_track, x);
+      }
+   }
    if (cmdbuf->state.g2_lazy.owed_frag) {
       bool resolve = deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask &
                      BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
@@ -1791,6 +1866,8 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
    cmdbuf->state.g2_lazy.compute_pos =
       g2_cs_pos(&cmdbuf->state.cs[PANVK_SUBQUEUE_COMPUTE].builder);
    cmdbuf->state.g2_lazy.suppress = g2_suppress;
+   if (g2_tracking)
+      cmdbuf->state.g2_track.compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
    cmdbuf->state.g2_sbw.in_barrier--;
 #endif
 }
@@ -2353,6 +2430,8 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
    cmdbuf->state.g2_lazy.fs_global_after = true;
    cmdbuf->state.g2_lazy.cfs_w_after = cmdbuf->state.g2_lazy.cfs_g_after = true;
    cmdbuf->state.g2_ird.need_drain = true;
+   g2_track_unknown(&cmdbuf->state.g2_track, PANVK_SUBQUEUE_FRAGMENT);
+   g2_track_unknown(&cmdbuf->state.g2_track, PANVK_SUBQUEUE_COMPUTE);
 #endif
 
    if (PANVK_DEBUG(FORCE_SIMULTANEOUS)) {
@@ -2580,6 +2659,8 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
    primary->state.g2_lazy.cfs_w_after = primary->state.g2_lazy.cfs_g_after = true;
    primary->state.g2_lazy.cs_wbuf = true;
    primary->state.g2_ird.need_drain = true;
+   g2_track_unknown(&primary->state.g2_track, PANVK_SUBQUEUE_FRAGMENT);
+   g2_track_unknown(&primary->state.g2_track, PANVK_SUBQUEUE_COMPUTE);
 #endif
 }
 

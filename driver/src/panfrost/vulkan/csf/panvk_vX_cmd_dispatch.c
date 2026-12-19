@@ -13,6 +13,7 @@
 #include "genxml/gen_macros.h"
 
 #include "panvk_g2_trace.h"
+#include "panvk_g2_track.h"
 #include "util/hash_table.h"
 #include "panvk_buffer.h"
 #include "panvk_cmd_alloc.h"
@@ -440,6 +441,13 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
 
    panvk_g2_rec_stat(PANVK_G2_REC_DISPATCH);
 #if PAN_ARCH == 15
+   const bool g2_tracking = panvk_per_arch(g2_vt_track)();
+   if (g2_tracking) {
+      panvk_per_arch(g2_track_dispatch)(cmdbuf, cmdbuf->state.compute.shader);
+      if (info->indirect.buffer_dev_addr)
+         g2_ranges_add(&cmdbuf->state.g2_track.a[PANVK_SUBQUEUE_COMPUTE][1],
+                       info->indirect.buffer_dev_addr, info->indirect.buffer_dev_addr + 12);
+   }
    if (panvk_g2_diagnostics && (cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_COMPUTE] &
                                 BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT))) {
       const __typeof__(cmdbuf->state.g2_lazy) *lazy = &cmdbuf->state.g2_lazy;
@@ -544,6 +552,10 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
    panvk_per_arch(cmd_dispatch_shader)(cmdbuf, cs, cs_desc_state,
                                        cmdbuf->state.compute.push_uniforms,
                                        tsd, info);
+#if PAN_ARCH == 15
+   if (g2_tracking)
+      cmdbuf->state.g2_track.compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
+#endif
 }
 
 VKAPI_ATTR void VKAPI_CALL
