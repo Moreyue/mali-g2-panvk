@@ -2,7 +2,7 @@
 # chain349 (exp250): frame generation through the fixes of the review: the app sent to the background and back three
 # times while it generates (the window goes away and the swapchain is made again). a3 = 3 standing: the log has to show
 # a new swapchain and 60 + 60 frames again after each return, no crash, no fault.
-# usage: sh chain349.sh exp250
+# usage: [SWAPS=7] sh chain349.sh exp250   (more than 4 also shows that the driver frees its 4 window slots)
 VS=debug.mesa.panvk.g2.idvs.stage; FF=debug.mesa.panvk.g2.finish.noflush; SP=debug.mesa.panvk.g2.barrier.skip.pairs; NG=debug.mesa.panvk.g2.skip.noglobal; PT=debug.mesa.panvk.g2.sbw.partial; PR=debug.mesa.panvk.g2.promo.reuse
 R=/data/local/tmp/mali-g2; W=$R/sgtotk; T=/storage/emulated/0/Download/panvk-totk; C=$W/c349
 DD=/sys/class/devfreq/ddr_devfreq; G=/sys/class/devfreq/gpufreq_core; DL=/storage/emulated/0/Download
@@ -71,13 +71,13 @@ GPU_PAGES=1441792; WARM=60; SAMP=30; SHOTS=" "; MOVE=; export GPU_PAGES WARM SAM
 one() { t=$(date '+%m-%d %H:%M:%S.000'); [ -n "$2" ] && setprop $FG $2; shown $1; w "" $1 $tag $3; wait; rep $1 "$t"; }
 pp() { awk '/^layerName/ {k=/totkrecomp/} /^presentToPresent histogram/ {h=k; next} h {print; h=0}' $C/$1-sf.txt | tr ' ' '\n' | grep -v '=0$' | tr '\n' ' '; echo; }
 swap() { # home and back, only while the game is in front
-  sleep $((WARM + 2)); for k in 1 2 3; do
+  sleep $((WARM + 2)); for k in $(seq ${SWAPS:-3}); do
     dumpsys window | grep -m1 'mCurrentFocus=' | grep -q totkrecomp || { echo "swap $k: game not in front"; return; }
     input keyevent KEYCODE_HOME; sleep 4
     am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n com.totkrecompandroid/.TOTKRecompAndroidActivity > /dev/null 2>&1; sleep 8
     echo "swap $k done, pid $(pidof com.totkrecompandroid), focus $(dumpsys window | grep -m1 'mCurrentFocus=' | cut -c1-90)"
   done; }
 n0=$(stat -c %Y /data/tombstones)
-SAMP=60; swap & one a3 3
+SAMP=$((24 + 12 * ${SWAPS:-3})); swap & one a3 3
 [ "$(stat -c %Y /data/tombstones)" = "$n0" ] && echo "no new tombstone" || echo "NEW TOMBSTONE"
 grep -v -E 'GPU|refreshes' $C/a3-fg.txt
