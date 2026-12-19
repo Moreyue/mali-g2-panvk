@@ -21,6 +21,12 @@ fi
   n=$((SAMP / 2 - 1)); while [ $n -gt 0 ]; do n=$((n-1))
     echo "$(cat $G/cur_freq) $(cat /sys/class/devfreq/gpufreq_top/cur_freq) $(cat $G/dynamic/user_freq | tr -d '\n') $(cat $DD/cur_freq) $(cat /sys/class/devfreq/l3_devfreq/cur_freq) $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq /sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq /sys/devices/system/cpu/cpufreq/policy8/scaling_cur_freq | tr '\n' ' ') $(cat /sys/class/thermal/thermal_zone0/temp)"
     sleep 2; done > $C/$l-clk.txt ) &
+# The busiest thread (TOTKDroid's render thread) every 0.5 s: its cpu, that cpu's clock and the cluster's clock limit (kHz)
+( sleep $WARM; p=$(pidof com.totkrecompandroid); th=$(for d in /proc/$p/task/*; do echo "$(sed 's/.*) //' $d/stat | cut -d' ' -f12) ${d##*/}"; done | sort -rn | head -1 | cut -d' ' -f2)
+  n=$((SAMP * 2 - 4)); while [ $n -gt 0 ]; do n=$((n-1))
+    c=$(sed 's/.*) //' /proc/$p/task/$th/stat | cut -d' ' -f37); q=/sys/devices/system/cpu/cpu$c/cpufreq
+    echo "$c $(cat $q/scaling_cur_freq) $(cat $q/scaling_max_freq) $(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq) $(cat /sys/devices/system/cpu/cpufreq/policy8/scaling_max_freq)"
+    sleep 0.5; done > $C/$l-render.txt ) &
 # CPU time of every thread over 20 s, in % of one core
 ( sleep $((WARM + 3)); p=$(pidof com.totkrecompandroid); th() { cat /proc/$p/task/*/stat 2>/dev/null | sed 's/(\(.*\)) /\1|/; s/ /_/' | awk -F'|' '{n=$1; split($2,a," "); sub(/_/," ",n); split(n,b," "); print b[1], a[12]+a[13], a[37], substr(n,length(b[1])+2)}'; }
   th > $C/$l-th0; u0=$(cut -d' ' -f1 /proc/uptime); sleep 20; th > $C/$l-th1; u1=$(cut -d' ' -f1 /proc/uptime)
@@ -30,4 +36,5 @@ TOTK_GPU_LIMIT_PAGES=786432 sh $R/totkbench.sh $tag $WARM $SAMP "$env" 2>&1 | gr
 wait
 lf=$(ls -t $T/*-*.log | head -1); cp $lf $C/$l.log
 awk -v l=$l '{for(i=1;i<=NF;i++)s[i]+=$i;n++} END{if(n)printf "%s clk gpu=%d top=%d user=%d ddr=%d l3=%d cpu=%d/%d/%d t=%d\n",l,s[1]/n/1e6,s[2]/n/1e6,s[3]/n/1e6,s[4]/n/1e6,s[5]/n/1e6,s[6]/n/1e3,s[7]/n/1e3,s[8]/n/1e3,s[9]/n/1e3}' $C/$l-clk.txt
+awk -v l=$l '{n++; c[$1<4?0:$1<8?4:8]++; f+=$2; a+=$4; b+=$5} END{if(n) printf "%s render thread: cpu0-3 %d%% cpu4-7 %d%% cpu8-9 %d%%, clock %d MHz, limits cpu4 %d cpu8 %d MHz\n",l,100*c[0]/n,100*c[4]/n,100*c[8]/n,f/n/1e3,a/n/1e3,b/n/1e3}' $C/$l-render.txt
 echo "$l threads $(head -9 $C/$l-threads.txt | tr '\n' ';')"
