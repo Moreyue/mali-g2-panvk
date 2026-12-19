@@ -5,7 +5,7 @@ layout(location = 0) flat in uint val;
 layout(location = 0) out uint color;
 #ifdef FS_UBO
 layout(std140, set = 0, binding = 1) uniform U { uvec4 w[4]; } u;
-#elif defined(SLOW_READ)
+#elif defined(SLOW_READ) || defined(LOAD)
 layout(std430, set = 0, binding = 0) readonly buffer X { uint w[]; } x;
 #endif
 void main()
@@ -14,6 +14,9 @@ void main()
    color = u.w[2].x;
 #elif defined(SLOW_READ)
    color = x.w[8u + slow(3u)];
+#elif defined(LOAD)
+   /* Not a constant offset, so it is never copied by the command stream. */
+   color = x.w[8u + uint(gl_FragCoord.y)];
 #else
    color = val;
 #endif

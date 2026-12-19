@@ -1589,6 +1589,10 @@ g2_quiet_defer(struct panvk_cmd_buffer *cmdbuf,
          point = MAX2(point, lazy->sync_point[i][x]);
       lazy->sync_point[i][x] = point;
       lazy->mask[i] |= BITFIELD_BIT(x);
+      /* The barrier invalidated the read-only caches before this wait. Draws recorded in between
+       * may have filled them again. */
+      if (i == PANVK_SUBQUEUE_VERTEX_TILER && (panvk_per_arch(g2_vt_track)() & 2))
+         lazy->flush[i].others |= MALI_CS_OTHER_FLUSH_MODE_INVALIDATE;
       /* A wait on the fragment subqueue alone follows the PANVK_G2_LAZY_WAITS
        * rules: the draw path emits it before vertex work that could see
        * fragment output. Anything else is emitted before a pass starts. */
@@ -2110,6 +2114,13 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
 
 #if PAN_ARCH == 15
    bool g2_covered = panvk_per_arch(g2_vt_track)() & 2;
+   /* The fragment subqueue only follows the vertex/tiler one through the tiling of each pass. With
+    * that no longer behind the compute work, it has to wait for it itself, or compute -> vertex ->
+    * fragment is lost. */
+   if (g2_covered && !cmdbuf->state.g2_lazy.in_render &&
+       (deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask &
+        BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE)))
+      deps.dst[PANVK_SUBQUEUE_FRAGMENT].wait_subqueue_mask |= BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
    if (g2_covered) {
       const uint32_t iters = to_panvk_device(cmdbuf->vk.base.device)->csf.sb.all_iters_mask;
 

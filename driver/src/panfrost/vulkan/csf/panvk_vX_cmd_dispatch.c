@@ -447,6 +447,9 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
       if (info->indirect.buffer_dev_addr)
          g2_ranges_add(&cmdbuf->state.g2_track.a[PANVK_SUBQUEUE_COMPUTE][1],
                        info->indirect.buffer_dev_addr, info->indirect.buffer_dev_addr + 12);
+      if (cmdbuf->state.cond_render.enabled)
+         g2_ranges_add(&cmdbuf->state.g2_track.a[PANVK_SUBQUEUE_COMPUTE][1],
+                       cmdbuf->state.cond_render.addr, cmdbuf->state.cond_render.addr + 4);
    }
    if (panvk_g2_diagnostics && (cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_COMPUTE] &
                                 BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT))) {

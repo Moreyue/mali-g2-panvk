@@ -9,6 +9,8 @@
  * pixel per step. Two more cases: war (a vertex shader overwrites what a slow fragment shader of
  * the pass before still reads) and chain (compute, vertex and fragment shader add one in turn).
  * The position of those triangles depends on the value too, as varyings may be shaded much later.
+ * via: compute writes X, a barrier from compute to vertex, one from vertex to fragment, and a fragment
+ *   shader that loads X: only the two together order them.
  * Each frame is cut into CMDS command buffers, half of the cuts between a write and its read.
  * Prints one line per case: "<writer>-<reader> bad=<wrong steps>/<steps>", then VTDEP_RESULT.
  */
@@ -179,6 +181,14 @@ barrier(VkCommandBuffer cmd)
 }
 
 static void
+stage_barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags sa, VkPipelineStageFlags dst)
+{
+   VkMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = sa,
+      .dstAccessMask = VK_ACCESS_SHADER_READ_BIT};
+   vkCmdPipelineBarrier(cmd, src, dst, 0, 1, &b, 0, NULL, 0, NULL);
+}
+
+static void
 pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, uint32_t sw, uint32_t sh,
      VkPipeline p)
 {
@@ -311,6 +321,7 @@ main(int argc, char **argv)
    VkPipeline g_write = graphics(plain, M(wfrag), 0), g_chain_fs = graphics(plain, M(wfrag_chain), 0);
    VkPipeline g_plain = graphics(plain, fs, 0), g_chain_vs = graphics(M(vs_chain), fs, 0);
    VkPipeline g_store = graphics(M(vs_store), fs, 0), g_slow = graphics(plain, M(fs_slow), 0);
+   VkPipeline g_load = graphics(plain, M(fs_load), 0);
    VkPipeline g_use[R_COUNT];
    g_use[R_VB] = graphics(M(vs_vb), fs, 1);
    g_use[R_IB] = g_use[R_IND] = graphics(vs_index, fs, 0);
@@ -342,10 +353,11 @@ main(int argc, char **argv)
    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL); } while (0)
 #define CUT() do { if (cur + 1 < CMDS) { CHECK(vkEndCommandBuffer(cmd)); OPEN(++cur); } } while (0)
 
-   /* Cases: writer * R_COUNT + reader, then war, then chain. */
-   for (uint32_t c = 0; c < W_COUNT * R_COUNT + 2; c++) {
+   /* Cases: writer * R_COUNT + reader, then war, chain, via. */
+   for (uint32_t c = 0; c < W_COUNT * R_COUNT + 3; c++) {
       const uint32_t wr = c / R_COUNT, rd = c % R_COUNT;
-      const int war = c == W_COUNT * R_COUNT, chain = c == W_COUNT * R_COUNT + 1;
+      const int war = c == W_COUNT * R_COUNT, chain = c == W_COUNT * R_COUNT + 1,
+         via = c == W_COUNT * R_COUNT + 2;
       uint32_t bad = 0, got0 = 0, want0 = 0;
 
       for (uint32_t f = 0; f < frames; f++) {
@@ -390,7 +402,7 @@ main(int argc, char **argv)
                continue;
             }
             /* The write. */
-            if (war || wr == W_COMP) {
+            if (war || via || wr == W_COMP) {
                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c_write);
                PUSH(v);
                vkCmdDispatch(cmd, 1, 1, 1);
@@ -409,6 +421,19 @@ main(int argc, char **argv)
                barrier(cmd);
                VkBufferCopy region = {k * X_SIZE, 0, 64};
                vkCmdCopyBuffer(cmd, s, x, 1, &region);
+            }
+            if (via) {
+               stage_barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT);
+               stage_barrier(cmd, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+               PUSH(v);
+               pass(cmd, out, STEPS, 1, k, 1, 1, g_load);
+               vkCmdDraw(cmd, 3, 1, 0, 0);
+               vkCmdEndRenderPass(cmd);
+               barrier(cmd);
+               if (cut_end) CUT();
+               continue;
             }
             barrier(cmd);
             if (cut_mid) CUT();
@@ -479,8 +504,9 @@ main(int argc, char **argv)
             }
          }
       }
-      printf("%s%s%s bad=%u/%u", war ? "war" : chain ? "chain" : wname[wr], war || chain ? "" : "-",
-             war || chain ? "" : rname[rd], bad, chain ? frames : frames * STEPS);
+      printf("%s%s%s bad=%u/%u", war ? "war" : chain ? "chain" : via ? "via" : wname[wr],
+             war || chain || via ? "" : "-",
+             war || chain || via ? "" : rname[rd], bad, chain ? frames : frames * STEPS);
       if (bad)
          printf(" got=%u want=%u", got0, want0);
       printf("\n");

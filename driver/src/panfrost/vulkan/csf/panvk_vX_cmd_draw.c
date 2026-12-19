@@ -7510,6 +7510,20 @@ panvk_per_arch(cmd_draw_fullscreen)(struct vk_command_buffer *cmd,
       cmdbuf->vk.dynamic_graphics_state.ds.depth.write_enable;
    const bool fixed_func_depth_write =
       depth_write_enable && !(fs && fs->info.fs.writes_depth);
+#if PAN_ARCH == 15
+   if (panvk_per_arch(g2_vt_track)() & 2) {
+      struct g2_track *t = &cmdbuf->state.g2_track;
+
+      /* The command stream reads the predicate and the uniforms promoted for the shader. */
+      if (cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_VERTEX_TILER] &&
+          (cmdbuf->state.cond_render.enabled || (fs && fs->fau.promo_count)))
+         panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER, 0,
+                                                PANVK_G2_LAZY_SITE_DRAW);
+      if (fs)
+         g2_track_add_shader(&t->w[PANVK_SUBQUEUE_FRAGMENT][1], &t->a[PANVK_SUBQUEUE_FRAGMENT][1],
+                             &cmdbuf->state.gfx.desc_state, &fs_desc_info->g2_mem);
+   }
+#endif
    struct cs_builder *b =
       panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER);
 

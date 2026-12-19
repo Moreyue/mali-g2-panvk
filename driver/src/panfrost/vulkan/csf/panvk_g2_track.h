@@ -221,12 +221,13 @@ g2_track_attachment(struct g2_track *t, const struct vk_image *vk)
    struct g2_ranges *w = &t->w[PANVK_SUBQUEUE_VERTEX_TILER][1];
 
    for (uint32_t p = 0; p < img->plane_count; p++) {
+      const struct pan_image_layout *layout = &img->planes[p].plane.layout;
       const uint64_t base = img->planes[p].plane.base;
 
       if (!base || img->sparse.device_address)
          w->all = true;
       else
-         g2_ranges_add(w, base, base + img->planes[p].plane.layout.data_size_B);
+         g2_ranges_add(w, base, base + layout->slices[0].offset_B + layout->data_size_B);
    }
 }
 
