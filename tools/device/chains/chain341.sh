@@ -1,7 +1,7 @@
 #!/system/bin/sh
-# chain341 (exp249): 25 minutes of walking in the world with A pressed now and then, on a scratch save, with the driver's
+# chain341 (exp250): 25 minutes of walking in the world with A pressed now and then, on a scratch save, with the driver's
 # frame generation on (PANVK_G2_FRAMEGEN=3). chain335's long run stopped in a dialogue after three minutes and stayed
-# there. Governor. usage: sh chain341.sh exp249
+# there. Governor. usage: sh chain341.sh exp250
 VS=debug.mesa.panvk.g2.idvs.stage; FF=debug.mesa.panvk.g2.finish.noflush; SP=debug.mesa.panvk.g2.barrier.skip.pairs; NG=debug.mesa.panvk.g2.skip.noglobal; PT=debug.mesa.panvk.g2.sbw.partial; PR=debug.mesa.panvk.g2.promo.reuse
 R=/data/local/tmp/mali-g2; W=$R/sgtotk; T=/storage/emulated/0/Download/panvk-totk; C=$W/c341
 DD=/sys/class/devfreq/ddr_devfreq; G=/sys/class/devfreq/gpufreq_core; DL=/storage/emulated/0/Download

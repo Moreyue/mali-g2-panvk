@@ -46,6 +46,16 @@ enum {
 /* A slower screen has no refresh left for generated frames, and waiting for one would halve the
  * application's rate. */
 #define FG_SLOWEST_REFRESH_NS 12000000ull
+/* The system may let an application queue only so many frames a second and make it sleep in the
+ * queue call (Xiaomi's per-game limit does). Generated frames count too, so they would cost the
+ * application its own. Presenting a pair otherwise takes well under a millisecond: after this many
+ * pairs in a row held longer than that, generation takes a break, twice as long each time. */
+#define FG_HELD_NS           4000000ll
+#define FG_HELD_PAIRS        8
+#define FG_SHORTEST_BREAK_NS 5000000000ll
+#define FG_LONGEST_BREAK_NS  80000000000ll
+/* Pairs in a row that were not held for the next break to be a short one again. */
+#define FG_FREE_PAIRS 300
 
 /* One generated frame's objects, reused once its fence has signalled. */
 struct fg_slot {
@@ -82,6 +92,8 @@ struct fg_swapchain {
    int64_t last_frame_ns;
    uint64_t interval_ns, draw_ns;
    bool paced;
+   unsigned held_pairs, free_pairs;
+   int64_t break_ns, break_end_ns;
    uint64_t frames, generated, skipped;
    int64_t last_report_ns;
    uint64_t last_frames, last_generated, last_skipped;
@@ -139,6 +151,22 @@ fg_perform_with(fg_perform_fn perform, struct ANativeWindow *window, int operati
    return result;
 }
 
+/* Windows connected as MEDIA where the caller asked for EGL. The disconnect has to match, and it
+ * comes after the surface is gone. */
+static struct ANativeWindow *fg_as_media[FG_MAX_SWAPCHAINS];
+
+static bool
+fg_swap_media(struct ANativeWindow *from, struct ANativeWindow *to)
+{
+   for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++) {
+      struct ANativeWindow *expected = from;
+      if (__atomic_compare_exchange_n(&fg_as_media[i], &expected, to, false, __ATOMIC_ACQ_REL,
+                                      __ATOMIC_ACQUIRE))
+         return true;
+   }
+   return false;
+}
+
 /* The loader connects to the window as EGL, and for EGL the window makes every queued buffer wait
  * for the one queued before it to be drawn. With two buffers a frame that holds the application's
  * thread until its own frame is finished. No other kind of producer waits. */
@@ -150,12 +178,24 @@ fg_perform(struct ANativeWindow *window, fg_perform_fn perform, void *data, int 
        operation != FG_WINDOW_API_CONNECT_WITH_LISTENER)
       return perform(window, operation, args);
    int api = va_arg(args, int);
-   if (api == NATIVE_WINDOW_API_EGL)
-      api = NATIVE_WINDOW_API_MEDIA;
-   if (operation != FG_WINDOW_API_CONNECT_WITH_LISTENER)
+   if (operation == NATIVE_WINDOW_API_DISCONNECT) {
+      if (api == NATIVE_WINDOW_API_EGL && fg_swap_media(window, NULL))
+         api = NATIVE_WINDOW_API_MEDIA;
       return fg_perform_with(perform, window, operation, api);
-   const int flag0 = va_arg(args, int), flag1 = va_arg(args, int), flag2 = va_arg(args, int);
-   return fg_perform_with(perform, window, operation, api, flag0, flag1, flag2);
+   }
+   const bool as_media = api == NATIVE_WINDOW_API_EGL && fg_swap_media(NULL, window);
+   if (as_media)
+      api = NATIVE_WINDOW_API_MEDIA;
+   int result;
+   if (operation == FG_WINDOW_API_CONNECT_WITH_LISTENER) {
+      const int flag0 = va_arg(args, int), flag1 = va_arg(args, int), flag2 = va_arg(args, int);
+      result = fg_perform_with(perform, window, operation, api, flag0, flag1, flag2);
+   } else {
+      result = fg_perform_with(perform, window, operation, api);
+   }
+   if (as_media && result)
+      fg_swap_media(window, NULL);
+   return result;
 }
 
 static void
@@ -232,6 +272,17 @@ fg_show_from(struct fg_swapchain *sc, int64_t time)
    native_window_set_buffers_timestamp(sc->window, time);
 }
 
+/* The loader destroys a retired swapchain's images: neither they nor its window, which the next
+ * swapchain may use already, can be touched again. */
+static void
+fg_retire(struct fg_swapchain *sc)
+{
+   sc->failed = true;
+   sc->spare = sc->previous = UINT32_MAX;
+   sc->window = NULL;
+   sc->paced = false;
+}
+
 static void
 fg_measure_interval(struct fg_swapchain *sc, int64_t now)
 {
@@ -283,6 +334,10 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
                         info->presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR);
    VkResult result;
 
+   struct fg_swapchain *old = fg_find(info->oldSwapchain);
+   if (old)
+      fg_retire(old);
+
    mesa_logi("panvk framegen: swapchain %ux%u format %d mode %d images %u usage 0x%x flags 0x%x%s",
              info->imageExtent.width, info->imageExtent.height, info->imageFormat,
              info->presentMode, info->minImageCount, info->imageUsage, info->flags,
@@ -300,7 +355,10 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
    result = real_CreateSwapchain(device, &ours, alloc, swapchain);
    if (result != VK_SUCCESS) {
       mesa_logw("panvk framegen: the swapchain with spare images failed (%d)", result);
-      return real_CreateSwapchain(device, info, alloc, swapchain);
+      /* The old one is retired by the first try, and a retired one is refused. */
+      ours = *info;
+      ours.oldSwapchain = VK_NULL_HANDLE;
+      return real_CreateSwapchain(device, &ours, alloc, swapchain);
    }
 
    struct fg_swapchain sc = {
@@ -324,6 +382,9 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
    for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++)
       if (fg.surfaces[i].surface == sc.surface)
          sc.window = fg.surfaces[i].window;
+   /* A paced swapchain before this one may have left its last time behind. */
+   if (sc.window)
+      fg_show_from(&sc, NATIVE_WINDOW_TIMESTAMP_AUTO);
    for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++) {
       if (!fg.swapchains[i].handle) {
          fg.swapchains[i] = sc;
@@ -525,6 +586,27 @@ fg_record(struct fg_swapchain *sc, unsigned slot_index, uint32_t current, uint32
    return t->EndCommandBuffer(cmd);
 }
 
+/* Takes how long presenting a pair took. */
+static void
+fg_watch_held(struct fg_swapchain *sc, int64_t now, int64_t presenting_ns)
+{
+   if (presenting_ns <= FG_HELD_NS) {
+      sc->held_pairs = 0;
+      if (++sc->free_pairs >= FG_FREE_PAIRS)
+         sc->break_ns = 0;
+      return;
+   }
+   sc->free_pairs = 0;
+   if (++sc->held_pairs < FG_HELD_PAIRS)
+      return;
+   sc->held_pairs = 0;
+   sc->break_ns = CLAMP(sc->break_ns * 2, FG_SHORTEST_BREAK_NS, FG_LONGEST_BREAK_NS);
+   sc->break_end_ns = now + sc->break_ns;
+   mesa_logw("panvk framegen: the system holds queued frames back (%.1f ms for the last pair), a "
+             "frame rate limit for this application? Not generating for %d s",
+             presenting_ns / 1e6, (int)(sc->break_ns / 1000000000ll));
+}
+
 static void
 fg_report(struct fg_swapchain *sc)
 {
@@ -596,7 +678,8 @@ fg_generate(struct fg_swapchain *sc, VkQueue queue, const VkPresentInfoKHR *info
    const struct vk_device_dispatch_table *t = fg_table(sc->device);
 
    if (sc->failed || sc->previous == UINT32_MAX || info->waitSemaphoreCount > 8 ||
-       !sc->refresh_ns || sc->refresh_ns > FG_SLOWEST_REFRESH_NS)
+       !sc->refresh_ns || sc->refresh_ns > FG_SLOWEST_REFRESH_NS ||
+       os_time_get_nano() < sc->break_end_ns)
       return false;
    if (!sc->ready) {
       sc->ready = fg_make_objects(sc, vk_queue->queue_family_index);
@@ -678,15 +761,25 @@ fg_generate(struct fg_swapchain *sc, VkQueue queue, const VkPresentInfoKHR *info
    const int64_t soonest = t0 + sc->draw_ns + 2 * sc->refresh_ns;
    if (sc->paced)
       fg_show_from(sc, soonest);
-   real_QueuePresent(queue, &generated);
+   const int64_t t1 = os_time_get_nano();
+   const VkResult first = real_QueuePresent(queue, &generated);
    VkPresentInfoKHR real = *info;
    real.waitSemaphoreCount = 1;
    real.pWaitSemaphores = &slot->drawn_real;
    if (sc->paced)
       fg_show_from(sc, soonest + sc->interval_ns / 2);
    *result = real_QueuePresent(queue, &real);
+   const int64_t t2 = os_time_get_nano();
+   fg_watch_held(sc, t2, t2 - t1);
    sc->generated++;
-   fg_acquire(sc, 0);
+   if (first < 0) {
+      /* The loader retired the swapchain over it, which is all that the second one was told. */
+      *result = first;
+      if (info->pResults)
+         info->pResults[0] = first;
+   }
+   if (*result >= 0)
+      fg_acquire(sc, 0);
    return true;
 }
 
@@ -694,6 +787,11 @@ static VKAPI_ATTR VkResult VKAPI_CALL
 fg_QueuePresent(VkQueue queue, const VkPresentInfoKHR *info)
 {
    struct fg_swapchain *sc = info->swapchainCount == 1 ? fg_find(info->pSwapchains[0]) : NULL;
+   for (uint32_t i = 0; info->swapchainCount > 1 && i < info->swapchainCount; i++) {
+      struct fg_swapchain *other = fg_find(info->pSwapchains[i]);
+      if (other)
+         other->previous = UINT32_MAX;
+   }
    if (!sc) {
       static uint64_t presents;
       static int64_t last;
@@ -708,7 +806,8 @@ fg_QueuePresent(VkQueue queue, const VkPresentInfoKHR *info)
    }
 
    VkResult result;
-   fg_watch_refresh(sc);
+   if (!sc->failed)
+      fg_watch_refresh(sc);
    const int64_t t0 = os_time_get_nano();
    fg_measure_interval(sc, t0);
    if (!fg_generate(sc, queue, info, &result)) {
@@ -719,7 +818,10 @@ fg_QueuePresent(VkQueue queue, const VkPresentInfoKHR *info)
    }
    sc->present_ns += os_time_get_nano() - t0;
    sc->frames++;
-   sc->previous = info->pImageIndices[0];
+   if (result < 0)
+      fg_retire(sc);
+   else if (!sc->failed)
+      sc->previous = info->pImageIndices[0];
    fg_report(sc);
    return result;
 }

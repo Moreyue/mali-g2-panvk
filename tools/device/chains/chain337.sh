@@ -1,8 +1,8 @@
 #!/system/bin/sh
-# chain337 (exp240): what the host memory import is worth besides the world at 60 fps. Governor throughout. Title scene
+# chain337 (exp250): what the host memory import is worth besides the world at 60 fps. Governor throughout. Title scene
 # with the app's settings (a ours, v vendor) and with its own limits off (d ours, e vendor: LARECOMP_UNLOCKED_FPS=120,
 # LARECOMP_CUTSCENE_FPS30=0); the world with Frame rate Unlocked (u ours, at most 120; y vendor) from a copy of the
-# settings file. usage: sh chain337.sh exp240
+# settings file. usage: sh chain337.sh exp250
 VS=debug.mesa.panvk.g2.idvs.stage; FF=debug.mesa.panvk.g2.finish.noflush; SP=debug.mesa.panvk.g2.barrier.skip.pairs; NG=debug.mesa.panvk.g2.skip.noglobal; PT=debug.mesa.panvk.g2.sbw.partial; PR=debug.mesa.panvk.g2.promo.reuse
 R=/data/local/tmp/mali-g2; W=$R/sgtotk; T=/storage/emulated/0/Download/panvk-totk; C=$W/c337
 DD=/sys/class/devfreq/ddr_devfreq; G=/sys/class/devfreq/gpufreq_core; DL=/storage/emulated/0/Download
