@@ -317,8 +317,11 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
       if (cmdbuf->state.g2_track.pend & BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE))
          panvk_g2_rec_stat(PANVK_G2_REC_TRACK_C + PANVK_G2_TRACK_END);
    }
-   for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++)
+   for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
+      if (i == PANVK_SUBQUEUE_VERTEX_TILER && (panvk_per_arch(g2_vt_track)() & 8))
+         continue;
       panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, 0, PANVK_G2_LAZY_SITE_END);
+   }
 #endif
    flush_sync_points(cmdbuf);
 
@@ -398,7 +401,9 @@ panvk_per_arch(g2_vt_follow_buffers)(void)
  * would still have to wait (with PANVK_G2_DIAGNOSTICS), nothing recorded changes. Bit 1: the
  * vertex/tiler subqueue leaves the waits of pipeline barriers (PANVK_G2_QUIET_SKIP bit 1)
  * pending until a draw touches memory the work waited for wrote, a vertex shader reads a
- * texture, or the command buffer ends. Needs PANVK_G2_BARRIER_SB. */
+ * texture, or the command buffer ends. Needs PANVK_G2_BARRIER_SB.
+ * Pricing only, they lose dependencies: bit 2 takes the work of earlier command buffers as known
+ * to write nothing, bit 3 drops the waits still pending at the end of a command buffer. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_vt_track, "PANVK_G2_VT_TRACK", 2)
 
 unsigned
@@ -2475,8 +2480,10 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
    cmdbuf->state.g2_lazy.fs_global_after = true;
    cmdbuf->state.g2_lazy.cfs_w_after = cmdbuf->state.g2_lazy.cfs_g_after = true;
    cmdbuf->state.g2_ird.need_drain = true;
-   g2_track_unknown(&cmdbuf->state.g2_track, PANVK_SUBQUEUE_FRAGMENT);
-   g2_track_unknown(&cmdbuf->state.g2_track, PANVK_SUBQUEUE_COMPUTE);
+   if (!(panvk_per_arch(g2_vt_track)() & 4)) {
+      g2_track_unknown(&cmdbuf->state.g2_track, PANVK_SUBQUEUE_FRAGMENT);
+      g2_track_unknown(&cmdbuf->state.g2_track, PANVK_SUBQUEUE_COMPUTE);
+   }
 #endif
 
    if (PANVK_DEBUG(FORCE_SIMULTANEOUS)) {
