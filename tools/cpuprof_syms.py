@@ -16,6 +16,7 @@ ap.add_argument('-l', action='store_true')
 ap.add_argument('-o', '--outer', action='store_true', help='by the function in the binary, not the inlined one')
 ap.add_argument('-n', type=int, default=40)
 ap.add_argument('--only')
+ap.add_argument('-e', '--entry', action='store_true', help='with --only: by the frame just inside the outer function')
 ap.add_argument('--so', default='/root/mali-g2-project/driver/build-android/src/panfrost/vulkan/libvulkan_panfrost.so')
 ap.add_argument('--symbolizer', default='/opt/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-symbolizer')
 a = ap.parse_args()
@@ -41,7 +42,7 @@ for x, block in zip(addrs, out.strip().split('\n\n')):
     frames = [(rows[i], rows[i + 1]) for i in range(0, len(rows) - 1, 2)]
     if a.only and not re.search(a.only, frames[-1][0]):
         continue
-    f, where = frames[-1] if a.outer else frames[0]
+    f, where = frames[-1] if a.outer else frames[max(len(frames) - 2, 0)] if a.entry else frames[0]
     where = re.sub(r':\d+$', '', where.split('/')[-1])
     res[f'{f}  {where}' if a.l else f] += count[x]
 n = sum(count.values())
