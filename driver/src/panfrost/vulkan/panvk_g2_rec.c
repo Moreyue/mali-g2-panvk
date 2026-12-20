@@ -342,6 +342,10 @@ rec_UpdateDescriptorSets(VkDevice device, uint32_t write_count, const VkWriteDes
    REC_DESTROY(X, ImageView)                                                                       \
    REC_DESTROY(X, Sampler)                                                                         \
    REC_DESTROY(X, Pipeline)                                                                        \
+   REC_DESTROY(X, PipelineLayout)                                                                  \
+   REC_DESTROY(X, DescriptorSetLayout)                                                             \
+   REC_DESTROY(X, DescriptorUpdateTemplate)                                                        \
+   REC_DESTROY(X, ShaderEXT)                                                                       \
    REC_DESTROY(X, RenderPass)                                                                      \
    REC_DESTROY(X, Framebuffer)                                                                     \
    REC_DESTROY(X, QueryPool)                                                                       \

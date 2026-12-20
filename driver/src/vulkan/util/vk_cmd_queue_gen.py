@@ -479,6 +479,50 @@ vk_cmd_queue_execute(struct vk_cmd_queue *queue,
       vk_cmd_queue_execute_entry(cmd, commandBuffer, disp);
 }
 
+static inline void
+vk_cmd_queue_prefetch(uint64_t object, unsigned lines)
+{
+#if defined(__GNUC__) && UINTPTR_MAX == UINT64_MAX
+   for (unsigned i = 0; object && i < lines; i++)
+      __builtin_prefetch((const char *)(uintptr_t)object + i * 64);
+#endif
+}
+
+/* The objects a command refers to are scattered over the heap, and drivers look into them first
+ * thing.  The queue is known ahead, so ask for them before their turn comes.
+ */
+static void
+vk_cmd_queue_prefetch_entry(const struct vk_cmd_queue_entry *cmd)
+{
+   switch (cmd->type) {
+   case VK_CMD_BIND_PIPELINE:
+      vk_cmd_queue_prefetch((uint64_t)cmd->u.bind_pipeline.pipeline, 8);
+      break;
+   case VK_CMD_BIND_DESCRIPTOR_SETS:
+      for (unsigned i = 0; i < cmd->u.bind_descriptor_sets.descriptor_set_count; i++)
+         vk_cmd_queue_prefetch((uint64_t)cmd->u.bind_descriptor_sets.descriptor_sets[i], 3);
+      break;
+   case VK_CMD_BIND_VERTEX_BUFFERS:
+      for (unsigned i = 0; i < cmd->u.bind_vertex_buffers.binding_count; i++)
+         vk_cmd_queue_prefetch((uint64_t)cmd->u.bind_vertex_buffers.buffers[i], 2);
+      break;
+   case VK_CMD_BIND_VERTEX_BUFFERS2:
+      for (unsigned i = 0; i < cmd->u.bind_vertex_buffers2.binding_count; i++)
+         vk_cmd_queue_prefetch((uint64_t)cmd->u.bind_vertex_buffers2.buffers[i], 2);
+      break;
+   case VK_CMD_BIND_INDEX_BUFFER:
+      vk_cmd_queue_prefetch((uint64_t)cmd->u.bind_index_buffer.buffer, 2);
+      break;
+   case VK_CMD_BIND_INDEX_BUFFER2:
+      vk_cmd_queue_prefetch((uint64_t)cmd->u.bind_index_buffer2.buffer, 2);
+      break;
+   default:
+      break;
+   }
+}
+
+#define VK_CMD_QUEUE_PREFETCH_DISTANCE 4
+
 void
 vk_cmd_queue_execute_range(struct vk_cmd_queue *queue,
                            struct vk_cmd_queue_entry *first,
@@ -487,11 +531,22 @@ vk_cmd_queue_execute_range(struct vk_cmd_queue *queue,
                            const struct vk_device_dispatch_table *disp)
 {
    struct list_head *link = first ? &first->cmd_link : &queue->cmds;
+   struct list_head *ahead = link;
    struct vk_cmd_queue_entry *cmd;
+
+   /* Nothing behind last may be looked at. */
+   for (unsigned i = 0; i < VK_CMD_QUEUE_PREFETCH_DISTANCE && ahead != &last->cmd_link; i++) {
+      ahead = ahead->next;
+      vk_cmd_queue_prefetch_entry(list_entry(ahead, struct vk_cmd_queue_entry, cmd_link));
+   }
 
    do {
       link = link->next;
       cmd = list_entry(link, struct vk_cmd_queue_entry, cmd_link);
+      if (ahead != &last->cmd_link) {
+         ahead = ahead->next;
+         vk_cmd_queue_prefetch_entry(list_entry(ahead, struct vk_cmd_queue_entry, cmd_link));
+      }
       vk_cmd_queue_execute_entry(cmd, commandBuffer, disp);
    } while (cmd != last);
 }
