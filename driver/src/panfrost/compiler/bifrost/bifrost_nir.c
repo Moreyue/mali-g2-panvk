@@ -1189,6 +1189,79 @@ bi_lower_subgroups(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return true;
 }
 
+/* PAN_G2_QUAD_CLPER: quad swaps, quad broadcasts of a constant lane and shuffle_xor by a constant below
+ * four stay inside the quad, and CLPER does each of them in one instruction. nir_lower_subgroups
+ * would make a loop over the active lanes out of every one. This leaves 32-bit scalar quad
+ * intrinsics for the backend. */
+static nir_def *
+g2_quad_op_32(nir_builder *b, nir_def *x, unsigned lane, bool swap)
+{
+   if (!swap)
+      return nir_quad_broadcast(b, x, nir_imm_int(b, lane));
+
+   return lane == 1   ? nir_quad_swap_horizontal(b, x)
+          : lane == 2 ? nir_quad_swap_vertical(b, x)
+                      : nir_quad_swap_diagonal(b, x);
+}
+
+static bool
+g2_lower_quad_ops(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
+{
+   unsigned lane;
+   bool swap = true;
+
+   switch (intr->intrinsic) {
+   case nir_intrinsic_shuffle_xor:
+      if (!nir_src_is_const(intr->src[1]) || nir_src_as_uint(intr->src[1]) > 3)
+         return false;
+      lane = nir_src_as_uint(intr->src[1]);
+      break;
+   case nir_intrinsic_quad_broadcast:
+      if (!nir_src_is_const(intr->src[1]))
+         return false;
+      lane = nir_src_as_uint(intr->src[1]) & 3;
+      swap = false;
+      break;
+   case nir_intrinsic_quad_swap_horizontal:
+      lane = 1;
+      break;
+   case nir_intrinsic_quad_swap_vertical:
+      lane = 2;
+      break;
+   case nir_intrinsic_quad_swap_diagonal:
+      lane = 3;
+      break;
+   default:
+      return false;
+   }
+
+   b->cursor = nir_before_instr(&intr->instr);
+
+   nir_def *src = intr->src[0].ssa;
+   nir_def *comps[NIR_MAX_VEC_COMPONENTS];
+
+   for (unsigned c = 0; c < src->num_components; ++c) {
+      nir_def *x = nir_channel(b, src, c);
+
+      if (swap && lane == 0) {
+         comps[c] = x;
+      } else if (src->bit_size == 64) {
+         comps[c] = nir_pack_64_2x32_split(
+            b, g2_quad_op_32(b, nir_unpack_64_2x32_split_x(b, x), lane, swap),
+            g2_quad_op_32(b, nir_unpack_64_2x32_split_y(b, x), lane, swap));
+      } else if (src->bit_size == 1) {
+         comps[c] = nir_i2b(b, g2_quad_op_32(b, nir_b2i32(b, x), lane, swap));
+      } else if (src->bit_size == 32) {
+         comps[c] = g2_quad_op_32(b, x, lane, swap);
+      } else {
+         comps[c] = nir_u2uN(b, g2_quad_op_32(b, nir_u2u32(b, x), lane, swap), src->bit_size);
+      }
+   }
+
+   nir_def_replace(&intr->def, nir_vec(b, comps, src->num_components));
+   return true;
+}
+
 /* Workgroups may be merged if the structure of the workgroup is not software
  * visible. This is true if neither shared memory nor BARRIER instructions nor
  * subgroups are used. The hardware may be able to optimize compute shaders
@@ -1708,6 +1781,17 @@ bifrost_postprocess_nir(nir_shader *nir,
     * we can implement reductions and scans on f16vec2 values without splitting
     * to scalar first.
     */
+   const bool g2_quad = gpu_arch >= 15 && pan_g2_quad_clper();
+   if (g2_quad) {
+      bool progress = false;
+      NIR_PASS(progress, nir, nir_shader_intrinsics_pass, g2_lower_quad_ops,
+               nir_metadata_control_flow, NULL);
+      /* shuffle_xor does not count as a quad operation for nir_shader_gather_info(), but at
+       * the edge of a triangle it reads the neighbours all the same. */
+      if (progress && nir->info.stage == MESA_SHADER_FRAGMENT)
+         nir->info.fs.needs_coarse_quad_helper_invocations = true;
+   }
+
    const nir_lower_subgroups_options lower_subgroup_opts = {
       .subgroup_size = pan_subgroup_size(gpu_arch),
       .ballot_bit_size = 32,
@@ -1721,7 +1805,7 @@ bifrost_postprocess_nir(nir_shader *nir,
       .lower_subgroup_masks = true,
       .lower_relative_shuffle = true,
       .lower_shuffle = true,
-      .lower_quad = true,
+      .lower_quad = !g2_quad,
       .lower_quad_broadcast_dynamic = true,
       .lower_quad_vote = true,
       .lower_elect = true,

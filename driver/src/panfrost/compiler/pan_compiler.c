@@ -305,6 +305,27 @@ pan_g2_gcm_vn(void)
    return debug_get_option_g2_gcm_vn();
 }
 
+/* PAN_G2_SPILL (debug.mesa.pan.g2.spill), default 1: on v15, a spilled phi has the same stack slot as the
+ * sources it does not interfere with, and webs that are never live together share memory
+ * (g2_assign_tls_locations()). 0: one slot per spilled value. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_spill, "PAN_G2_SPILL", 1)
+
+unsigned
+pan_g2_spill(void)
+{
+   return debug_get_option_g2_spill();
+}
+
+/* PAN_G2_QUAD_CLPER (debug.mesa.pan.g2.quad.clper), default 1: on v15, quad swaps, quad broadcasts and shuffle_xor
+ * by 1 to 3 are one CLPER each (g2_lower_quad_ops()). 0: a loop over the active lanes for each. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_quad_clper, "PAN_G2_QUAD_CLPER", 1)
+
+unsigned
+pan_g2_quad_clper(void)
+{
+   return debug_get_option_g2_quad_clper();
+}
+
 /* PAN_G2_SELECT_LIMIT=N (debug.mesa.pan.g2.select.limit), experiment, default 0: on v15, an if
  * in a fragment shader is flattened into selects only when its branches hold at most N
  * instructions, instead of 64. Flattening makes every invocation run both sides. 64 comes from
@@ -345,7 +366,8 @@ pan_g2_compiler_key(void)
    const uint32_t vals[] = {
       pan_g2_uniform_if_min() | (pan_g2_empty_if() << 16) | (pan_g2_cbuf_addr() << 24), pan_g2_bda_push(), pan_g2_hoist(),
       pan_g2_ra_tight(),       pan_g2_resched(),  pan_g2_ssa_slack(),
-      flags,                   pan_g2_preload_direct(), pan_g2_link_vary(), pan_g2_gcm_vn(),
+      flags,                   pan_g2_preload_direct(), pan_g2_link_vary(),
+      pan_g2_gcm_vn() | (pan_g2_spill() << 8) | (pan_g2_quad_clper() << 12),
       pan_g2_select_limit(),   pan_g2_pilot() | (pan_g2_tex_size_fau() << 8),
       pan_g2_ubo_push(),       pan_g2_no_atest(),
       pan_g2_fold_frag_w() | (pan_g2_lut3() << 8) | (pan_g2_ubo_spec() << 16),

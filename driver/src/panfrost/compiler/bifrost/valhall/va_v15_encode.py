@@ -5,6 +5,15 @@ from pathlib import Path
 from va_v15_isa import ISA
 
 
+# Fields that Arm renamed between the two ISA files: v15 name -> possible v9-v14 names.
+RENAMED = {
+    'dest_width_narrow': ['dest_width'],
+    'dest_width_wide': ['dest_width'],
+    # The byte of src1 that CLPER takes its lane number from.
+    'lane1': ['lanes1'],
+}
+
+
 class Generator:
     def __init__(self):
         self.old = ISA(14)
@@ -44,8 +53,10 @@ class Generator:
         old_defs = {f.get('name'): f for f in source.findall('field') + source.findall('virtual')}
         new_defs = {f.get('name'): f for f in target.findall('field') + target.findall('virtual')}
         cache = {}
+        used = set()
 
         def raw_old(key):
+            used.add(key)
             f = old_defs[key]
             if f.tag == 'virtual':
                 expr = f.find('expression')
@@ -65,8 +76,8 @@ class Generator:
                 return cache[key]
             nf = new_defs[key]
             old_key = key
-            if key not in old_defs and key in ('dest_width_narrow', 'dest_width_wide'):
-                old_key = 'dest_width'
+            if key not in old_defs:
+                old_key = next((n for n in RENAMED.get(key, []) if n in old_defs), key)
             if nf.get('exact') is not None:
                 value = self.literal(self.new.number(nf.get('exact'), nf.get('type')))
             elif old_key in old_defs:
@@ -102,7 +113,20 @@ class Generator:
             cache[key] = value
             return value
 
-        return mapped
+        def dropped():
+            # Old fields that nothing in the new word was built from. The new instruction
+            # cannot express them, so any value but the default must fail, not vanish.
+            for f in source.findall('field'):
+                name = f.get('name')
+                if name in used or f.get('exact') is not None:
+                    continue
+                # sr_count and encoded_extend restate `lane`, which is checked itself.
+                if f.find('expression') is not None:
+                    continue
+                default = self.old.number(f.get('default', '0'), f.get('type'))
+                yield name, f'{raw_old(name)} != {self.literal(default)}'
+
+        return mapped, dropped
 
     def generate(self):
         lines = ['#include <stdbool.h>', '#include <stdint.h>',
@@ -110,6 +134,7 @@ class Generator:
                  'bool va_v15_encode_from_valhall(uint64_t w, uint64_t *out)', '{']
         supported = []
         unsupported = []
+        checked = []
         for mask, value, source in self.old.patterns:
             if source.get('alias'):
                 continue
@@ -117,7 +142,7 @@ class Generator:
             lines.append(f'   if ((w & {self.literal(mask)}) == {self.literal(value)}) {{')
             try:
                 target = self.new.instructions[key]
-                resolver = self.mapping(source, target)
+                resolver, dropped = self.mapping(source, target)
                 body = ['      uint64_t encoded = 0;']
                 for idx, f in enumerate(target.findall('field')):
                     name = f.get('name')
@@ -138,6 +163,9 @@ class Generator:
                         test = ' && '.join(f'{var} != {v}' for v in allowed)
                         body.append(f'      if ({test}) return false;')
                     body.append(f'      encoded |= ({var} & {self.literal((1 << width) - 1)}) << {pos};')
+                for name, test in list(dropped()):
+                    body.append(f'      if ({test}) return false; /* {name} */')
+                    checked.append({'instruction': key, 'field': name})
                 body.extend(['      *out = encoded;', '      return true;'])
                 lines += body
                 supported.append(key)
@@ -146,7 +174,8 @@ class Generator:
                 unsupported.append({'instruction': key, 'reason': str(error)})
             lines.append('   }')
         lines += ['   return false;', '}']
-        return '\n'.join(lines) + '\n', {'supported': supported, 'unsupported': unsupported}
+        return '\n'.join(lines) + '\n', {'supported': supported, 'unsupported': unsupported,
+                                         'no_v15_field': checked}
 
 
 if __name__ == '__main__':

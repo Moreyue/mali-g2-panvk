@@ -249,6 +249,8 @@ unsigned pan_g2_idvs_store_pos(void);
 bool pan_g2_preload_direct(void);
 unsigned pan_g2_link_vary(void);
 unsigned pan_g2_gcm_vn(void);
+unsigned pan_g2_spill(void);
+unsigned pan_g2_quad_clper(void);
 unsigned pan_g2_select_limit(void);
 unsigned pan_nir_select_limit(const nir_shader *nir, unsigned arch);
 bool pan_nir_keep_uniform_ifs(nir_shader *nir);

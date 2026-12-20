@@ -1306,7 +1306,7 @@ bi_mov_words_to(bi_builder *b, bi_index dst, bi_index src, unsigned words)
  */
 /* A spilled phi is stored straight into its slot at the end of each predecessor when every
  * predecessor has the phi's block as its only successor and no source is a slot that another
- * phi of the block writes. */
+ * phi of the block writes on the same edge. */
 static bool
 g2_direct_mem_phi(bi_context *ctx, bi_instr *I, bi_block *block)
 {
@@ -1328,6 +1328,10 @@ g2_direct_mem_phi(bi_context *ctx, bi_instr *I, bi_block *block)
       bi_foreach_instr_in_block(block, P) {
          if (P->op != BI_OPCODE_PHI || P == I || !P->dest[0].memory)
             continue;
+         const bi_index own = P->src[bi_predecessor_index(block, *pred)];
+         if (own.memory && own.value == P->dest[0].value)
+            continue;
+
          unsigned pw = P->table ? P->table : 1;
          if (src.value < P->dest[0].value + pw * 4 &&
              P->dest[0].value < src.value + words * 4)
@@ -1337,8 +1341,13 @@ g2_direct_mem_phi(bi_context *ctx, bi_instr *I, bi_block *block)
    return true;
 }
 
+/* How the edges of spilled phis were lowered, for PAN_G2_RA_STATS. */
+struct g2_phi_stats {
+   unsigned same, mem, reg, imm, via_mem, via_reg, via_imm;
+};
+
 static unsigned
-bi_out_of_ssa(bi_context *ctx)
+bi_out_of_ssa(bi_context *ctx, struct g2_phi_stats *stats)
 {
    bi_index zero = bi_fau(BIR_FAU_IMMEDIATE | 0, false);
    unsigned first_reg = ctx->ssa_alloc;
@@ -1371,6 +1380,15 @@ bi_out_of_ssa(bi_context *ctx)
             assert(!I->src[i].abs);
             assert(!I->src[i].neg);
             assert(I->src[i].swizzle == BI_SWIZZLE_H01);
+
+            if (I->dest[0].memory) {
+               if (I->src[i].memory)
+                  stats->via_mem++;
+               else if (I->src[i].type == BI_INDEX_CONSTANT)
+                  stats->via_imm++;
+               else
+                  stats->via_reg++;
+            }
 
             if (I->src[i].memory)
                /* spilled register, need to un-spill */
@@ -1432,6 +1450,15 @@ bi_out_of_ssa(bi_context *ctx)
          bi_foreach_predecessor(block, pred) {
             bi_builder b = bi_init_builder(ctx, bi_after_block_logical(*pred));
             bi_index src = I->src[bi_predecessor_index(block, *pred)];
+
+            if (src.memory && src.value == I->dest[0].value)
+               stats->same++;
+            else if (src.memory)
+               stats->mem++;
+            else if (src.type == BI_INDEX_CONSTANT)
+               stats->imm++;
+            else
+               stats->reg++;
 
             if (src.memory) {
                if (src.value != I->dest[0].value) {
@@ -1674,7 +1701,8 @@ bi_register_allocate(bi_context *ctx)
    }
 
    /* Lower tied operands. SSA is broken from here on. */
-   unsigned first_reg = bi_out_of_ssa(ctx);
+   struct g2_phi_stats phi_stats = {0};
+   unsigned first_reg = bi_out_of_ssa(ctx, &phi_stats);
    bi_lower_vector(ctx, first_reg);
    bi_coalesce_tied(ctx);
    squeeze_index(ctx);
@@ -1752,6 +1780,10 @@ bi_register_allocate(bi_context *ctx)
       fprintf(stderr, "RA_STATS demand=%u ssa_spill_bytes=%u lcra_iters=%u final_bytes=%u spills=%u fills=%u ssa_spills=%u ssa_fills=%u\n",
               g2_demand, g2_ssa_spill_bytes, iter_count, spill_count, ctx->spills,
               ctx->fills, g2_pre_spills, g2_pre_fills);
+   if (getenv("PAN_G2_RA_STATS") && spill_count)
+      fprintf(stderr, "PHI_STATS same=%u mem=%u reg=%u imm=%u via_mem=%u via_reg=%u via_imm=%u\n",
+              phi_stats.same, phi_stats.mem, phi_stats.reg, phi_stats.imm, phi_stats.via_mem,
+              phi_stats.via_reg, phi_stats.via_imm);
 
    assert(success);
    assert(l != NULL);

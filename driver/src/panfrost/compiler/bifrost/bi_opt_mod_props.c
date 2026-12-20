@@ -42,6 +42,11 @@ bi_takes_fabs(unsigned arch, bi_instr *I, bi_index repl, unsigned s)
    case BI_OPCODE_FLOG_TABLE_F32:
       /* TODO: Need to check mode */
       return false;
+   case BI_OPCODE_FMA_RSCALE_F32:
+      /* v15 has no absolute value on the addend */
+      if (arch >= 15 && s == 2)
+         return false;
+      return bi_get_opcode_props(I)->abs & BITFIELD_BIT(s);
    default:
       return bi_get_opcode_props(I)->abs & BITFIELD_BIT(s);
    }

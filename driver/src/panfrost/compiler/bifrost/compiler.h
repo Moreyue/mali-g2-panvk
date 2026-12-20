@@ -1289,6 +1289,8 @@ bi_preload_reg_v14_layout(enum bi_preload val, unsigned arch)
 /* PAN_G2_PRELOAD_DIRECT (bifrost_compile.c) */
 bool pan_g2_preload_direct(void);
 unsigned pan_g2_isel(void);
+unsigned pan_g2_spill(void);
+unsigned pan_g2_quad_clper(void);
 
 static inline unsigned
 bi_preload_reg(enum bi_preload val, unsigned arch)

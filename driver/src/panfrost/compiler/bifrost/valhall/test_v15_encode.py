@@ -114,6 +114,41 @@ class EncoderTest(unittest.TestCase):
                                        flow='none', fau_page_index=page)
             self.assertEqual(result.value, expected)
 
+    def test_lane_permute_keeps_its_byte(self):
+        # The lane number is one byte of src1. Arm calls the selector lanes1 up to v14 and
+        # lane1 in v15; losing it makes every quad swap and derivative read lane 0.
+        for byte, lane_op, subgroup, source in itertools.product(
+                ['b0', 'b1', 'b2', 'b3'], self.old.enums['clper_lane_op_m'],
+                self.old.enums['clper_subgroup_size_m'], [7, 130, 196]):
+            old = self.old.encode('CLPER', '', src0=5, src1=source, lanes1=byte,
+                                  lane_op=lane_op, subgroup=subgroup, dest_width='none',
+                                  dest_register_index=12, flow='none', fau_page_index=0)
+            result = ctypes.c_uint64()
+            with self.subTest(byte=byte, lane_op=lane_op, subgroup=subgroup, source=source):
+                self.assertTrue(self.encode(old, ctypes.byref(result)))
+                entry, decoded = self.new.decode(result.value)
+                self.assertEqual(entry.get('name'), 'CLPER')
+                self.assertEqual(decoded['lane1'], self.new.enums['lane8_m'][byte])
+                self.assertEqual(decoded['src1'],
+                                 (0, 128, 256, 448)[source >> 6] + (source & 63))
+
+    def test_modifiers_v15_lost_are_refused(self):
+        # These exist up to v14 only. The word must be rejected, not changed in silence.
+        add = dict(src0=1, src1=2, dest_register_index=3, dest_width_narrow='none',
+                   flow='none', fau_page_index=0)
+        scale = dict(src0=1, src1=2, src2=3, src3=4, dest_register_index=3,
+                     dest_width='none', special='none', round='none', flow='none',
+                     fau_page_index=0)
+        for name, variant, fields, field, value in [
+                ('FADD', 'f32', add, 'sticky', 'sticky'),
+                ('FMA_RSCALE', 'f32', scale, 'abs2', 'abs')]:
+            result = ctypes.c_uint64()
+            with self.subTest(name=name, field=field):
+                self.assertTrue(self.encode(self.old.encode(name, variant, **fields),
+                                            ctypes.byref(result)))
+                old = self.old.encode(name, variant, **dict(fields, **{field: value}))
+                self.assertFalse(self.encode(old, ctypes.byref(result)))
+
 
 if __name__ == '__main__':
     unittest.main()

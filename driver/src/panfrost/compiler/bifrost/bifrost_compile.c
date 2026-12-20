@@ -2027,6 +2027,23 @@ bi_emit_intrinsic(bi_builder *b, nir_intrinsic_instr *instr)
       break;
    }
 
+   /* From g2_lower_quad_ops() */
+   case nir_intrinsic_quad_swap_horizontal:
+   case nir_intrinsic_quad_swap_vertical:
+   case nir_intrinsic_quad_swap_diagonal:
+   case nir_intrinsic_quad_broadcast: {
+      const bool swap = instr->intrinsic != nir_intrinsic_quad_broadcast;
+      const unsigned lane = instr->intrinsic == nir_intrinsic_quad_swap_horizontal ? 1
+                            : instr->intrinsic == nir_intrinsic_quad_swap_vertical ? 2
+                            : swap ? 3 : nir_src_as_uint(instr->src[1]);
+
+      assert(instr->def.bit_size == 32 && instr->def.num_components == 1);
+      bi_clper_i32_to(b, dst, bi_src_index(&instr->src[0]), bi_imm_u8(lane),
+                      BI_INACTIVE_RESULT_ZERO, swap ? BI_LANE_OP_XOR : BI_LANE_OP_NONE,
+                      BI_SUBGROUP_SUBGROUP4);
+      break;
+   }
+
    case nir_intrinsic_read_invocation: {
       assert(instr->src[0].ssa->bit_size <= 32);
       enum bi_inactive_result inactive_result = BI_INACTIVE_RESULT_ZERO;
@@ -5298,6 +5315,43 @@ bi_compile_variant_gcm(nir_shader *nir, nir_shader *gcm_nir,
    bi_context *ctx =
       bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, 0, slack,
                              slack ? 4 : 0, 0);
+   /* A few registers more for the allocator to lose to fragmentation are usually much
+    * cheaper than letting it spill: what it spills is filled before every use, and each
+    * round rebuilds the interference graph. Where it only had to spill a little more than
+    * the cap allows, that can still be the better one, so compare the two. */
+   const bool step_slack = ctx->g2_lcra_gave_up && ctx->arch >= 15 && pan_g2_spill();
+   for (unsigned more = 4; step_slack && ctx->g2_lcra_gave_up && more <= 12; more += 4) {
+      ralloc_free(ctx);
+      *info = info_before;
+      binary->size = offset;
+      ctx = bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, 0,
+                                   slack + more, 4, 0);
+   }
+   if (step_slack && !ctx->g2_lcra_gave_up) {
+      const size_t end = binary->size;
+      void *first = malloc(end - offset);
+      if (first) {
+         memcpy(first, (const uint8_t *)binary->data + offset, end - offset);
+         struct pan_shader_info info_first = *info;
+         struct pan_stats stats_first = *stats;
+         *info = info_before;
+         binary->size = offset;
+         bi_context *other =
+            bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, 0, 0, 24, 0);
+         if (!other->g2_lcra_gave_up &&
+             other->spills + other->fills < ctx->spills + ctx->fills) {
+            ralloc_free(ctx);
+            ctx = other;
+         } else {
+            ralloc_free(other);
+            *info = info_first;
+            *stats = stats_first;
+            binary->size = offset;
+            memcpy(util_dynarray_grow_bytes(binary, 1, end - offset), first, end - offset);
+         }
+         free(first);
+      }
+   }
    if (ctx->g2_lcra_gave_up) {
       ralloc_free(ctx);
       *info = info_before;
