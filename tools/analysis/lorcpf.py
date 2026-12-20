@@ -1,7 +1,9 @@
 """GPU cycles per frame of LOR counter captures (counter_percore JSON from chain391's counter mode).
 Frames come from FRAG_PTILES (126.8 K tiles per frame) and TRIANGLES (323 K per frame), both measured on the
 1080p save of chain391 (16:9 window, 60% buffers); the two agree within 0.3%. At a pinned GPU clock a sample under
-Xiaomi's 60 fps cap gives the same cycles per frame as an uncapped one (within 0.7%, 2.70 §3).
+Xiaomi's 60 fps cap gives the same cycles per frame as an uncapped one (within 0.7%, 2.70 §3). A game setting can
+change the tile count per frame (depth_of_field=0 and shadow_resolution=1 add about 19%, 2.70 §9); lines where the
+two estimates differ by more than 3% end in TILES!=TRIS, and then cyc/frame(tri) is the one to read.
 usage: python tools/analysis/lorcpf.py <file.json>...
        python tools/analysis/lorcpf.py --ratio <a.json> <b.json> [min per-frame value]: b / a per frame for every
        counter that moved more than 3%, over the samples above 90 fps."""
@@ -49,8 +51,10 @@ if len(sys.argv) > 1 and sys.argv[1] == '--ratio':
 for path in sys.argv[1:]:
     for t, a in samples(path):
         fps_t, fps_r = a['FRAG_PTILES'] / TILES / t, a['TRIANGLES'] / TRIS / t
-        print('%-40s fps(tiles)=%6.1f fps(tri)=%6.1f GPU_ACTIVE=%6.1fM/s cyc/frame=%5.2fM frag/frame=%6.1fM '
-              'starve/frame=%6.1fM l2rd/frame=%5.2fM' % (
+        print('%-40s fps(tiles)=%6.1f fps(tri)=%6.1f GPU_ACTIVE=%6.1fM/s cyc/frame=%5.2fM cyc/frame(tri)=%5.2fM '
+              'frag/frame=%6.1fM starve/frame=%6.1fM l2rd/frame=%5.2fM%s' % (
                   os.path.basename(path)[-40:], fps_t, fps_r, a['GPU_ACTIVE'] / t / 1e6,
-                  a['GPU_ACTIVE'] / t / fps_t / 1e6, a.get('FRAG_ACTIVE', 0) / t / fps_t / 1e6,
-                  a.get('EXEC_STARVE_ARITH', 0) / t / fps_t / 1e6, a.get('L2_EXT_READ_BEATS', 0) / t / fps_t / 1e6))
+                  a['GPU_ACTIVE'] / t / fps_t / 1e6, a['GPU_ACTIVE'] / t / fps_r / 1e6,
+                  a.get('FRAG_ACTIVE', 0) / t / fps_t / 1e6,
+                  a.get('EXEC_STARVE_ARITH', 0) / t / fps_t / 1e6, a.get('L2_EXT_READ_BEATS', 0) / t / fps_t / 1e6,
+                  '  TILES!=TRIS' if abs(fps_t / fps_r - 1) > 0.03 else ''))

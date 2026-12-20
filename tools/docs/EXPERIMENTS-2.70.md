@@ -16,6 +16,7 @@ Policy marker: biblioklept
    - 每次启动 SchedGenius 都打一行 `GPU freq filter: core[0,13], top[0,11]`。两个时钟域的频率表里，第 13 档（core）和第 11 档（top）都是 979.2 MHz。
    - 原因是 LOR 在“游戏加速”的游戏列表里：MIUI 的 `FrameSchedPolicy` 对它是 `start-game`（effect `[1, 0, 0, 1]`），有 `gamebooster_perf_level_cross_process_<包名>` 这个设置；清单里没有游戏标志。
    - 对照：TOTK 不在列表里，是 `start-default`（`[0, 0, 0, 1]`），启动后没有这一行。TOTK 在系统调频下平均 1191–1593 MHz（2.69 §139、§140）。
+   - 上限写在厂商的 `vendor.xring.hardware.schedgenius.game.config.xml` 里：默认参数 `GPU_MAX_FREQ=979200000`（同组还有 `CPUM_MAX_FREQ=2947200`、`CPUB_MAX_FREQ=3024000`），没有单独配置的游戏都用这组（包名 `MiApp`）。游戏加速的数据库 `gamebooster_table` 里有 LOR，没有 TOTK。
    - 游戏加速的性能档位 0、1、2 都一样，最高 979.2 MHz（chain391，`turbo=0/2`，`usage` 一行没有更高的档）。
    - 没有改列表：移出列表也会去掉小米的过热限帧，由用户决定。
 3. **测量方法：锁 979.2 MHz 和 DDR 9600，看每帧 GPU 周期**（`tools/analysis/lorcpf.py`）。
@@ -83,3 +84,18 @@ Policy marker: biblioklept
    - 新构建的第一轮要重编管线（`mapts` 从约 13.6 s 变成 25–32 s），预热轮不算。
    - chain391 的频率要写成 Hz（`979200000`），写成 kHz 会被当成很低的频率。
    - 日志里的 DDR 频率以前按 32 位溢出打印，已修。
+9. **游戏设置各自省多少（锁 979.2 MHz，exp282，每个设置单独改，其余同测试条件）**。
+
+   | 设置（默认值） | 每帧周期（按 tile） | 每帧周期（按三角形） | 结论 |
+   | --- | --- | --- | --- |
+   | 基线，前后各一轮 | 9.14–9.25 M | 9.16–9.24 M | 两种算法一致 |
+   | `motion_blur=0`（1） | 9.18–9.22 M | 9.18–9.22 M | 没有变化 |
+   | `fxaa=0`（1） | 9.15–9.24 M | 9.15–9.28 M | 没有变化 |
+   | `antialiasing=0`（1） | 9.18–9.19 M | 9.02–9.06 M | 两种算法差 1.7%，最多省 1.7% |
+   | `bloom=0`（1） | 9.12–9.22 M | 8.83–8.97 M | 省 2.5–3.7% |
+   | `depth_of_field=0`（100） | 10.89–10.92 M | 9.15–9.19 M | 没有变化 |
+   | `shadow_resolution=1`（2） | 10.86–11.01 M | 9.03–9.18 M | 约省 1.5% |
+
+   - `depth_of_field=0` 和 `shadow_resolution=1` 每帧的 tile 数多了约 19%，按 tile 算的帧数因此偏少、每帧周期偏高。按三角形算，帧率和基线一样（106.5–108.3 fps）。`lorcpf.py` 现在两种都打，相差超过 3% 的行末尾标 `TILES!=TRIS`。
+   - 去掉泛光少了几个低分辨率的 pass，tile 数变少，所以按三角形算更可信。这里假设这些设置不改三角形数，没有用游戏自己的帧计数核对。
+   - 单个设置最多省约 4%。979.2 MHz 下 120 fps 要每帧 8.16 M，比锁频状态少 11%，比系统调频的快档（8.67 M）少 6%。组合起来够不够见 §10。
