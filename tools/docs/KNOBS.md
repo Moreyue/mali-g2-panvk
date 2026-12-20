@@ -103,7 +103,8 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_KBASE_QUEUE_PRIO` | 0（exp213 加） | 组内每个队列的优先级（1–15），每队列 4 位，从低位起是顶点 / tiler、片元、计算；0 = 全部为 1。原厂全部是 8。31 = 顶点优先，3871 = 顶点和计算优先；TOTK 锁频都没有变化（2.69 §118） |
 | `PANVK_G2_TIB_SIZE` | **65536**（2.55 起） | 覆盖 tile buffer 大小。0 为不覆盖，默认 32 KiB（2.14）。代码 0 的分支未核对 |
 | `PANVK_KBASE_MEM_SET`、`PANVK_KBASE_MEM_CLR`、`PANVK_KBASE_FLUSH_MODE` | 0 | BO 内存标志、提交结束时的缓存刷新模式。合成测试中差别在 4% 以内 |
-| `PANVK_G2_MEM_GROUP` | 10 | 普通读写 BO 的 memory group，0 关闭。2.1 |
+| `PANVK_G2_MEM_GROUP` | 10 | 普通读写 BO 的 memory group，0 关闭。2.1。LOR 里 12 没有收益（2.70 §7） |
+| `PANVK_KBASE_FLUSH_ID` | **1**（exp281 起） | 提交时读 USER 寄存器页的 `LATEST_FLUSH`，放进 call 前那条 `FLUSH_CACHE2`，之后已经刷过就由 GPU 跳过（panthor 的做法）；映射失败时退回每次都刷。0：每次都刷。LOR 锁 979.2 MHz 每帧周期 0 和 1 没有差别（2.70 §7） |
 | `PANVK_G2_IMPORT_GROUP` | 0 | dma-buf 导入（交换链、可导出内存）的 memory group。TOTK 里没测出收益（2.8） |
 | `PANVK_G2_TILER_INITIAL_CHUNKS` / `PANVK_G2_TILER_MAX_CHUNKS` | 5 / 1024 | tiler heap 大小 |
 | `PANVK_G2_EXPERIMENTAL` | 1 | 0 时关闭实验性特性 |
@@ -152,6 +153,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_ANB_CRC` | **1**（2.68 起） | 1：Android 交换链图像用单独的 BO 放 CRC 表，开 transaction elimination（带 STORAGE usage 的不开）；2：带 STORAGE 也开，只用于测量。LOR 上无收益（2.21） |
 | `PANVK_G2_WSI_AFBC` | **1**（2.69 起） | 交换链（以及 Android 16 loader 用来定交换链 usage 的 `android_ahb_image_usage`）不再带 `MALI_GRALLOC_USAGE_NO_AFBC`，按 gralloc 报的布局导入（含 XRing gralloc 的 `0x0800000000000071`），不能用就拒绝。0 恢复 linear |
 | `PANVK_G2_WSI_STORAGE` | 1 | 0：AHardwareBuffer 图像（Android 16 loader 建交换链时就查这个）拒绝 STORAGE 用途。LOR 会自己去掉 STORAGE 重试，改用片元呈现，交换链就能用 AFBC |
+| `PANVK_G2_AFBC_RAWCOPY` | 0（exp282 起） | v15：同格式、同修饰符、16×16 稀疏 AFBC、64 位纹素的 `vkCmdCopyImage` 用计算 shader 按超级块原样搬表头和压缩数据。区域要 16 对齐（或到目标的边）。好压的内容快 3–5 倍，难压的慢约 8%；LOR 里约慢 2%（2.70 §5、§6） |
 | `PANVK_G2_SETENV` | 空 | `名=值;名=值`，在应用建设备之前写进它的环境变量，已有的不覆盖。属性 `debug.mesa.panvk.g2.setenv` 最长 91 个字符；给不能带启动参数的应用（LOR 的 `LO_*`）用 |
 | `PANVK_G2_VARY_NOFS` | 0 | 1：没有 FS 的 draw 报 `VARY_SIZE` 0。LOR 上 DVS 再翻倍，帧时间不变（2.22） |
 | `PANVK_G2_ADPF` | 0 | 目标帧率。0 关。给提交和 present 的线程建 Android performance hint 会话，每次 present 上报帧间隔（2.20）。**默认待用户决定（0.6）** |
@@ -164,7 +166,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PAN_G2_SPILL` | **1**（exp257 起） | v15：互不冲突的 phi 来源和结果共用一个栈槽，不同时存活的溢出值共用内存，并自动加大 SSA 溢出余量；进编译器 key。0：每个溢出值一个槽，分配失败就逐个溢出。监视堡 31 → 40.5 fps（2.69 §139） |
 | `PAN_G2_SPILL_CHECK` | 未设 | 只在本机回放用：检查每次填充读到的栈槽里确实是要的那个值，打印 `SPILL_CHECK ok` / `SPILL_CHECK FAIL`（2.69 §139） |
 | `PAN_G2_QUAD_CLPER` | **1**（exp257 起） | v15：quad swap、常量通道的 quad broadcast、`shuffle_xor` 1–3 各用一条 `CLPER`，进编译器 key。0：各展开成一个循环（2.69 §139） |
-| `PAN_G2_LATENCY` | 0（exp268 起有） | v15：让内存往返少串行几次，进编译器 key。位 0：读不等别的读，只等前面的写（所有阶段）；位 1：顶点输出的写不等内存访问，别人也不等它；位 2：顶点着色器在寄存器分配前按延迟重排；位 3：顶点着色器里的小 if 改成选择；位 4：顶点着色器的读不往下沉，并提前到地址已知的地方。位 8–15：位 2 最多占几个寄存器，0 表示 44。溢出时自动先去掉位 4、再去掉位 2 重编（2.69 §140） |
+| `PAN_G2_LATENCY` | 0（exp268 起有） | v15：让内存往返少串行几次，进编译器 key。位 0：读不等别的读，只等前面的写（所有阶段）；位 1：顶点输出的写不等内存访问，别人也不等它；位 2：顶点着色器在寄存器分配前按延迟重排；位 3：顶点着色器里的小 if 改成选择；位 4：顶点着色器的读不往下沉，并提前到地址已知的地方。位 8–15：位 2 最多占几个寄存器，0 表示 44。溢出时自动先去掉位 4、再去掉位 2 重编（2.69 §140）。LOR 设 1，锁 979.2 MHz 每帧周期没有变化（2.70 §7） |
 | `PAN_G2_RA_STATS` | 未设 | 设置后打印 `RA_STATS`（寄存器需求 `demand=`、溢出和填充条数，2.16）和 `PHI_STATS`（溢出 phi 的边怎么处理，2.69 §139） |
 | `PAN_G2_RA_TIGHT` | 0 | N：片元 shader 寄存器需求只比 32/48 多不到 N 个时封顶再编，溢出少量值换低一档，进编译器 key。LOR 上无收益（2.16） |
 | `PAN_G2_FOLD_FRAG_W` | **1**（2.61 起） | 片元 shader 里 `(x * gl_FragCoord.w) * (1 / gl_FragCoord.w)` 折成 `x`，进编译器 key，只对 v15。0 关闭。见 2.61 |
@@ -174,13 +176,13 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PAN_G2_NO_ATEST` | 0 | 位 0：无 discard 的片元 shader 不发 `ATEST`；位 1：有 discard 的也不发；位 2：只在管线状态确定 alpha-to-coverage 关时；位 3：有 discard 的把 `ATEST` 提到最后一个 discard 之后。`debug.mesa.panvk.g2.diagnostics=1` 时 `bufwstat` 行有 `noatest=…/a2c…/late…`。见 2.61 |
 | `PAN_G2_ISEL` 位 17、18 | 位 17 开（默认含 131072），位 18 关 | 位 17（131072）：两条同种 `FMIN` / `FMAX` 合成三输入 min3 / max3；位 18 交换两个操作码，只用来验证映射。见 2.61 |
 | `PAN_G2_UNIFORM_IF` | **8**（2.55 起） | N：条件 uniform、分支体至少 N 条指令的 if 不拍平，进编译器 key。LOR（DDR 锁频）每帧 GPU_ACTIVE −4.4%（2.26）；TOTK 的 `7a11f887` 因此留了 12 个同条件的小分支，单独跑慢 18%（2.60） |
-| `PAN_G2_UNIFORM_SELECT` | 0 | N：只喂给 uniform 条件选择（`bcsel`）的计算，至少能省 N 条时移进分支；同一个 uniform 字上的几个选择合用一个整字测试，进编译器 key。对付 Xenos 纹理解码（每张贴图 4 个通道都算 gamma 再选）。设 4：LOR 50 个片元着色器的顶层 NIR −28%，溢出回填 1102 → 642；`fixtures/fsrun_usel.frag` 24 组常量逐像素一致，单独跑快 20–40%（§141） |
+| `PAN_G2_UNIFORM_SELECT` | 0 | N：只喂给 uniform 条件选择（`bcsel`）的计算，至少能省 N 条时移进分支；同一个 uniform 字上的几个选择合用一个整字测试，进编译器 key。对付 Xenos 纹理解码（每张贴图 4 个通道都算 gamma 再选）。设 4：LOR 50 个片元着色器的顶层 NIR −28%，溢出回填 1102 → 642；`fixtures/fsrun_usel.frag` 24 组常量逐像素一致，单独跑快 20–40%。游戏里锁 979.2 MHz 每帧周期反而多 2.8%（2.70 §7） |
 | `PAN_G2_HOIST` | 0 | 位 0 片元、位 1 其它阶段：分支里重复的 uniform 值提到入口块再合并，进编译器 key。LOR 上无收益（2.15） |
 | `PAN_G2_BDA_PUSH` | **5**（2.55 起） | push constant 指针常量预载进 FAU：位 0 片元、位 1 顶点、位 2 允许分支里的读取（只限无条件读取的首尾字节之间），位 3 去掉这个范围限制（只用于测量）。会写内存的 shader 不提升。LOR 锁 DDR 后 `=5` 是 −7.1%（2.28，范围规则之前测的）；旧值和分支外读取已修（2.37）。配套的屏障加宽只在建过 `SHADER_DEVICE_ADDRESS` buffer 的设备上生效（2.58） |
 | `PANVK_G2_BDA_WIDEN_TRACK` | **1**（2.63 起，`ea91cc8`） | 屏障加宽只在源可能写到被预载 buffer 时做：设备记粘性标志 `g2_ubo_storage_seen`，transfer 按目标用途（`g2_xfer_dst`）判断，compute 和写内存的片元 shader 同理。`bufwstat` 行有 `ubobufs=`。属性 `debug.mesa.panvk.g2.bda.widen.track`，回退设 0（2.63 §2、§14） |
 | `PANVK_G2_BDA_WIDEN_ALWAYS` | 0 | 1 = 屏障加宽对所有设备生效（2.58 之前的行为），只用于对照 |
 | `PANVK_G2_SKIP_CLEAN_SITES` | 0（exp197 起，只用于测量，**不安全**） | 延后的 VT←FRAG（位 = 发出点：0 signal、1 builder、2 pass 开始、3 draw、4 命令缓冲结束）/ COMPUTE←FRAG（位 8 + 发出点）在被等片元工作没碰全局内存时取消。全开约 −2.6%（2.69 §87）。位 16（exp224）：VT 侧改看“前面的片元写过全局内存”，draw 只在顶点 shader 也碰全局内存时才等；位 17：signal 和命令缓冲结束处一律取消；位 18（exp226，要同时开位 16）：缓冲从不让 draw 等；位 19（exp229，单独开安全）：片元令牌不在屏障处发，真要等时才发；位 20（exp229，不安全）：顶点 shader 读贴图从不让 draw 等；位 21（exp230，不安全）：位 17 里只管 signal 的那一半。`SKIP_PAIRS=4` 加位 16–19 为 −8.6%（§132） |
-| `PANVK_G2_VT_TRACK` | **2**（exp236 起；exp231–235 为 0） | 按地址记录片元和计算队列写过、碰过的内存（`csf/panvk_g2_track.h`）。位 0：只计数，配合 `PANVK_G2_DIAGNOSTICS` 在 `vttrack` 里给出还得等的 draw 和原因，不改录制内容。位 1（exp234 起）：顶点队列把普通屏障的等待一直留到某个 draw 碰到了前面写过的内存、顶点着色器要读贴图，或命令缓冲结束时才发；要配合 `PANVK_G2_BARRIER_SB`；TOTK 238.74 MHz 下 +7.6% fps，LOR 不变。位 2、3（exp237 起）、4 只用来定价，会丢依赖：位 2 当作更早的命令缓冲什么都没写，位 3 丢掉命令缓冲结束时还留着的等待（§132），位 4（exp270 起）读贴图的顶点着色器不等。位 5（exp271 起，安全，要和位 1 一起开，即 34）：读贴图的顶点着色器只在贴图的内存被前面的工作写过时才等；不开时这种 draw 一律等 |
+| `PANVK_G2_VT_TRACK` | **2**（exp236 起；exp231–235 为 0） | 按地址记录片元和计算队列写过、碰过的内存（`csf/panvk_g2_track.h`）。位 0：只计数，配合 `PANVK_G2_DIAGNOSTICS` 在 `vttrack` 里给出还得等的 draw 和原因，不改录制内容。位 1（exp234 起）：顶点队列把普通屏障的等待一直留到某个 draw 碰到了前面写过的内存、顶点着色器要读贴图，或命令缓冲结束时才发；要配合 `PANVK_G2_BARRIER_SB`；TOTK 238.74 MHz 下 +7.6% fps，LOR 不变。位 2、3（exp237 起）、4 只用来定价，会丢依赖：位 2 当作更早的命令缓冲什么都没写，位 3 丢掉命令缓冲结束时还留着的等待（§132），位 4（exp270 起）读贴图的顶点着色器不等。位 5（exp271 起，安全，要和位 1 一起开，即 34）：读贴图的顶点着色器只在贴图的内存被前面的工作写过时才等；不开时这种 draw 一律等。位 6（fffb487）：命令缓冲结尾不让顶点队列等片元和计算队列，提交时按地址比较前面没做完的写入，重叠才等；位 7：按设备地址读内存的顶点着色器只在可取地址的缓冲被写过时才等；位 8：每 5 秒打印等待次数和原因。值 226 在 chain390 里全部 0 错，LOR +0.7%（噪声内）。位 9（exp277–282 之间加的）只用来定价：顶点队列前不刷缓存，chain390 主机写入用例出错，不安全（2.70 §7） |
 | `PANVK_G2_HOST_IMPORT` | **按应用**（exp240 起：`com.totkrecompandroid` 为 3，其他为 0；exp241 起还要求 v15 且内存不少于 7 GB；exp239 一律 0） | 位 0：提供 `VK_EXT_external_memory_host`（kbase 用户内存导入加 sticky 映射）。位 1：不提供 `VK_EXT_map_memory_placed`，否则 TOTKDroid 会优先走 placed map。没设这个开关且进程是 TOTKDroid 时，驱动还会设应用自己的 `LARECOMP_VK_HOST_IMPORT=1`，因为应用按设备名对所有 Mali-G2-Ultra 关掉了导入；用户已设的值不覆盖。设成 0 回到拷贝模式（§133） |
 | `PANVK_G2_IMPORT_CLEAN` | 3（exp252 起） | 绘制就地读导入内存里的 uniform 时，驱动先把那段 CPU 缓存写回内存。位 0：动态 uniform，绑定描述符集时；位 1：其他 uniform，写描述符时（之后只改内容、不重写描述符的，不会再清）。没有导入内存时不起作用。针对 TOTK 切镜头后人物火光闪一帧；直接测试里旧值 2000 / 2000 降到 0，TOTK 转视角帧率差 0.3%（波动以内），2.69 §135 |
 | `PANVK_G2_FRAMEGEN` | TOTKDroid 里 3（exp260 起），其他应用 0 | 驱动在 present 时补帧，对所有用这个驱动的应用有效。应用自己每秒能跑 70 帧以上（120 Hz 屏幕）时自动让开，日志里是 `by itself, not generating`。测游戏自己的帧率时要写明 0。0 = 关，不碰加载器；1 = 只接管并计数；2 = 把上一帧重复一遍（测试用）；3 = 用运动搜索生成中间帧；4 = 显示运动向量（测试用）。要 120 Hz 左右的屏幕，刷新周期超过 12 ms 时不生成。系统对应用限帧时（小米的游戏加速对 LOR 限 60）自动暂停生成，日志里是 `the system holds queued frames back`。日志前缀 `panvk framegen`，每 5 秒一行。用 exp250 或更新的构建：更早的在录屏、截图时可能让 GPU 复位（2.69 §134） |

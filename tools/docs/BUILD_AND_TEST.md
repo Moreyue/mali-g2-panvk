@@ -70,10 +70,12 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 单个 shader：`vulkan_fsrun <驱动> <spv> <宽> <高> <帧数> [格式]`，`FSRUN_PASSES`、`FSRUN_DUMP` 等见源码开头。数值检查的例子：`fixtures/fsrun_logexp.frag` 加 `fsrun_logexp.py`。原厂驱动不要跑用到 set 1 资源的 TOTK shader（GPU 缺页）。
 - 缓冲越界：`vulkan_robust <驱动> [范围字节] [dynamic 0|1]`，`miss` 和 `spill` 必须是 0；`tools/device/robust.sh` 跑各种组合。改动边界检查或缓冲访问后跑。编译用 `tools/robust-build.sh`（同时编 `vulkan_bufbench`）。
 - 缓冲访问和分支的耗时：`su -c sh bufbench.sh <标签[:环境变量=值...]>... vendor`，锁 979.2 MHz，退出时还原频率。`hash` 在不同驱动和设置间必须相同。全部跑完要几分钟，用 `setsid nohup` 放后台，不要让 adb 的超时打断它。`BUFBENCH_DUMP=<目录>` 只把每个用例的 pipeline cache 写到那里。
+- 图像拷贝：`vulkan_copybench <驱动> <源宽> <源高> <目标宽> <目标高> [次数 [帧数]]`，`COPYBENCH_PATTERN=0/1/2`（噪声、平滑渐变、单色），`COPYBENCH_VERIFY=1` 读回核对（`bad_rows=` 必须是 0）。AFBC 布局假设的核对：`vulkan_afbcraw <驱动> <源宽> <源高> <目标宽> <目标高> <拷贝宽> <拷贝高> [sx sy dx dy]`，`bad=0`（2.70 §6）。
 
 ## 离线分析
 
 - 每帧计数器：在仓库根目录跑 `python tools/analysis/perframe.py '<正则>' 标签=tools/work/lor-if104/sgtotk/cN/b1@<fps> ...`。GPU 占比：`tools/analysis/busy.py`。热度加权的指令构成：`tools/analysis/unitsrc.py`、`movsrc.py`（输入是 `PANVK_G2_FS_PROFILE` 加 `DUMP_BIN` 的结果）。
+- LOR 每帧 GPU 周期：`python tools/analysis/lorcpf.py <cnt.json>...`（chain391 计数器模式的结果），`--ratio a.json b.json` 列出每帧变化超过 3% 的计数器（2.70 §3）。
 - 主机回放：WSL clone 里 `ninja -C driver/build-host && python3 tools/build_helpers.py`（先把改动同步过去），然后 `tools/build/bin/replay_nir <nir> /root/o.bin`。`BIFROST_MESA_DEBUG=shaderdb` 打统计行（静态计数以它为准），`=shaders` 打 IR 和反汇编；编译器开关用环境变量（`PAN_G2_ISEL=...`）。TOTK 语料在 `tools/work/lor-if104/sgtotk/nir`（155 个片元、2 个顶点），SPIR-V 在 `sgtotk/spv`。`MALI_G2_REPLAY_MEDIUMP=1` 把 32 位浮点 ALU 都改成 16 位，用来查编码。
 - 主机上查内存错误：另配一个 `driver/build-asan`（和 `build-host` 同样的选项加 `-Db_sanitize=address -Db_lundef=false`），`python3 tools/build_helpers.py --mesa-build build-asan`，运行时设 `ASAN_OPTIONS=detect_leaks=0`。`build_helpers.py` 会覆盖 `tools/build/bin/replay_nir`，先把普通版备份出来。
 - 渲染线程的 CPU 采样：`simpleperf record -t <线程> -e cpu-clock`，再 `report-sample`，用 `tools/cpuprof_syms.py` 对到没 strip 的驱动（写法见 `chain378.sh` 的 `sp`）。
@@ -116,6 +118,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - **换驱动库会让 LOR 管线缓存失效。** exp42 和 exp55 不能交错跑，要分块，每块先预热。只改编译器 key 的构建（PD、FC）可以交错（2.20）。
 - **锁 GPU 频率，并注意 CPU 调频。** 不锁频时，单轮帧率主要取决于 GPU 和 CPU 簇（policy4）的调频状态。LOR 分快、慢两种状态，A/B 要按状态分组（2.20）。`gpufreq_usage` 那一行不动，只说明 GPU 没下电，不是原因（2.20）。锁定用 `gpufreq_core` 的 979.2 MHz。`gpufreq_top` 的 sysfs 标称值不能直接当频率用（2.14）。
 - **锁 DDR 频率。** `LOR_DDR=1 sh lorbench.sh …` 在这一轮里把 `ddr_devfreq` 的 `min_freq` 抬到最高档，结束后恢复。不锁时 DDR 在 4200–9600 MHz 之间跳，我们和原厂的每帧 GPU 时间都跟着变 13–16%，比大多数开关的效果大（2.26）。链脚本被 `kill -9` 时不会恢复，要手工写回 836000000。
+- **LOR 120 fps 的 A/B 看锁频下的每帧周期。** 用 chain391 的计数器模式、频率写 `979200000`（同时锁 top 和 DDR 9600），再用 `lorcpf.py`：同一设置两轮差 1% 以内，被限到 60 fps 的采样也能用。`win=1` 的帧率同一设置在 103–114 之间跳，只用来最后确认。系统调频时同样的工作每帧周期在 8.6–10.5 M 之间换档，不要拿系统调频的轮做 A/B（2.70 §3）。
 - **对原厂按帧比，不按 quad 比。** 原厂的 HSR prepass 多光栅化约 15% 的 quad，片元线程数却相同；按 `FRAG_QUADS_RAST` 归一会把差距放大。同一驱动不同轮之间可以除以 quad 数（2.69 §85）。
 - **新加的诊断统计行要以 `recstat` 等已放行的前缀开头。** `PANVK_G2_TRACE_AFTER_S` 生效时，trace 文件只收固定前缀的统计行（`panvk_g2_trace.c`），别的行在采样窗口前就被丢了（2.69 §85）。
 - **计数器按每帧或每三角形归一。** 每帧 GPU_ACTIVE 和 ITER_FRAG_ACTIVE 的重复性在 2% 以内（2.14）。不同场景之间要先归一（2.12、2.17）。
