@@ -31,12 +31,12 @@ w() { # place variant round
   l=$1-$(echo $2 | tr ':=' '-_')-$3; tag=${2%%:*}; set -- $1 "$2" $3 $(echo "$2" | tr ':' ' ' | cut -d' ' -f2-)
   [ "$4" = "$tag" ] && m=0 || m=$4
   setprop $RT ${m:-0}; pl=$1; v=$2; k=$3; shift 3; [ $# -gt 0 ] && shift; ps=
-  for kv in "$@"; do case $kv in pan.*) p=debug.mesa.${kv%%=*};; *) p=debug.mesa.panvk.${kv%%=*};; esac; setprop $p ${kv#*=}; ps="$ps $p"; PROPS="$PROPS $p"; done
+  for kv in "$@"; do case $kv in pan.*) q=debug.mesa.${kv%%=*};; *) q=debug.mesa.panvk.${kv%%=*};; esac; setprop $q ${kv#*=}; ps="$ps $q"; PROPS="$PROPS $q"; done # q, not p: p is the caller's place
   t=$(date '+%m-%d %H:%M:%S.000'); SHOTS=" "; [ $k = 1 ] && SHOTS=145
   sh $R/totkworld.sh $HZ $l $tag $C LARECOMP_SAVE_DIR=save-out-$pl,LARECOMP_SETTINGS=bench.ini,LARECOMP_UNLOCKED_FPS=120,LARECOMP_CUTSCENE_FPS30=0 2> /dev/null | grep -E 'fps_mean|clk|render|threads|WATCHDOG|exited' | tee $C/$l-out.txt
   f=$(grep -o 'fps_mean=[0-9.]*' $C/$l-out.txt | cut -d= -f2); echo "$pl $v ${f:-0}" >> $C/sum.txt
   logcat -d -T "$t" 2> /dev/null | grep 'panvk record' | sed 's/^.*panvk record/record/' > $C/$l-rec.txt; tail -1 $C/$l-rec.txt
-  setprop $RT ""; for p in $ps; do setprop $p ""; done
+  setprop $RT ""; for q in $ps; do setprop $q ""; done
   grep -q totkrecomp $C/$l-focus.txt || { echo "$l: game not in front, stop"; exit 6; }
   [ "$(faults)" = 0 ] || { echo "fault in $l, stop"; exit 5; }; sleep 15; }
 k=1; while [ $k -le $ROUNDS ]; do for p in $PLACES; do for v in $VARS; do w $p $v $k; done; done; k=$((k + 1)); done
