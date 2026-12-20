@@ -3058,11 +3058,13 @@ g2_promo_run_src(const struct panvk_cmd_buffer *cmdbuf,
    return g2_promo_run_src_ds(cmdbuf, &cmdbuf->state.gfx.desc_state, run, words);
 }
 
+/* known_ptrs, known_words: what g2_promo_run_src_ds() gave for each run already, or NULL. */
 static void
 g2_copy_promoted_consts_ds(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
                            const struct panvk_descriptor_state *desc_state,
                            const struct panvk_shader_variant *shader,
-                           struct pan_ptr fau, uint32_t repeat_count)
+                           struct pan_ptr fau, uint32_t repeat_count,
+                           const uint64_t *known_ptrs, const uint32_t *known_words)
 {
    const uint32_t nruns = shader->fau.promo_count;
    if (!nruns || !fau.gpu)
@@ -3072,7 +3074,12 @@ g2_copy_promoted_consts_ds(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b
    unsigned words[PANVK_G2_MAX_PROMO_RUNS];
    uint32_t sizes[PANVK_G2_MAX_PROMO_RUNS];
    for (uint32_t i = 0; i < nruns; i++) {
-      ptrs[i] = g2_promo_run_src_ds(cmdbuf, desc_state, &shader->fau.promo[i], &words[i]);
+      if (known_ptrs) {
+         ptrs[i] = known_ptrs[i];
+         words[i] = known_words[i];
+      } else {
+         ptrs[i] = g2_promo_run_src_ds(cmdbuf, desc_state, &shader->fau.promo[i], &words[i]);
+      }
       if (g2_promo_run_is_size(&shader->fau.promo[i])) {
          sizes[i] = (uint32_t)ptrs[i];
          ptrs[i] = 0; /* nothing to store from the command stream */
@@ -3156,13 +3163,17 @@ g2_copy_promoted_consts_ds(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b
       cs_flush_stores(b);
 }
 
+/* stage: whose g2_promo_last holds the sources of this draw, -1 if none does. */
 static void
 g2_copy_promoted_consts(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
                         const struct panvk_shader_variant *shader,
-                        struct pan_ptr fau, uint32_t repeat_count)
+                        struct pan_ptr fau, uint32_t repeat_count, int stage)
 {
+   const __typeof__(cmdbuf->state.g2_promo_last[0]) *l =
+      stage >= 0 ? &cmdbuf->state.g2_promo_last[stage] : NULL;
+
    g2_copy_promoted_consts_ds(cmdbuf, b, &cmdbuf->state.gfx.desc_state, shader, fau,
-                              repeat_count);
+                              repeat_count, l ? l->ptrs : NULL, l ? l->words : NULL);
 }
 
 /* PAN_G2_UBO_PUSH bit 4: a compute shader's promoted words, copied by the compute subqueue
@@ -3173,7 +3184,8 @@ panvk_per_arch(g2_copy_compute_promoted)(struct panvk_cmd_buffer *cmdbuf,
                                          const struct panvk_shader_variant *shader,
                                          struct pan_ptr fau)
 {
-   g2_copy_promoted_consts_ds(cmdbuf, b, &cmdbuf->state.compute.desc_state, shader, fau, 1);
+   g2_copy_promoted_consts_ds(cmdbuf, b, &cmdbuf->state.compute.desc_state, shader, fau, 1,
+                              NULL, NULL);
 }
 
 /* PAN_G2_TEX_SIZE_FAU: the words g2_tex_size_hoist() moved out of the shader, computed from
@@ -3315,12 +3327,14 @@ g2_emit_pilot(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
 #if PAN_ARCH == 15
 /* PANVK_G2_PROMO_REUSE=1 (default since chain283): a draw whose push uniforms are not dirty keeps the previous draw's
  * uniform block when the shader is the same, its promoted words come from the same addresses
- * and no dependency was recorded in between. Remembers this draw's sources either way. */
+ * and no dependency was recorded in between. Remembers this draw's sources either way and says
+ * so in *known. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_promo_reuse, "PANVK_G2_PROMO_REUSE", 1)
 
 static bool
 g2_promo_reuse(struct panvk_cmd_buffer *cmdbuf, unsigned stage,
-               const struct panvk_shader_variant *shader, bool dirty, uint64_t cur_fau)
+               const struct panvk_shader_variant *shader, bool dirty, uint64_t cur_fau,
+               bool *known)
 {
    __typeof__(cmdbuf->state.g2_promo_last[0]) *l = &cmdbuf->state.g2_promo_last[stage];
    const uint32_t n = shader->fau.promo_count;
@@ -3328,6 +3342,7 @@ g2_promo_reuse(struct panvk_cmd_buffer *cmdbuf, unsigned stage,
    uint32_t words[PANVK_G2_MAX_PROMO_RUNS];
 
    STATIC_ASSERT(ARRAY_SIZE(l->ptrs) == PANVK_G2_MAX_PROMO_RUNS);
+   *known = false;
    if (!debug_get_option_g2_promo_reuse() || !n)
       return false;
 
@@ -3348,6 +3363,7 @@ g2_promo_reuse(struct panvk_cmd_buffer *cmdbuf, unsigned stage,
       memcpy(l->ptrs, ptrs, n * sizeof(ptrs[0]));
       memcpy(l->words, words, n * sizeof(words[0]));
    }
+   *known = true;
    return hit;
 }
 #endif
@@ -3377,9 +3393,11 @@ prepare_push_uniforms(struct panvk_cmd_buffer *cmdbuf,
        (PAN_ARCH == 15 && vs->fau.promo_count)) {
 #if PAN_ARCH == 15
       const bool vs_dirty = gfx_state_dirty(cmdbuf, VS_PUSH_UNIFORMS);
+      bool known = false;
 
       if (vs_repeat_count == 1 &&
-          g2_promo_reuse(cmdbuf, 0, vs, vs_dirty, cmdbuf->state.gfx.vs.push_uniforms)) {
+          g2_promo_reuse(cmdbuf, 0, vs, vs_dirty, cmdbuf->state.gfx.vs.push_uniforms,
+                         &known)) {
          panvk_g2_rec_stat(PANVK_G2_REC_PROMO_REUSE);
       } else {
          if (vs_repeat_count != 1)
@@ -3392,7 +3410,7 @@ prepare_push_uniforms(struct panvk_cmd_buffer *cmdbuf,
          return result;
       cmdbuf->state.gfx.vs.push_uniforms = push_uniforms.gpu;
 #if PAN_ARCH == 15
-      g2_copy_promoted_consts(cmdbuf, b, vs, push_uniforms, vs_repeat_count);
+      g2_copy_promoted_consts(cmdbuf, b, vs, push_uniforms, vs_repeat_count, known ? 0 : -1);
       if (vs->fau.promo_count) {
          panvk_g2_rec_stat(PANVK_G2_REC_PROMO_COPY);
          if (vs_repeat_count == 1)
@@ -3419,8 +3437,10 @@ prepare_push_uniforms(struct panvk_cmd_buffer *cmdbuf,
          const bool fs_dirty = fs_user_dirty(cmdbuf) ||
                                gfx_state_dirty(cmdbuf, FS_PUSH_UNIFORMS) ||
                                fs->fau.pilot.op_count || fs->fau.texsz.count;
+         bool known = false;
 
-         if (g2_promo_reuse(cmdbuf, 1, fs, fs_dirty, cmdbuf->state.gfx.fs.push_uniforms)) {
+         if (g2_promo_reuse(cmdbuf, 1, fs, fs_dirty, cmdbuf->state.gfx.fs.push_uniforms,
+                            &known)) {
             panvk_g2_rec_stat(PANVK_G2_REC_PROMO_REUSE);
          } else {
 #endif
@@ -3433,7 +3453,7 @@ prepare_push_uniforms(struct panvk_cmd_buffer *cmdbuf,
          cmdbuf->state.gfx.fs.g2_fau_cpu = push_uniforms.cpu;
 #if PAN_ARCH == 15
          g2_fill_tex_size(cmdbuf, fs, push_uniforms);
-         g2_copy_promoted_consts(cmdbuf, b, fs, push_uniforms, 1);
+         g2_copy_promoted_consts(cmdbuf, b, fs, push_uniforms, 1, known ? 1 : -1);
          g2_emit_pilot(cmdbuf, b, fs, push_uniforms);
          if (fs->fau.promo_count) {
             panvk_g2_rec_stat(PANVK_G2_REC_PROMO_COPY);
