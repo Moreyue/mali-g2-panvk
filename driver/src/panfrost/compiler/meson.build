@@ -9,6 +9,7 @@ libpanfrost_compiler_files = files(
   'pan_nir_g2_lut3.c',
   'pan_nir_g2_kbits.c',
   'pan_nir_g2_pilot.c',
+  'pan_nir_g2_uniform_select.c',
   'pan_nir_lower_bool_to_bitsize.c',
   'pan_nir_lower_divergent_scratch.c',
   'pan_nir_lower_framebuffer.c',

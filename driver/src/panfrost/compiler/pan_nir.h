@@ -236,6 +236,7 @@ bool pan_nir_lower_bool_to_bitsize(nir_shader *shader);
 
 unsigned pan_g2_uniform_if_min(void);
 unsigned pan_g2_empty_if(void);
+unsigned pan_g2_uniform_select(void);
 unsigned pan_g2_cbuf_addr(void);
 unsigned pan_g2_hoist(void);
 unsigned pan_g2_ra_tight(void);
@@ -266,6 +267,7 @@ bool pan_nir_lower_var_special_pan(nir_shader *shader);
 bool pan_nir_g2_fold_frag_w(nir_shader *shader);
 bool pan_nir_g2_lut3(nir_shader *shader);
 bool pan_nir_g2_kbits(nir_shader *shader);
+bool pan_nir_g2_uniform_select(nir_shader *shader);
 bool pan_nir_lower_noperspective_vs(nir_shader *shader);
 
 bool pan_nir_lower_vs_inputs(nir_shader *shader);

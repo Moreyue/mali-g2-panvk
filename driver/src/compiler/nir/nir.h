@@ -7155,6 +7155,8 @@ typedef enum {
    nir_move_load_uniform =             BITFIELD_BIT(20),
    nir_move_load_buffer_amd =          BITFIELD_BIT(21),
    nir_move_load_frag_coord =          BITFIELD_BIT(22),
+   /* Not part of nir_move_all */
+   nir_move_load_global_constant =     BITFIELD_BIT(23),
 
    /* The following options only impact load_global/ubo/ssbo. */
    nir_move_only_convergent =          BITFIELD_BIT(30),

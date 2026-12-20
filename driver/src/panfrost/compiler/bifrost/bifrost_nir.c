@@ -1236,13 +1236,15 @@ g2_nir_hoist_loads(nir_shader *nir)
 static void
 bi_optimize_late_gcm(nir_shader *nir, unsigned arch, bool value_number)
 {
-   bool late_algebraic = false;
+   bool late_algebraic = false, uniform_select = false;
 
    /* Hoist loop-invariant code out of loops */
    NIR_PASS(_, nir, nir_opt_gcm, value_number);
    NIR_PASS(_, nir, nir_opt_dce);
    if (arch >= 15 && pan_g2_empty_if())
       NIR_PASS(_, nir, g2_flatten_empty_ifs);
+   if (arch >= 15)
+      NIR_PASS(uniform_select, nir, pan_nir_g2_uniform_select);
 
    const unsigned latency =
       arch >= 15 && nir->info.stage == MESA_SHADER_VERTEX ? pan_g2_latency() : 0;
@@ -1285,7 +1287,7 @@ bi_optimize_late_gcm(nir_shader *nir, unsigned arch, bool value_number)
       (latency & BITFIELD_BIT(4))
          ? nir_move_all & ~(nir_move_load_ubo | nir_move_load_input | nir_move_load_ssbo |
                             nir_move_load_global)
-         : nir_move_all;
+         : nir_move_all | (uniform_select ? nir_move_load_global_constant : 0);
    NIR_PASS(_, nir, nir_opt_sink, move);
    NIR_PASS(_, nir, nir_opt_move, move);
 

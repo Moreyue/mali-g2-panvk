@@ -239,6 +239,9 @@ can_sink_instr(nir_instr *instr, nir_move_options options, bool *can_mov_out_of_
       case nir_intrinsic_load_global_amd: /* = global + convergent */
          return options & nir_move_load_global;
 
+      case nir_intrinsic_load_global_constant:
+         return options & nir_move_load_global_constant;
+
       case nir_intrinsic_ldc_nv:
       case nir_intrinsic_ldcx_nv:
       case nir_intrinsic_load_ubo:
