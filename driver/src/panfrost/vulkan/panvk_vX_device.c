@@ -732,6 +732,9 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
    simple_mtx_init(&device->as.lock, mtx_plain);
    simple_mtx_init(&device->polygon_gs.lock, mtx_plain);
    simple_mtx_init(&device->wls.lock, mtx_plain);
+   simple_mtx_init(&device->g2_views.lock, mtx_plain);
+   if (PAN_ARCH == 15)
+      device->g2_views.ht = _mesa_hash_table_u64_create(NULL);
    list_inithead(&device->wls.retired);
 
    panvk_device_init_mempools(device);
@@ -911,6 +914,8 @@ err_free_priv_bos:
    simple_mtx_destroy(&device->as.lock);
    simple_mtx_destroy(&device->polygon_gs.lock);
    simple_mtx_destroy(&device->wls.lock);
+   _mesa_hash_table_u64_destroy(device->g2_views.ht);
+   simple_mtx_destroy(&device->g2_views.lock);
 
 err_destroy_kdev:
    if (device->debug.decode_ctx)
@@ -982,6 +987,8 @@ panvk_per_arch(destroy_device)(struct panvk_device *device,
       panvk_priv_bo_unref(bo);
    }
    simple_mtx_destroy(&device->wls.lock);
+   _mesa_hash_table_u64_destroy(device->g2_views.ht);
+   simple_mtx_destroy(&device->g2_views.lock);
    panvk_device_cleanup_mempools(device);
    vk_free(&device->vk.alloc, device->dump_region_size);
    pan_kmod_vm_destroy(device->kmod.vm);

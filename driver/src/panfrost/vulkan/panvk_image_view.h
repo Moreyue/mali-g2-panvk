@@ -28,6 +28,13 @@ struct panvk_image_view {
 
    struct panvk_priv_mem mem;
 
+   /* PANVK_G2_VT_TRACK: the memory of the image, on the device's list under the address of the
+    * planes in each texture descriptor. Empty: not listed. */
+   struct {
+      uint64_t lo, hi;
+      uint64_t key[PANVK_MAX_PLANES];
+   } g2_mem;
+
    struct {
       union {
          struct mali_texture_packed tex[PANVK_MAX_PLANES];

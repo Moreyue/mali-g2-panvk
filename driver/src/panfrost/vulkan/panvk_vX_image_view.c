@@ -25,6 +25,8 @@
 #include "pan_afbc.h"
 #include "pan_texture.h"
 
+#include "util/hash_table.h"
+
 #include "genxml/gen_macros.h"
 
 static enum mali_texture_dimension
@@ -65,6 +67,52 @@ panvk_storage_pview(const struct panvk_image_view *view,
 
    return spview;
 }
+
+#if PAN_ARCH == 15
+static void
+g2_list_view(struct panvk_device *dev, struct panvk_image_view *view, uint32_t count)
+{
+   const struct panvk_image *image = container_of(view->vk.image, struct panvk_image, vk);
+   uint64_t lo = UINT64_MAX, hi = 0;
+
+   /* The same memory may have another address then. */
+   if (!dev->g2_views.ht || image->sparse.device_address || image->vk.external_handle_types)
+      return;
+   for (uint32_t p = 0; p < PANVK_MAX_PLANES; p++) {
+      const struct pan_image_plane *plane = &image->planes[p].plane;
+
+      if (!plane->base)
+         continue;
+      lo = MIN2(lo, plane->base);
+      hi = MAX2(hi, plane->base + plane->layout.slices[0].offset_B + plane->layout.data_size_B);
+   }
+   if (hi <= lo)
+      return;
+   view->g2_mem.lo = lo;
+   view->g2_mem.hi = hi;
+
+   simple_mtx_lock(&dev->g2_views.lock);
+   for (uint32_t k = 0; k < count; k++) {
+      pan_unpack(&view->descs.tex[k], TEXTURE, desc);
+      view->g2_mem.key[k] = desc.surfaces;
+      _mesa_hash_table_u64_insert(dev->g2_views.ht, desc.surfaces, view);
+   }
+   simple_mtx_unlock(&dev->g2_views.lock);
+}
+
+static void
+g2_unlist_view(struct panvk_device *dev, struct panvk_image_view *view)
+{
+   if (!view->g2_mem.hi)
+      return;
+   simple_mtx_lock(&dev->g2_views.lock);
+   for (uint32_t k = 0; k < PANVK_MAX_PLANES; k++) {
+      if (view->g2_mem.key[k])
+         _mesa_hash_table_u64_remove(dev->g2_views.ht, view->g2_mem.key[k]);
+   }
+   simple_mtx_unlock(&dev->g2_views.lock);
+}
+#endif
 
 static VkResult
 prepare_tex_descs(struct panvk_image_view *view)
@@ -183,6 +231,9 @@ prepare_tex_descs(struct panvk_image_view *view)
 #endif
       }
    }
+#if PAN_ARCH == 15
+   g2_list_view(dev, view, tex_desc_count);
+#endif
 
    return VK_SUCCESS;
 }
@@ -509,6 +560,9 @@ panvk_per_arch(DestroyImageView)(VkDevice _device, VkImageView _view,
                                        pAllocator);
    }
 
+#if PAN_ARCH == 15
+   g2_unlist_view(device, view);
+#endif
    panvk_pool_free_mem(&view->mem);
    vk_image_view_destroy(&device->vk, pAllocator, &view->vk);
 }

@@ -14,6 +14,8 @@ void main()
    color = u.w[2].x;
 #elif defined(SLOW_READ)
    color = x.w[8u + slow(3u)];
+#elif defined(VALUE)
+   color = pc.value + slow(pc.value);
 #elif defined(LOAD)
    /* Not a constant offset, so it is never copied by the command stream. */
    color = x.w[8u + uint(gl_FragCoord.y)];

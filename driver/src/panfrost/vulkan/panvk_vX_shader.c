@@ -1671,15 +1671,71 @@ g2_mem_use_add(struct panvk_g2_mem_info *m, uint32_t set_layout_count,
    m->unknown_w |= write;
 }
 
+static void
+g2_mem_image_add(struct panvk_g2_mem_info *m, uint32_t set_layout_count,
+                 struct vk_descriptor_set_layout *const *set_layouts, nir_tex_instr *tex)
+{
+   const int src = nir_tex_instr_src_index(tex, nir_tex_src_texture_deref);
+   nir_deref_instr *d = src >= 0 ? nir_src_as_deref(tex->src[src].src) : NULL;
+   nir_variable *var = d ? nir_deref_instr_get_variable(d) : NULL;
+
+   m->img_unknown = true;
+   if (!var || (d->deref_type != nir_deref_type_var && d->deref_type != nir_deref_type_array))
+      return;
+
+   const uint32_t set = var->data.descriptor_set, binding = var->data.binding;
+   const struct panvk_descriptor_set_layout *l =
+      set < MIN2(set_layout_count, MAX_SETS) && set_layouts[set]
+         ? to_panvk_descriptor_set_layout(set_layouts[set]) : NULL;
+
+   if (!l || !g2_set_is_host_readable(l) || binding >= l->binding_count)
+      return;
+
+   const struct panvk_descriptor_set_binding_layout *bl = &l->bindings[binding];
+   uint32_t first = 0, count = 1;
+
+   if ((bl->type != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE &&
+        bl->type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) ||
+       bl->textures_per_desc != 1)
+      return;
+   if (d->deref_type == nir_deref_type_array) {
+      if (nir_deref_instr_parent(d)->deref_type != nir_deref_type_var)
+         return;
+      if (nir_src_is_const(d->arr.index))
+         first = nir_src_as_uint(d->arr.index);
+      else
+         count = bl->desc_count;
+   }
+   if (first >= bl->desc_count || count > PANVK_G2_MEM_IMAGES)
+      return;
+
+   for (uint32_t e = first; e < first + count; e++) {
+      const uint32_t index = panvk_get_desc_index(bl, e, TEX_SUBDESC(0));
+      uint32_t k = 0;
+
+      while (k < m->img_count && (m->img[k].set != set || m->img[k].index != index))
+         k++;
+      if (k < m->img_count)
+         continue;
+      if (k == PANVK_G2_MEM_IMAGES || index > UINT16_MAX)
+         return;
+      m->img[k].set = set;
+      m->img[k].index = index;
+      m->img_count++;
+   }
+   m->img_unknown = false;
+}
+
 /* Which buffers the shader reads and writes, before descriptors and memory derefs are lowered.
  * Every buffer it has an index of counts as read. A store whose buffer can't be told writes all
- * the storage buffers the shader has. Image stores and texel buffers count as unknown. */
+ * the storage buffers the shader has. Image stores and texel buffers count as unknown. Textures
+ * are only listed for vertex shaders. */
 static void
 g2_collect_mem_uses(nir_shader *nir, uint32_t set_layout_count,
                     struct vk_descriptor_set_layout *const *set_layouts,
                     struct panvk_g2_mem_info *m)
 {
-   bool write_any = false;
+   bool write_any = false, img_unknown = nir->info.stage != MESA_SHADER_VERTEX;
 
    memset(m, 0, sizeof(*m));
    for (unsigned pass = 0; pass < 2; pass++) {
@@ -1687,8 +1743,14 @@ g2_collect_mem_uses(nir_shader *nir, uint32_t set_layout_count,
          nir_foreach_block(block, impl) {
             nir_foreach_instr(instr, block) {
                if (instr->type == nir_instr_type_tex) {
-                  if (nir_instr_as_tex(instr)->sampler_dim == GLSL_SAMPLER_DIM_BUF)
+                  nir_tex_instr *tex = nir_instr_as_tex(instr);
+
+                  if (tex->sampler_dim == GLSL_SAMPLER_DIM_BUF)
                      m->unknown_r = true;
+                  if (pass == 0 && !img_unknown) {
+                     g2_mem_image_add(m, set_layout_count, set_layouts, tex);
+                     img_unknown = m->img_unknown;
+                  }
                   continue;
                }
                if (instr->type != nir_instr_type_intrinsic)
@@ -1713,6 +1775,7 @@ g2_collect_mem_uses(nir_shader *nir, uint32_t set_layout_count,
                const bool store = strstr(name, "store") || strstr(name, "atomic");
 
                if (strstr(name, "image")) {
+                  img_unknown = true;
                   m->unknown_r = true;
                   m->unknown_w |= store;
                } else if (strstr(name, "global")) {
@@ -1748,6 +1811,7 @@ g2_collect_mem_uses(nir_shader *nir, uint32_t set_layout_count,
       if (!write_any)
          break;
    }
+   m->img_unknown = img_unknown;
    m->valid = true;
 }
 #endif

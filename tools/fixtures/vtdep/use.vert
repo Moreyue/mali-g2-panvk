@@ -8,6 +8,8 @@ layout(location = 0) in uint in_val;
 layout(std140, set = 0, binding = 1) uniform U { uvec4 w[4]; } u;
 #elif MODE == 4 || MODE == 6
 layout(std430, set = 0, binding = 0) buffer X { uint w[]; } x;
+#elif MODE == 8
+layout(set = 0, binding = 3) uniform usampler2D tex;
 #elif MODE == 7
 layout(std430, set = 0, binding = 0) buffer X { uint w[]; } x;
 layout(std430, set = 0, binding = 2) buffer Y { uint w[]; } y;
@@ -25,12 +27,14 @@ void main()
    val = u.w[2].x;
 #elif MODE == 4
    val = x.w[8];
+#elif MODE == 8
+   val = texelFetch(tex, ivec2(0), 0).x;
 #elif MODE == 6 /* writes what an earlier fragment shader reads */
    x.w[8] = 0xdeadu;
 #elif MODE == 7
    y.w[8] = x.w[8] + 1u;
 #endif
-#if MODE == 0 || MODE == 1 || MODE == 3 || MODE == 4
+#if MODE == 0 || MODE == 1 || MODE == 3 || MODE == 4 || MODE == 8
    /* The hardware may shade varyings much later than positions: let the position depend on the
     * value too. A stale one moves the triangle off the target and the pixel keeps what it had. */
    if (val != pc.value)

@@ -18,7 +18,10 @@
 #include "panvk_descriptor_set.h"
 #include "panvk_g2_trace.h"
 #include "panvk_image.h"
+#include "panvk_image_view.h"
 #include "panvk_shader.h"
+
+#include "util/hash_table.h"
 
 #if PAN_ARCH == 15
 
@@ -178,6 +181,41 @@ g2_track_shader_hits(const struct g2_ranges *w, const struct g2_ranges *a,
       }
    }
    return 0;
+}
+
+/* Whether a texture of a vertex shader lies in w. Anything not known counts as a hit. */
+static inline bool
+g2_track_image_hits(struct panvk_device *dev, const struct g2_ranges *w,
+                    const struct panvk_descriptor_state *ds, const struct panvk_g2_mem_info *m)
+{
+   if (g2_ranges_empty(w))
+      return false;
+   if (!m->valid || m->img_unknown || !dev->g2_views.ht)
+      return true;
+
+   bool hit = false;
+   simple_mtx_lock(&dev->g2_views.lock);
+   for (uint32_t k = 0; k < m->img_count && !hit; k++) {
+      const struct panvk_descriptor_set *set =
+         m->img[k].set < MAX_SETS ? ds->sets[m->img[k].set] : NULL;
+
+      hit = true;
+      if (!set || !set->descs.host || m->img[k].index >= set->desc_count)
+         break;
+
+      struct mali_texture_packed packed;
+      memcpy(&packed, (const uint8_t *)set->descs.host +
+                         (size_t)m->img[k].index * PANVK_DESCRIPTOR_SIZE, sizeof(packed));
+      pan_unpack(&packed, TEXTURE, desc);
+      if (desc.type != MALI_DESCRIPTOR_TYPE_TEXTURE)
+         break;
+
+      const struct panvk_image_view *view =
+         _mesa_hash_table_u64_search(dev->g2_views.ht, desc.surfaces);
+      hit = !view || g2_ranges_hit(w, view->g2_mem.lo, view->g2_mem.hi);
+   }
+   simple_mtx_unlock(&dev->g2_views.lock);
+   return hit;
 }
 
 /* The vertex/tiler subqueue waited for everything the barriers so far ask of it. */

@@ -152,6 +152,12 @@ struct panvk_device {
    /* A sparse buffer or one for external memory was created: the same memory may have two
     * addresses (PANVK_G2_VT_TRACK). */
    uint32_t g2_sparse_buffer_seen;
+   /* PANVK_G2_VT_TRACK: the image views that can be sampled, by the address of the planes in
+    * their texture descriptor, to find the memory behind a descriptor. */
+   struct {
+      simple_mtx_t lock;
+      struct hash_table_u64 *ht;
+   } g2_views;
    /* Memory objects imported from host pointers alive now. Two may cover the same pages at two
     * addresses, so address comparisons do not count while there is more than one. */
    uint32_t g2_host_imports;

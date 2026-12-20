@@ -440,10 +440,17 @@ struct panvk_g2_mem_use {
    uint16_t index;
    uint16_t count;
 };
+/* The textures of a vertex shader are listed one descriptor each; img_unknown: there are others. */
+#define PANVK_G2_MEM_IMAGES 12
 struct panvk_g2_mem_info {
    uint8_t valid, unknown_r, unknown_w;
    uint8_t count;
    struct panvk_g2_mem_use use[PANVK_G2_MEM_USES];
+   uint8_t img_unknown, img_count;
+   struct {
+      uint16_t set;
+      uint16_t index;
+   } img[PANVK_G2_MEM_IMAGES];
 };
 
 struct panvk_shader_desc_info {

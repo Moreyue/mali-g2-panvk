@@ -7,9 +7,14 @@ layout(std430, set = 0, binding = 2) buffer X { uint w[]; } x;
 #else
 layout(std430, set = 0, binding = 0) buffer X { uint w[]; } x;
 #endif
+#ifdef TEX
+layout(r32ui, set = 0, binding = 4) uniform writeonly uimage2D tex;
+#endif
 void main()
 {
-#ifdef CHAIN
+#ifdef TEX
+   imageStore(tex, ivec2(0), uvec4(pc.value + slow(pc.value)));
+#elif defined(CHAIN)
    x.w[8] = x.w[8] + 1u + slow(7u);
 #else
    const uint v = pc.value + slow(pc.value);

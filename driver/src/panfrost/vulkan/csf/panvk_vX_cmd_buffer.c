@@ -404,7 +404,10 @@ panvk_per_arch(g2_vt_follow_buffers)(void)
  * pending until a draw touches memory the work waited for wrote, a vertex shader reads a
  * texture, or the command buffer ends. Needs PANVK_G2_BARRIER_SB.
  * Pricing only, they lose dependencies: bit 2 takes the work of earlier command buffers as known
- * to write nothing, bit 3 drops the waits still pending at the end of a command buffer. */
+ * to write nothing, bit 3 drops the waits still pending at the end of a command buffer, bit 4
+ * lets vertex shaders that read textures go on without a wait.
+ * Bit 5: a vertex shader that reads textures only waits when one of them lies in memory the work
+ * waited for wrote. Without it every such draw waits. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_vt_track, "PANVK_G2_VT_TRACK", 2)
 
 unsigned
