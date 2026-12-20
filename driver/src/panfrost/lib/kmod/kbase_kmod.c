@@ -62,6 +62,10 @@ DEBUG_GET_ONCE_BOOL_OPTION(kbase_g2_diagnostics, "PANVK_G2_DIAGNOSTICS", false)
 DEBUG_GET_ONCE_NUM_OPTION(kbase_mem_set, "PANVK_KBASE_MEM_SET", 0)
 DEBUG_GET_ONCE_NUM_OPTION(kbase_mem_clr, "PANVK_KBASE_MEM_CLR", 0)
 DEBUG_GET_ONCE_NUM_OPTION(kbase_flush_mode, "PANVK_KBASE_FLUSH_MODE", 0)
+/* 1: a flush asked for ahead of a call (pan_kmod_kbase_cs_call::flush) carries the LATEST_FLUSH
+ * value read at submission, so the GPU skips it when a clean+invalidate has started since,
+ * the way panthor's job prologue flush does. 0: always flush. */
+DEBUG_GET_ONCE_NUM_OPTION(kbase_flush_id, "PANVK_KBASE_FLUSH_ID", 1)
 /* Memory group of ordinary GPU read-write BOs on CSF, see BASE_MEM_GROUP_ID_SHIFT. 0 turns it
  * off. */
 DEBUG_GET_ONCE_NUM_OPTION(kbase_mem_group, "PANVK_G2_MEM_GROUP", 10)
@@ -2348,8 +2352,8 @@ pan_kmod_kbase_unmap_repeated(struct pan_kmod_bo *bo, uint64_t va, unsigned coun
  * between a GROUP_SUBMIT and the ring is done here instead, measured first with
  * probe/mali/csfhello.c and probe/mali/csfring.c:
  *
- *   per call:  MOVE32 flush_id=0; FLUSH_CACHE2 clean+invalidate; MOVE48/MOVE32 stream; WAIT;
- *              CALL
+ *   per call:  MOVE32 flush_id (LATEST_FLUSH read at submission, 0 with PANVK_KBASE_FLUSH_ID=0);
+ *              FLUSH_CACHE2 clean+invalidate; MOVE48/MOVE32 stream; WAIT; CALL
  *   at the end of a submission, on every queue in it:
  *              FLUSH_CACHE2 clean; WAIT all; SYNC_ADD64 (system scope) on the queue's seqno;
  *              ERROR_BARRIER
@@ -2561,6 +2565,9 @@ struct kbase_csf_dev {
    bool kcpu_done_created;
    uint8_t kcpu_done_id;
    struct kbase_kmod_dev *kdev;
+   /* The USER register page (LATEST_FLUSH at offset 0), mapped on first use. */
+   bool user_reg_tried;
+   volatile const uint32_t *user_reg;
 };
 
 static void
@@ -2722,11 +2729,45 @@ kbase_csf_dev_finish(struct kbase_kmod_dev *kdev)
       struct kbase_ioctl_kcpu_queue_delete del = {.id = c->kcpu_done_id};
       pan_kmod_ioctl(kdev->base.fd, KBASE_IOCTL_KCPU_QUEUE_DELETE, &del);
    }
+   if (c->user_reg)
+      munmap((void *)c->user_reg, 4096);
    pthread_cond_destroy(&c->cond);
    pthread_mutex_destroy(&c->lock);
    close(c->wake_fd);
    free(c);
    kdev->csfq = NULL;
+}
+
+/* kbase's mmap handle for the USER register page (BASEP_MEM_CSF_USER_REG_PAGE_HANDLE). */
+#define KBASE_CSF_USER_REG_PAGE_HANDLE (47ull << 12)
+
+/* LATEST_FLUSH, read after everything the caller wrote before it, or 0 (always flush). While
+ * the GPU is off kbase maps a page holding 1 instead: its caches are empty then. */
+static uint32_t
+kbase_csf_flush_id(struct kbase_csf_dev *c)
+{
+   if (!debug_get_option_kbase_flush_id())
+      return 0;
+   pthread_mutex_lock(&c->lock);
+   if (!c->user_reg_tried) {
+      c->user_reg_tried = true;
+      void *p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, c->kdev->base.fd,
+                     KBASE_CSF_USER_REG_PAGE_HANDLE);
+      if (p != MAP_FAILED)
+         c->user_reg = p;
+      else
+         mesa_logw("kbase: no USER register page (err=%d), flushes are never skipped", errno);
+   }
+   volatile const uint32_t *u = c->user_reg;
+   pthread_mutex_unlock(&c->lock);
+   if (!u)
+      return 0;
+#if defined(__aarch64__)
+   __asm__ volatile("dsb sy" ::: "memory");
+#else
+   __sync_synchronize();
+#endif
+   return u[0];
 }
 
 /* SAME_VA memory for the rings and seqnos: the anchor mapping is the GPU VA and the free. */
@@ -3255,6 +3296,14 @@ pan_kmod_kbase_csf_submit(struct pan_kmod_kbase_csf_group *g,
       }
    }
 
+   uint32_t flush_id = 0;
+   for (unsigned i = 0; i < nr_calls; i++) {
+      if (calls[i].size && calls[i].flush) {
+         flush_id = kbase_csf_flush_id(c);
+         break;
+      }
+   }
+
    /* The rings are only written from here, one submission at a time per group: the caller
     * (a vk_queue) serialises submissions. */
    for (unsigned i = 0; i < nr_calls; i++) {
@@ -3272,7 +3321,7 @@ pan_kmod_kbase_csf_submit(struct pan_kmod_kbase_csf_group *g,
          kbase_csf_emit(r, cs_ins(CS_OP_SYNC_WAIT64, (A << 40) | (V << 32) | (1u << 28)));
       }
       if (calls[i].flush) {
-         kbase_csf_emit(r, cs_ins(CS_OP_MOVE32, V << 48));
+         kbase_csf_emit(r, cs_ins(CS_OP_MOVE32, (V << 48) | flush_id));
          kbase_csf_emit(r, cs_ins(CS_OP_FLUSH_CACHE2, (V << 40) | (0xffffull << 16) |
                                                          ((2u << 8) | (3u << 4) | 3u)));
          kbase_csf_emit(r, cs_ins(CS_OP_WAIT, 0xffffull << 16));

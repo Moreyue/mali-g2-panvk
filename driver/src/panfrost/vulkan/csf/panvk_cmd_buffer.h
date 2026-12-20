@@ -596,6 +596,13 @@ struct g2_ranges {
  * [0] before the last barrier the vertex/tiler subqueue has to wait at, [1] since. pend: the
  * subqueues such a wait is outstanding for. Index 0, the vertex/tiler subqueue itself, holds the
  * memory of the images render passes write. */
+enum g2_early {
+   G2_EARLY_BUILDER = 1,   /* recorded outside of render passes */
+   G2_EARLY_SIGNAL = 2,    /* another subqueue relies on the waits left pending */
+   G2_EARLY_SHADER = 4,    /* a vertex shader that may read anything */
+   G2_EARLY_RESUME = 8,
+   G2_EARLY_SECONDARY = 16,
+};
 struct g2_track {
    uint32_t pend;
    /* Where the compute subqueue stood after the last thing recorded on it that said what it
@@ -607,9 +614,10 @@ struct g2_track {
     * buffer to the submission of the next ones, and those for work of earlier command buffers to
     * its own (g2_carry_waits() in panvk_vX_gpu_queue.c). open: the subqueues it has not waited
     * for yet in this command buffer. What it did while one was open decides then: early_all for
-    * anything, early_w when a shader wrote memory, early_img for the images vertex shaders read.
-    * Buffers it may always have read. */
-   bool carry, early_all, early_w;
+    * anything (why, as enum g2_early bits), early_w when a shader wrote memory, early_img for the
+    * images vertex shaders read. Buffers it may always have read. */
+   bool carry, early_w;
+   uint8_t early_all;
    uint32_t open;
    struct g2_ranges early_img;
    struct g2_ranges w[PANVK_SUBQUEUE_COUNT][2], a[PANVK_SUBQUEUE_COUNT][2];
@@ -725,6 +733,8 @@ struct panvk_cmd_buffer {
           * vertex/tiler subqueue waits for the other two at this barrier itself, so the signal
           * need not stand for waits the vertex/tiler subqueue has not done yet. */
          bool vt_signal_covered;
+         /* The same for waits earlier command buffers left to their successors. */
+         bool vt_open_covered;
          /* Diagnostics: a dispatch writing buffers was recorded since the vertex/tiler
           * subqueue last emitted a wait on the compute subqueue. */
          bool cs_wbuf;
@@ -905,6 +915,8 @@ unsigned panvk_per_arch(g2_vt_split)(void);
 unsigned panvk_per_arch(g2_vt_follow_buffers)(void);
 unsigned panvk_per_arch(g2_vt_track)(void);
 uintptr_t panvk_per_arch(g2_compute_pos)(struct panvk_cmd_buffer *cmdbuf);
+/* Around what the driver records on the compute subqueue for itself and no shader can see. */
+void panvk_per_arch(g2_track_own_compute)(struct panvk_cmd_buffer *cmdbuf, bool begin);
 void panvk_per_arch(g2_track_dispatch)(struct panvk_cmd_buffer *cmdbuf,
                                        const struct panvk_shader *shader);
 /* PANVK_G2_EMPTY_CLEAR bit 1: issue a deferred clear now (outside a render pass). */
@@ -926,9 +938,22 @@ panvk_get_cs_builder(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue)
       panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, subqueue, 0, 1 /* BUILDER */);
    if (subqueue == PANVK_SUBQUEUE_VERTEX_TILER && cmdbuf->state.g2_track.open &&
        !cmdbuf->state.g2_lazy.suppress && !cmdbuf->state.g2_lazy.in_render)
-      cmdbuf->state.g2_track.early_all = true;
+      cmdbuf->state.g2_track.early_all |= G2_EARLY_BUILDER;
 #endif
    return &cmdbuf->state.cs[subqueue].builder;
+}
+
+/* For time stamps and their query pools: every subqueue only touches its own words of a pool. On the
+ * vertex/tiler one that neither needs the waits barriers left pending nor counts as work that went
+ * ahead of them (PANVK_G2_VT_TRACK bit 6). */
+static inline struct cs_builder *
+panvk_get_timestamp_cs_builder(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue)
+{
+#if PAN_ARCH == 15
+   if (subqueue == PANVK_SUBQUEUE_VERTEX_TILER && cmdbuf->state.g2_track.carry)
+      return &cmdbuf->state.cs[subqueue].builder;
+#endif
+   return panvk_get_cs_builder(cmdbuf, subqueue);
 }
 
 static inline struct panvk_descriptor_state *

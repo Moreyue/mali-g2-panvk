@@ -321,21 +321,11 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
    if (cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY ||
        unlikely(sim_use_sec_with_ts)) {
 #if PAN_ARCH == 15
-      struct g2_track *t = &cmdbuf->state.g2_track;
-
-      if (t->carry) {
-         panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, PANVK_SUBQUEUE_COMPUTE, 0,
-                                                PANVK_G2_LAZY_SITE_END);
-         g2_track_check_compute(cmdbuf);
-         t->own_compute = true;
-      }
+      panvk_per_arch(g2_track_own_compute)(cmdbuf, true);
 #endif
       finish_queries(cmdbuf);
 #if PAN_ARCH == 15
-      if (t->carry) {
-         t->own_compute = false;
-         t->compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
-      }
+      panvk_per_arch(g2_track_own_compute)(cmdbuf, false);
 #endif
    }
 
@@ -1021,6 +1011,23 @@ g2_track_check_compute(struct panvk_cmd_buffer *cmdbuf)
       panvk_g2_rec_stat(PANVK_G2_REC_TRACK_CUNK_OTHER);
       t->compute_pos = pos;
    }
+}
+
+void
+panvk_per_arch(g2_track_own_compute)(struct panvk_cmd_buffer *cmdbuf, bool begin)
+{
+   struct g2_track *t = &cmdbuf->state.g2_track;
+
+   if (!panvk_per_arch(g2_vt_track)())
+      return;
+   if (begin) {
+      /* Waits left for the compute subqueue are not part of it. */
+      panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
+      g2_track_check_compute(cmdbuf);
+   } else {
+      t->compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
+   }
+   t->own_compute = begin;
 }
 
 void
@@ -1861,8 +1868,8 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
             panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, 0, PANVK_G2_LAZY_SITE_SIGNAL);
          /* Whoever waits here relies on what an earlier command buffer left pending, too. */
          if (i == PANVK_SUBQUEUE_VERTEX_TILER && cmdbuf->state.g2_track.open &&
-             !cmdbuf->state.g2_lazy.vt_signal_covered)
-            cmdbuf->state.g2_track.early_all = true;
+             !cmdbuf->state.g2_lazy.vt_signal_covered && !cmdbuf->state.g2_lazy.vt_open_covered)
+            cmdbuf->state.g2_track.early_all |= G2_EARLY_SIGNAL;
 
          if (debug_get_option_g2_barrier_sb()) {
             /* One token for every subqueue this barrier makes wait for i, whether it waits
@@ -2185,6 +2192,9 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
        (deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask &
         BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE)))
       deps.dst[PANVK_SUBQUEUE_FRAGMENT].wait_subqueue_mask |= BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
+   /* What an earlier command buffer left pending: for compute work the fragment subqueue waits
+    * itself since that barrier (above). */
+   bool g2_open_covered = g2_covered;
    if (g2_covered) {
       const uint32_t iters = to_panvk_device(cmdbuf->vk.base.device)->csf.sb.all_iters_mask;
 
@@ -2193,9 +2203,13 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
          const uint32_t other = k == PANVK_SUBQUEUE_FRAGMENT ? PANVK_SUBQUEUE_COMPUTE
                                                              : PANVK_SUBQUEUE_FRAGMENT;
 
-         if (wait & BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER))
-            g2_covered &= (wait & BITFIELD_BIT(other)) &&
-                          (deps.src[k].wait_sb_mask & iters) == iters;
+         if (wait & BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER)) {
+            const bool self = (deps.src[k].wait_sb_mask & iters) == iters;
+
+            g2_covered &= (wait & BITFIELD_BIT(other)) && self;
+            g2_open_covered &=
+               (k == PANVK_SUBQUEUE_FRAGMENT || (wait & BITFIELD_BIT(other))) && self;
+         }
       }
    }
 #endif
@@ -2260,10 +2274,11 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
     * of emit_barrier record work right after it on cached builders. */
    cmdbuf->state.g2_lazy.allow = !deps.crc.count;
    cmdbuf->state.g2_lazy.vt_signal_covered = g2_covered && !deps.crc.count;
+   cmdbuf->state.g2_lazy.vt_open_covered = g2_open_covered && !deps.crc.count;
 #endif
    panvk_per_arch(emit_barrier)(cmdbuf, deps);
 #if PAN_ARCH == 15
-   cmdbuf->state.g2_lazy.vt_signal_covered = false;
+   cmdbuf->state.g2_lazy.vt_signal_covered = cmdbuf->state.g2_lazy.vt_open_covered = false;
    cmdbuf->state.g2_lazy.allow = false;
 #endif
 
@@ -2648,7 +2663,7 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
    }
    /* Nor is it known what they do ahead of waits left to the submission. */
    if (primary->state.g2_track.open)
-      primary->state.g2_track.early_all = true;
+      primary->state.g2_track.early_all |= G2_EARLY_SECONDARY;
 #endif
 
    /* Write out any pending seqno changes to registers before calling

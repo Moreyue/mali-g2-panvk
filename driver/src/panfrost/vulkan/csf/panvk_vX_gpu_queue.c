@@ -1722,7 +1722,7 @@ struct g2_carry {
       uint64_t seq;
    } q[2];
    /* Command buffers, those that waited, by reason, and those that went ahead. */
-   uint32_t stat[12];
+   uint32_t stat[12], early[5];
    uint64_t report_ns;
 };
 
@@ -1756,10 +1756,13 @@ g2_carry_report(struct g2_carry *c)
    if (now - c->report_ns < 5000000000ull)
       return;
    mesa_logi("g2 carry: cmdbufs=%u idle=%u ahead=%u split=%u waits: old=%u early=%u vsw=%u "
-             "alias=%u unknown_f=%u unknown_c=%u buffer=%u image=%u",
+             "alias=%u unknown_f=%u unknown_c=%u buffer=%u image=%u; early: builder=%u signal=%u "
+             "shader=%u resume=%u secondary=%u",
              c->stat[0], c->stat[1], c->stat[2], c->stat[3], c->stat[4], c->stat[5], c->stat[6],
-             c->stat[7], c->stat[8], c->stat[9], c->stat[10], c->stat[11]);
+             c->stat[7], c->stat[8], c->stat[9], c->stat[10], c->stat[11], c->early[0],
+             c->early[1], c->early[2], c->early[3], c->early[4]);
    memset(c->stat, 0, sizeof(c->stat));
+   memset(c->early, 0, sizeof(c->early));
    c->report_ns = now;
 }
 
@@ -1777,6 +1780,8 @@ g2_carry_waits(struct panvk_device *dev, struct g2_carry *c, const struct g2_tra
    bool busy = false;
 
    c->stat[G2_CARRY_CMDBUF]++;
+   u_foreach_bit(e, t->early_all)
+      c->early[e]++;
    for (uint32_t k = 0; k < 2; k++) {
       if (c->q[k].any && !c->q[k].here && c->q[k].seq <= done_seq) {
          g2_ranges_clear(&c->q[k].w);
@@ -1955,6 +1960,11 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
        (panvk_per_arch(g2_vt_track)() & 64))
       queue->g2_carry = calloc(1, sizeof(*queue->g2_carry));
    struct g2_carry *carry = queue->g2_carry;
+   if (!carry && vk_submit->command_buffer_count && (panvk_per_arch(g2_vt_track)() & 64)) {
+      free(calls);
+      free(d);
+      return vk_queue_set_lost(&queue->vk, "out of memory submitting");
+   }
    const uint64_t carry_done = carry ? pan_kmod_kbase_csf_done_seq(queue->kbase_group) : 0;
 #endif
 
@@ -2003,7 +2013,9 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
             .addr = cs_root_chunk_gpu_addr(b),
 #if PAN_ARCH == 15
             .wait_queues = j == PANVK_SUBQUEUE_VERTEX_TILER ? vt_waits : 0,
-            .flush = j == PANVK_SUBQUEUE_VERTEX_TILER && vt_flush,
+            /* Bit 9 (pricing only, unsafe): no flush ahead of the vertex/tiler work. */
+            .flush = j == PANVK_SUBQUEUE_VERTEX_TILER && vt_flush &&
+                     !(panvk_per_arch(g2_vt_track)() & 512),
 #endif
          };
       }

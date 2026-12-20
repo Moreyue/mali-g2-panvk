@@ -6113,7 +6113,7 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
       g2_track_begin_rendering(cmdbuf, pRenderingInfo);
    /* The pass goes on with vertex/tiler work of an earlier command buffer. */
    if (cmdbuf->state.g2_track.open && (pRenderingInfo->flags & VK_RENDERING_RESUMING_BIT))
-      cmdbuf->state.g2_track.early_all = true;
+      cmdbuf->state.g2_track.early_all |= G2_EARLY_RESUME;
 #endif
    if (panvk_g2_diagnostics) {
       const VkRenderingAttachmentInfo *c0 =
@@ -7445,7 +7445,15 @@ panvk_per_arch(CmdEndRendering2KHR)(
           * as quiet at the next barrier. */
          if (cmdbuf->state.deferred_timestamps ||
              (cmdbuf->state.gfx.render.flags & VK_RENDERING_RESUMING_BIT))
+         {
+#if PAN_ARCH == 15
+            panvk_per_arch(g2_track_own_compute)(cmdbuf, true);
+#endif
             handle_deferred_queries(cmdbuf);
+#if PAN_ARCH == 15
+            panvk_per_arch(g2_track_own_compute)(cmdbuf, false);
+#endif
+         }
       }
    } else if (suspending && !inherits_render_ctx(cmdbuf)) {
       /* If we're suspending the render pass and we didn't inherit the render

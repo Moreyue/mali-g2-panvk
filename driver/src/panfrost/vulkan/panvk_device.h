@@ -158,7 +158,7 @@ struct panvk_device {
       simple_mtx_t lock;
       struct hash_table_u64 *ht;
    } g2_views;
-   /* PANVK_G2_VT_TRACK: the address ranges of the buffers alive now, [0] all of them, [1] those a
+   /* PANVK_G2_VT_TRACK: the address ranges of the buffers alive now, [0] those a draw can read, [1] those a
     * shader may reach through a device address. Sorted by start; top is the largest end so far.
     * lost: one could not be listed, any address counts as in there. */
    struct panvk_g2_buf_list {

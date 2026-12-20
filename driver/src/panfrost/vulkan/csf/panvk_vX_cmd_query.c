@@ -343,7 +343,7 @@ panvk_cmd_reset_timestamp_queries(struct panvk_cmd_buffer *cmd,
                                   uint32_t first_query, uint32_t query_count)
 {
    for (int sq = 0; sq < PANVK_SUBQUEUE_COUNT; ++sq) {
-      struct cs_builder *b = panvk_get_cs_builder(cmd, sq);
+      struct cs_builder *b = panvk_get_timestamp_cs_builder(cmd, sq);
 
       struct cs_index zeros = cs_scratch_reg_tuple(b, 0, 4);
       struct cs_index zero64 = cs_scratch_reg64(b, 0);
@@ -495,7 +495,7 @@ panvk_cs_defer_timestamp(struct panvk_cmd_buffer *cmd,
          (sq != PANVK_QUERY_TS_INFO_SUBQUEUE) ||
          (write_sq_mask & BITFIELD_BIT(PANVK_QUERY_TS_INFO_SUBQUEUE)) != 0;
 
-      struct cs_builder *b = panvk_get_cs_builder(cmd, sq);
+      struct cs_builder *b = panvk_get_timestamp_cs_builder(cmd, sq);
 
       for (uint32_t q = query; q < query + n_views; ++q) {
          struct pan_ptr new_ts_node = panvk_cmd_alloc_dev_mem(
@@ -534,7 +534,7 @@ panvk_cs_write_timestamp(struct panvk_cmd_buffer *cmd,
       if ((write_sq_mask & BITFIELD_BIT(sq)) == 0)
          continue;
 
-      struct cs_builder *b = panvk_get_cs_builder(cmd, sq);
+      struct cs_builder *b = panvk_get_timestamp_cs_builder(cmd, sq);
       struct cs_index addr = cs_scratch_reg64(b, 0);
       int offset = sq * sizeof(struct panvk_query_report);
 
@@ -600,7 +600,7 @@ panvk_copy_timestamp_query_results(struct panvk_cmd_buffer *cmd,
       panvk_cmd_alloc_dev_mem(cmd, desc, buf_sz, 16);
 
    for (uint32_t sq = 0; sq < PANVK_SUBQUEUE_COUNT; ++sq) {
-      struct cs_builder *b = panvk_get_cs_builder(cmd, sq);
+      struct cs_builder *b = panvk_get_timestamp_cs_builder(cmd, sq);
       uint32_t sq_offset = sq * sizeof(uint64_t);
 
       struct cs_index src = cs_scratch_reg64(b, 0);
@@ -736,7 +736,13 @@ panvk_per_arch(CmdResetQueryPool)(VkCommandBuffer commandBuffer,
       break;
    }
    case VK_QUERY_TYPE_TIMESTAMP: {
+#if PAN_ARCH == 15
+      panvk_per_arch(g2_track_own_compute)(cmd, true);
+#endif
       panvk_cmd_reset_timestamp_queries(cmd, pool, firstQuery, queryCount);
+#if PAN_ARCH == 15
+      panvk_per_arch(g2_track_own_compute)(cmd, false);
+#endif
       break;
    }
    default:
@@ -803,7 +809,13 @@ panvk_per_arch(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
 
+#if PAN_ARCH == 15
+   panvk_per_arch(g2_track_own_compute)(cmd, true);
+#endif
    panvk_cmd_write_timestamp_query(cmd, stage, pool, query);
+#if PAN_ARCH == 15
+   panvk_per_arch(g2_track_own_compute)(cmd, false);
+#endif
 }
 
 VKAPI_ATTR void VKAPI_CALL

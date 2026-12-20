@@ -124,8 +124,10 @@ panvk_GetBufferDeviceAddress(VkDevice _device, const VkBufferDeviceAddressInfo *
    VK_FROM_HANDLE(panvk_buffer, buffer, pInfo->buffer);
 
    /* Whoever asks may hand the address to a shader, whatever the usage says. */
-   if (buffer->vk.device_address)
+   if (buffer->vk.device_address) {
+      g2_bufs_add(device, buffer, 0);
       g2_bufs_add(device, buffer, 1);
+   }
    return buffer->vk.device_address;
 }
 
@@ -206,7 +208,10 @@ panvk_BindBufferMemory2(VkDevice _device, uint32_t bindInfoCount,
          *bind_status->pResult = VK_SUCCESS;
 
       buffer->vk.device_address = mem->addr.dev + pBindInfos[i].memoryOffset;
-      g2_bufs_add(device, buffer, 0);
+      /* One for copies only cannot be read by a draw. */
+      if (buffer->vk.usage &
+          ~(VK_BUFFER_USAGE_2_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_2_TRANSFER_DST_BIT))
+         g2_bufs_add(device, buffer, 0);
       if (buffer->vk.usage & VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT)
          g2_bufs_add(device, buffer, 1);
 

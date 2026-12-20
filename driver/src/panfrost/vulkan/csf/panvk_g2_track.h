@@ -280,7 +280,7 @@ g2_track_early(struct panvk_device *dev, struct g2_track *t,
                bool reads_images)
 {
    if (!m->valid || m->unknown_r) {
-      t->early_all = true;
+      t->early_all |= G2_EARLY_SHADER;
       return;
    }
    t->early_w |= m->unknown_w;

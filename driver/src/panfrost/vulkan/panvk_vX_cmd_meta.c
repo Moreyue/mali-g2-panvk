@@ -123,6 +123,117 @@ copy_image_touches_crc(const struct panvk_image *dst_img,
 }
 #endif /* PAN_ARCH >= 10 */
 
+#if PAN_ARCH == 15
+#include "csf/panvk_g2_track.h"
+#include "pan_afbc.h"
+
+/* PANVK_G2_AFBC_RAWCOPY (debug.mesa.panvk.g2.afbc.rawcopy), default 0. 1: vkCmdCopyImage2
+ * between two AFBC images of the same 64-bit colour format and modifier (16x16 superblocks,
+ * tiled headers, sparse body) copies the superblocks as they are on the compute subqueue
+ * (panlib_afbc_copy64) instead of decoding them in a fragment shader and encoding them again.
+ * Every region has to start on a superblock in both images and end on one, or at the edge of
+ * the destination, so no destination texel outside the region changes. Lost Odyssey Recomp copies
+ * its 1921x1104 RGBA16F target into a 1921x1080 texture five times a frame. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_afbc_rawcopy, "PANVK_G2_AFBC_RAWCOPY", 0)
+
+static bool
+g2_rawcopy_mod_ok(uint64_t mod)
+{
+   const uint64_t flags = mod & BITFIELD64_MASK(52);
+   const uint64_t allowed = AFBC_FORMAT_MOD_BLOCK_SIZE_MASK | AFBC_FORMAT_MOD_YTR |
+                            AFBC_FORMAT_MOD_SPARSE | AFBC_FORMAT_MOD_TILED |
+                            AFBC_FORMAT_MOD_SC;
+
+   return drm_is_afbc(mod) &&
+          (flags & AFBC_FORMAT_MOD_BLOCK_SIZE_MASK) == AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 &&
+          (flags & AFBC_FORMAT_MOD_TILED) && (flags & AFBC_FORMAT_MOD_SPARSE) &&
+          !(flags & ~allowed);
+}
+
+static bool
+g2_afbc_rawcopy(struct panvk_cmd_buffer *cmdbuf, struct panvk_image *src,
+                struct panvk_image *dst, const VkCopyImageInfo2 *info)
+{
+   if (!debug_get_option_g2_afbc_rawcopy())
+      return false;
+   if (src->vk.format != dst->vk.format ||
+       src->vk.drm_format_mod != dst->vk.drm_format_mod ||
+       !g2_rawcopy_mod_ok(dst->vk.drm_format_mod) || src->plane_count != 1 ||
+       dst->plane_count != 1 || vk_format_is_compressed(dst->vk.format) ||
+       vk_format_is_depth_or_stencil(dst->vk.format) ||
+       util_format_get_blocksize(dst->planes[0].image.props.format) != 8 ||
+       src->vk.image_type != VK_IMAGE_TYPE_2D || dst->vk.image_type != VK_IMAGE_TYPE_2D ||
+       src->vk.samples != VK_SAMPLE_COUNT_1_BIT || dst->vk.samples != VK_SAMPLE_COUNT_1_BIT ||
+       !src->planes[0].plane.base || !dst->planes[0].plane.base ||
+       src->sparse.device_address || dst->sparse.device_address)
+      return false;
+
+   for (uint32_t i = 0; i < info->regionCount; i++) {
+      const VkImageCopy2 *r = &info->pRegions[i];
+      const uint32_t w = u_minify(dst->vk.extent.width, r->dstSubresource.mipLevel);
+      const uint32_t h = u_minify(dst->vk.extent.height, r->dstSubresource.mipLevel);
+
+      if (r->srcSubresource.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT ||
+          r->dstSubresource.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT ||
+          vk_image_subresource_layer_count(&src->vk, &r->srcSubresource) !=
+             vk_image_subresource_layer_count(&dst->vk, &r->dstSubresource) ||
+          r->extent.depth != 1 || r->srcOffset.z || r->dstOffset.z ||
+          ((r->srcOffset.x | r->srcOffset.y | r->dstOffset.x | r->dstOffset.y) & 15) ||
+          ((r->extent.width & 15) && r->dstOffset.x + r->extent.width != w) ||
+          ((r->extent.height & 15) && r->dstOffset.y + r->extent.height != h))
+         return false;
+   }
+
+   struct g2_track *t = &cmdbuf->state.g2_track;
+   const bool track = panvk_per_arch(g2_vt_track)();
+   const struct pan_image_layout *sl = &src->planes[0].plane.layout;
+   const struct pan_image_layout *dl = &dst->planes[0].plane.layout;
+
+   panvk_per_arch(g2_track_own_compute)(cmdbuf, true);
+   struct panvk_precomp_ctx ctx = panvk_per_arch(precomp_cs)(cmdbuf);
+
+   if (copy_image_touches_crc(dst, info))
+      panvk_per_arch(cmd_invalidate_crc)(panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE),
+                                         panvk_image_plane_crc_header_addr(dst));
+
+   for (uint32_t i = 0; i < info->regionCount; i++) {
+      const VkImageCopy2 *r = &info->pRegions[i];
+      const struct pan_image_slice_layout *ss = &sl->slices[r->srcSubresource.mipLevel];
+      const struct pan_image_slice_layout *ds = &dl->slices[r->dstSubresource.mipLevel];
+      const uint32_t layers = vk_image_subresource_layer_count(&src->vk, &r->srcSubresource);
+      const uint32_t wsb = DIV_ROUND_UP(r->extent.width, 16);
+      const uint32_t count = wsb * DIV_ROUND_UP(r->extent.height, 16);
+      const uint32_t src_body = pan_afbc_body_offset(PAN_ARCH, src->vk.drm_format_mod,
+                                                     ss->afbc.header.surface_size_B);
+      const uint32_t dst_body = pan_afbc_body_offset(PAN_ARCH, dst->vk.drm_format_mod,
+                                                     ds->afbc.header.surface_size_B);
+
+      for (uint32_t l = 0; l < layers; l++) {
+         const uint64_t sa = src->planes[0].plane.base + ss->offset_B +
+                             (r->srcSubresource.baseArrayLayer + l) * sl->array_stride_B;
+         const uint64_t da = dst->planes[0].plane.base + ds->offset_B +
+                             (r->dstSubresource.baseArrayLayer + l) * dl->array_stride_B;
+
+         panlib_afbc_copy64(&ctx, panlib_1d(DIV_ROUND_UP(count, 4)), PANLIB_BARRIER_NONE, da, sa,
+                            dst_body, ds->afbc.header.row_stride_B,
+                            ss->afbc.header.row_stride_B, src_body,
+                            (uint32_t)ss->afbc.surface_stride_B, wsb, count,
+                            r->srcOffset.x / 16, r->srcOffset.y / 16, r->dstOffset.x / 16,
+                            r->dstOffset.y / 16);
+         if (track) {
+            g2_ranges_add(&t->w[PANVK_SUBQUEUE_COMPUTE][1], da, da + ds->afbc.surface_stride_B);
+            g2_ranges_add(&t->a[PANVK_SUBQUEUE_COMPUTE][1], da, da + ds->afbc.surface_stride_B);
+            g2_ranges_add(&t->a[PANVK_SUBQUEUE_COMPUTE][1], sa, sa + ss->afbc.surface_stride_B);
+         }
+      }
+   }
+
+   panvk_per_arch(g2_track_own_compute)(cmdbuf, false);
+   cmdbuf->state.g2_vt_synced &= ~BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
+   return true;
+}
+#endif
+
 static void
 meta_compute_start(struct panvk_cmd_buffer *cmdbuf,
                    struct panvk_cmd_meta_compute_save_ctx *save_ctx)
@@ -1140,6 +1251,10 @@ panvk_per_arch(CmdCopyImage2)(VkCommandBuffer commandBuffer,
                      pCopyImageInfo->pRegions[0].dstSubresource.mipLevel);
    if (PAN_ARCH == 15 && use_gfx_pipeline && (debug_get_option_g2_skip_ops() & 2))
       return;
+#if PAN_ARCH == 15
+   if (g2_afbc_rawcopy(cmdbuf, src_img, dst_img, pCopyImageInfo))
+      return;
+#endif
    struct vk_meta_copy_image_properties dst_img_props =
       panvk_meta_copy_get_image_properties(dst_img, use_gfx_pipeline, true);
    struct vk_meta_copy_image_properties src_img_props =
