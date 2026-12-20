@@ -5282,6 +5282,45 @@ bi_compile_variant_nir(nir_shader *nir,
    return ctx;
 }
 
+/* Compile once more with another SSA spill slack and at most `cap` allocation rounds, and keep
+ * whichever of the two has fewer spill and fill instructions. */
+static bi_context *
+g2_try_slack(bi_context *ctx, nir_shader *nir, const struct pan_compile_inputs *inputs,
+             struct util_dynarray *binary, struct pan_shader_info *info,
+             struct pan_stats *stats, enum bi_idvs_mode idvs, unsigned offset,
+             const struct pan_shader_info *info_before, unsigned slack, unsigned cap)
+{
+   const size_t size = ctx->g2_lcra_gave_up ? 0 : binary->size - offset;
+   void *first = size ? malloc(size) : NULL;
+
+   if (size && !first)
+      return ctx;
+
+   if (size)
+      memcpy(first, (const uint8_t *)binary->data + offset, size);
+   struct pan_shader_info info_first = *info;
+
+   *info = *info_before;
+   binary->size = offset;
+   bi_context *other =
+      bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, 0, slack, cap, 0);
+
+   if (ctx->g2_lcra_gave_up ||
+       (!other->g2_lcra_gave_up && other->spills + other->fills < ctx->spills + ctx->fills)) {
+      ralloc_free(ctx);
+      ctx = other;
+   } else {
+      /* stats points into info */
+      ralloc_free(other);
+      *info = info_first;
+      binary->size = offset;
+      memcpy(util_dynarray_grow_bytes(binary, 1, size), first, size);
+   }
+
+   free(first);
+   return ctx;
+}
+
 /* gcm_nir (PAN_G2_GCM_VN bit 2): the same shader with value numbering turned on in global code
  * motion, or NULL. Merging equal values from sibling blocks makes them live across more of the
  * shader, which on some shaders costs a register step or new spills, so both are compiled and
@@ -5317,40 +5356,18 @@ bi_compile_variant_gcm(nir_shader *nir, nir_shader *gcm_nir,
                              slack ? 4 : 0, 0);
    /* A few registers more for the allocator to lose to fragmentation are usually much
     * cheaper than letting it spill: what it spills is filled before every use, and each
-    * round rebuilds the interference graph. Where it only had to spill a little more than
-    * the cap allows, that can still be the better one, so compare the two. */
-   const bool step_slack = ctx->g2_lcra_gave_up && ctx->arch >= 15 && pan_g2_spill();
-   for (unsigned more = 4; step_slack && ctx->g2_lcra_gave_up && more <= 12; more += 4) {
-      ralloc_free(ctx);
-      *info = info_before;
-      binary->size = offset;
-      ctx = bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, 0,
-                                   slack + more, 4, 0);
-   }
-   if (step_slack && !ctx->g2_lcra_gave_up) {
-      const size_t end = binary->size;
-      void *first = malloc(end - offset);
-      if (first) {
-         memcpy(first, (const uint8_t *)binary->data + offset, end - offset);
-         struct pan_shader_info info_first = *info;
-         struct pan_stats stats_first = *stats;
-         *info = info_before;
-         binary->size = offset;
-         bi_context *other =
-            bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, 0, 0, 24, 0);
-         if (!other->g2_lcra_gave_up &&
-             other->spills + other->fills < ctx->spills + ctx->fills) {
-            ralloc_free(ctx);
-            ctx = other;
-         } else {
-            ralloc_free(other);
-            *info = info_first;
-            *stats = stats_first;
-            binary->size = offset;
-            memcpy(util_dynarray_grow_bytes(binary, 1, end - offset), first, end - offset);
-         }
-         free(first);
+    * round rebuilds the interference graph. Step up until it (almost) fits at once. Where
+    * it only had to spill a little more than the cap allows, the plain way can still be the
+    * better one, so that is a candidate too. */
+   if (ctx->g2_lcra_gave_up && ctx->arch >= 15 && pan_g2_spill()) {
+      for (unsigned more = 4; more <= 28; more += 4) {
+         ctx = g2_try_slack(ctx, nir, inputs, binary, info, stats, idvs, offset, &info_before,
+                            slack + more, 4);
+         if (!ctx->g2_lcra_gave_up && ctx->g2_lcra_iters <= 1)
+            break;
       }
+      ctx = g2_try_slack(ctx, nir, inputs, binary, info, stats, idvs, offset, &info_before, 0,
+                         24);
    }
    if (ctx->g2_lcra_gave_up) {
       ralloc_free(ctx);
