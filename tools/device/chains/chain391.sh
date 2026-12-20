@@ -15,7 +15,8 @@
 #   1920x1280 of the 3:2 screen. down=55|60|65|70 shrinks the window's buffers to that percentage (Android's per-app
 #   downscaling); the display hardware enlarges them instead of LOR's last pass. turbo=<n> is the performance level Game Turbo keeps for LOR. Both are put back.
 #   A pinned GPU clock also pins the top domain and holds the DDR at 9600. COOL=<millidegrees>: wait before every run
-#   until the board sensor is below it (default 38000; Xiaomi caps the frame rate at 60 from 43.5 C on).
+#   until the board sensor is below it (default 37000; Xiaomi caps the frame rate at 60 from 43.5 C on), and SOCCOOL the
+#   SoC (thermal_zone0, default 42000): a hot SoC lowers the CPU limits and warms the board within seconds.
 R=/data/local/tmp/mali-g2; C=$R/sgtotk/c391; DL=/storage/emulated/0/Download; EV=$DL/panvk-g2-driver-events.log
 P=io.github.freefrank.lostodyssey; S=/data/data/$P/files/config/settings.ini; B=$R/lor-settings.ini.c391
 DD=/sys/class/devfreq/ddr_devfreq; G=/sys/class/devfreq/gpufreq_core; T=/sys/class/devfreq/gpufreq_top
@@ -38,7 +39,7 @@ wide() { # 1: 16:9 window, 0: as installed; then the size of its buffers in perc
   [ $1 = 1 ] || return
   for id in 174042980 180326787; do am compat enable $id $P > /dev/null; done; am compat disable 203647190 $P > /dev/null; }
 restore() {
-  timeout 30 am force-stop $P; for q in $PROPS; do setprop $q ""; done
+  timeout 30 am force-stop $P; for q in $PROPS; do setprop $q ""; done; input keyevent HOME
   wide 0; settings put secure $TK $TV; echo "game turbo level $(settings get secure $TK)"
   cat $B > $S; cmp -s $S $B && echo "settings.ini restored $(stat -c '%u %g %a' $S) $(grep '^frame_rate' $S)" || echo "SETTINGS RESTORE FAILED"
   cmp -s $R/lor-orig.so $dd/libvulkan_panfrost.so || cat $R/lor-orig.so > $dd/libvulkan_panfrost.so
@@ -49,7 +50,10 @@ restore() {
 trap restore EXIT; trap 'exit 4' INT TERM HUP
 rm -rf $C; mkdir -p $C; export LORSYS_OUT=$C LOR_SAMPLE_HOOK=$R/lorsys.sh LOR_CNT=1
 sh unlocked.sh || exit 3
-cool() { n=90; while [ $(cat /sys/class/thermal/thermal_message/board_sensor_temp) -gt ${COOL:-38000} ] && [ $n -gt 0 ]; do n=$((n - 1)); sleep 10; done; echo "board $(cat /sys/class/thermal/thermal_message/board_sensor_temp) after $(((90 - n) * 10)) s"; }
+# The cooling waits with Settings in front: on the launcher the user's live wallpaper keeps the GPU busy (about 7 s of
+# GPU time in 10 s, dumpsys gpu --gpuwork) and heats the tablet between runs.
+cool() { timeout 20 am start -W -a android.settings.SETTINGS > /dev/null 2>&1; n=120; while { [ $(cat /sys/class/thermal/thermal_message/board_sensor_temp) -gt ${COOL:-37000} ] || [ $(cat /sys/class/thermal/thermal_zone0/temp) -gt ${SOCCOOL:-42000} ]; } && [ $n -gt 0 ]; do n=$((n - 1)); sleep 10; done
+  echo "board $(cat /sys/class/thermal/thermal_message/board_sensor_temp) soc $(cat /sys/class/thermal/thermal_zone0/temp) after $(((120 - n) * 10)) s"; }
 UT=/data/user/0/$P/files
 one() { # run round
   l=$(echo $1 | tr ':=' '--')-$2; set -- $(echo $1 | tr ':' ' '); tag=$1; hz=$2; shift 2

@@ -13,7 +13,7 @@
 # number, range the clock limits.
 # usage: sh lorwin.sh <label> [seconds, default 60]; writes $LORSYS_OUT/<label>-win.txt (samples) and -sys.txt (summary)
 R=/data/local/tmp/mali-g2; C=${LORSYS_OUT:-$R/sgtotk/lorsys}; l=${1:?label}; secs=${2:-60}; P=io.github.freefrank.lostodyssey
-mkdir -p $C; G=/sys/class/devfreq/gpufreq_core; DD=/sys/class/devfreq/ddr_devfreq; Q=/sys/devices/system/cpu/cpufreq
+mkdir -p $C; G=/sys/class/devfreq/gpufreq_core; T=/sys/class/devfreq/gpufreq_top; DD=/sys/class/devfreq/ddr_devfreq; Q=/sys/devices/system/cpu/cpufreq
 th() { cat /proc/$(pidof $P)/task/*/stat 2>/dev/null | sed 's/(\(.*\)) /\1|/; s/ /_/' | awk -F'|' '{n=$1; split($2,a," "); sub(/_/," ",n); split(n,b," "); print b[1], a[12]+a[13], a[37], substr(n,length(b[1])+2)}'; }
 w=$C/$l-win.txt; : > $w; last=0; z0=; z1=; t0=$(cut -d. -f1 /proc/uptime); L=; tu=
 while :; do
@@ -22,7 +22,7 @@ while :; do
   # present times: skip the header, zeros and the not yet presented ones
   set -- $(dumpsys SurfaceFlinger --latency "$L" | awk -v last=$last 'NR > 1 && $2 > 0 && $2 < 9e18 && $2 > last {n++; if (!f) f = $2; if (p && $2 - p > g) g = $2 - p; p = $2} END {printf "%d %.0f %.0f %.2f\n", n, p - last, p, g / 1e6}')
   if [ ${1:-0} -gt 0 ]; then
-    [ $last != 0 ] && echo "$t $1 $2 $4 cap=$(sed "s/^$P //; s/total.*//" /data/system/mcd/df | tr -d '\n') board=$(cat /sys/class/thermal/thermal_message/board_sensor_temp) gpu=$(($(cat $G/cur_freq) / 1000000)) ddr=$(($(cat $DD/cur_freq) / 1000000)) cpu=$(cat $Q/policy0/scaling_cur_freq $Q/policy4/scaling_cur_freq $Q/policy8/scaling_cur_freq | tr '\n' '/') lim=$(cat $Q/policy4/scaling_max_freq $Q/policy8/scaling_max_freq | tr '\n' '/') soc=$(cat /sys/class/thermal/thermal_zone0/temp) vote=$(cat $G/dynamic/user_valid):$(($(cat $G/dynamic/user_freq) / 1000000)):p$(cat $G/dynamic/policy_index) load=$(cat $G/dynamic/util) range=$(($(cat $G/min_freq) / 1000000))-$(($(cat $G/max_freq) / 1000000))" >> $w
+    [ $last != 0 ] && echo "$t $1 $2 $4 cap=$(sed "s/^$P //; s/total.*//" /data/system/mcd/df | tr -d '\n') board=$(cat /sys/class/thermal/thermal_message/board_sensor_temp) gpu=$(($(cat $G/cur_freq) / 1000000)) top=$(($(cat $T/cur_freq) / 1000000)) ddr=$(sed 's/000000$//' $DD/cur_freq) cpu=$(cat $Q/policy0/scaling_cur_freq $Q/policy4/scaling_cur_freq $Q/policy8/scaling_cur_freq | tr '\n' '/') lim=$(cat $Q/policy4/scaling_max_freq $Q/policy8/scaling_max_freq | tr '\n' '/') soc=$(cat /sys/class/thermal/thermal_zone0/temp) vote=$(cat $G/dynamic/user_valid):$(($(cat $G/dynamic/user_freq) / 1000000)):p$(cat $G/dynamic/policy_index) load=$(cat $G/dynamic/util) range=$(($(cat $G/min_freq) / 1000000))-$(($(cat $G/max_freq) / 1000000))" >> $w
     last=$3
   fi
   if [ -n "$LORWIN_TRACE" ] && [ -z "$z1" ]; then
@@ -44,6 +44,18 @@ while :; do
     echo 1 > $I/tracing_on; sleep 1; echo 0 > $I/tracing_on; echo 0 > $I/events/enable
     gzip -c $I/trace > $C/$l-sched.txt.gz; rmdir $I
   fi
+  # once at second 15: how SurfaceFlinger composes (CLIENT layers use the GPU next to the game) and how much free
+  # memory is left in 2 MiB blocks (order 9 of /proc/buddyinfo), the two things that change from launch to launch
+  if [ -z "$sf" ] && [ $t -ge 15 ]; then
+    sf=1; { dumpsys SurfaceFlinger | sed -n '/HWC layers/,/^$/p' | grep -v -e '-----' -e 'Layer name' | head -40
+      grep -E 'Normal|Movable' /proc/buddyinfo; } > $C/$l-sf.txt
+  fi
+  # GPU active time per uid from second 15 to 25 (dumpsys gpu --gpuwork): other apps using the GPU next to the game
+  if [ -z "$gw" ] && [ $t -ge 15 ]; then gw=$(dumpsys gpu --gpuwork | awk 'NF == 4 && $1 == 0 {print $2, $3}')
+  elif [ -n "$gw" ] && [ ! -e $C/$l-gw.txt ] && [ $t -ge 25 ]; then
+    { echo "$gw"; echo END; dumpsys gpu --gpuwork | awk 'NF == 4 && $1 == 0 {print $2, $3}'; } |
+      awk '$1 == "END" {e = 1; next} !e {a[$1] = $2; next} {d = ($2 - a[$1]) / 1e6; if (d > 50) printf "uid%s=%.0fms ", $1, d}' > $C/$l-gw.txt
+  fi
   # threads over 10 s from the 12th second on
   if [ -z "$tu" ] && [ $t -ge 12 ]; then th > $C/$l-th0; tu=$(cut -d' ' -f1 /proc/uptime)
   elif [ -n "$tu" ] && [ ! -e $C/$l-th1 ] && [ $t -ge 22 ]; then th > $C/$l-th1; tv=$(cut -d' ' -f1 /proc/uptime); fi
@@ -54,5 +66,6 @@ done
       n[k] += $2; d[k] += $3; s[k]++; f = $2 * 1e9 / $3; if (!(k in lo) || f < lo[k]) lo[k] = f; if (f > hi[k]) hi[k] = f; if ($4 > g[k]) g[k] = $4; b0 = b0 ? b0 : b[2]; bl[k] = b[2]}
     END {for (k in n) printf "%s WIN %s fps=%.1f min=%.1f max=%.1f worst_gap_ms=%.1f samples=%d secs=%.1f board=%d..%d\n", l, k, n[k] * 1e9 / d[k], lo[k], hi[k], g[k], s[k], d[k] / 1e9, b0, bl[k]}' $w
   [ -e $C/$l-th1 ] && echo "$l threads $(awk -v d=$(echo "$tu $tv" | awk '{print $2-$1}') 'NR==FNR{t[$1]=$2;next} {v=($2-t[$1])/d; n=$4; for(i=5;i<=NF;i++)n=n" "$i; if(v>=4) printf "%.0f%% cpu%s %s\n",v,$3,n}' $C/$l-th0 $C/$l-th1 | sort -rn | head -14 | tr '\n' ';')"
+  [ -e $C/$l-gw.txt ] && echo "$l gpuwork 10 s $(cat $C/$l-gw.txt)"
 } > $C/$l-sys.txt
 rm -f $C/$l-th0 $C/$l-th1
