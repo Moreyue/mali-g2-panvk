@@ -432,7 +432,8 @@ enum panvk_g2_guard_src {
 
 /* PANVK_G2_VT_TRACK: the buffers a shader reaches through descriptors. index is the descriptor
  * index in the set, or the dynamic buffer index when dyn is set. Nothing is known while valid is
- * not set. unknown_r / unknown_w: it also reads / writes memory some other way. */
+ * not set. unknown_r / unknown_w: it also reads / writes memory some other way. Writes through
+ * device addresses are unknown ones. */
 #define PANVK_G2_MEM_USES 24
 struct panvk_g2_mem_use {
    uint8_t set;
@@ -444,6 +445,8 @@ struct panvk_g2_mem_use {
 #define PANVK_G2_MEM_IMAGES 12
 struct panvk_g2_mem_info {
    uint8_t valid, unknown_r, unknown_w;
+   /* It reads through device addresses. Those only reach buffers (panvk_device::g2_bufs[1]). */
+   uint8_t global_r;
    uint8_t count;
    struct panvk_g2_mem_use use[PANVK_G2_MEM_USES];
    uint8_t img_unknown, img_count;

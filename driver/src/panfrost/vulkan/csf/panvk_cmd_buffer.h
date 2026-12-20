@@ -583,6 +583,9 @@ struct panvk_wls_cache {
 #define G2_TRACK_RANGES 48
 struct g2_ranges {
    bool all;
+   /* Whether it overlaps a buffer of panvk_device::g2_bufs[k], as of generation buf_gen[k]. */
+   bool buf_hit[2];
+   uint32_t buf_gen[2];
    uint32_t count;
    struct {
       uint64_t lo, hi;
@@ -598,6 +601,17 @@ struct g2_track {
    /* Where the compute subqueue stood after the last thing recorded on it that said what it
     * writes: elsewhere means something did not. */
    uintptr_t compute_pos;
+   /* What is being recorded on the compute subqueue touches nothing a shader can. */
+   bool own_compute;
+   /* Bit 6: the vertex/tiler subqueue leaves the waits still pending at the end of this command
+    * buffer to the submission of the next ones, and those for work of earlier command buffers to
+    * its own (g2_carry_waits() in panvk_vX_gpu_queue.c). open: the subqueues it has not waited
+    * for yet in this command buffer. What it did while one was open decides then: early_all for
+    * anything, early_w when a shader wrote memory, early_img for the images vertex shaders read.
+    * Buffers it may always have read. */
+   bool carry, early_all, early_w;
+   uint32_t open;
+   struct g2_ranges early_img;
    struct g2_ranges w[PANVK_SUBQUEUE_COUNT][2], a[PANVK_SUBQUEUE_COUNT][2];
 };
 
@@ -910,6 +924,9 @@ panvk_get_cs_builder(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue)
    if (cmdbuf->state.g2_lazy.mask[subqueue] && !cmdbuf->state.g2_lazy.suppress &&
        (subqueue != PANVK_SUBQUEUE_VERTEX_TILER || !cmdbuf->state.g2_lazy.in_render))
       panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, subqueue, 0, 1 /* BUILDER */);
+   if (subqueue == PANVK_SUBQUEUE_VERTEX_TILER && cmdbuf->state.g2_track.open &&
+       !cmdbuf->state.g2_lazy.suppress && !cmdbuf->state.g2_lazy.in_render)
+      cmdbuf->state.g2_track.early_all = true;
 #endif
    return &cmdbuf->state.cs[subqueue].builder;
 }

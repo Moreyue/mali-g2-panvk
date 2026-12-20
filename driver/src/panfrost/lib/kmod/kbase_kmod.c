@@ -3261,8 +3261,22 @@ pan_kmod_kbase_csf_submit(struct pan_kmod_kbase_csf_group *g,
       if (!calls[i].size)
          continue;
       struct kbase_csf_ring *r = &g->ring[calls[i].queue];
-      if (!kbase_csf_ring_reserve(g, r, 3 * 8))
+      if (!kbase_csf_ring_reserve(g, r, (3 * PAN_KMOD_KBASE_CSF_MAX_QUEUES + 6) * 8))
          return 0;
+      u_foreach_bit(w, calls[i].wait_queues & BITFIELD_MASK(g->nr_queues)) {
+         /* signals only moves once every call is written. */
+         if (!g->ring[w].signals)
+            continue;
+         kbase_csf_emit(r, cs_ins(CS_OP_MOVE48, (A << 48) | (g->seq_va + w * 64)));
+         kbase_csf_emit(r, cs_ins(CS_OP_MOVE48, (V << 48) | (g->ring[w].signals - 1)));
+         kbase_csf_emit(r, cs_ins(CS_OP_SYNC_WAIT64, (A << 40) | (V << 32) | (1u << 28)));
+      }
+      if (calls[i].flush) {
+         kbase_csf_emit(r, cs_ins(CS_OP_MOVE32, V << 48));
+         kbase_csf_emit(r, cs_ins(CS_OP_FLUSH_CACHE2, (V << 40) | (0xffffull << 16) |
+                                                         ((2u << 8) | (3u << 4) | 3u)));
+         kbase_csf_emit(r, cs_ins(CS_OP_WAIT, 0xffffull << 16));
+      }
       kbase_csf_emit(r, cs_ins(CS_OP_MOVE48, (A << 48) | calls[i].addr));
       kbase_csf_emit(r, cs_ins(CS_OP_MOVE32, (V << 48) | calls[i].size));
       kbase_csf_emit(r, cs_ins(CS_OP_CALL, (A << 40) | (V << 32)));
@@ -3382,6 +3396,16 @@ pan_kmod_kbase_csf_wait_idle(struct pan_kmod_dev *dev)
          pthread_cond_wait(&c->cond, &c->lock);
    }
    pthread_mutex_unlock(&c->lock);
+}
+
+uint64_t
+pan_kmod_kbase_csf_done_seq(struct pan_kmod_kbase_csf_group *g)
+{
+   struct kbase_csf_dev *c = g->kdev->csfq;
+   pthread_mutex_lock(&c->lock);
+   const uint64_t seq = g->done_seq;
+   pthread_mutex_unlock(&c->lock);
+   return seq;
 }
 
 uint64_t

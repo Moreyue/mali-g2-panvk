@@ -12,7 +12,8 @@
 #   K=1 stands for g2.wsi.storage=0, LO_DEPTH_ONLY_KEEP_COLOR=1 and g2.crc.bpp=8, A0=1 for ambient_occlusion=0 (file
 #   names are limited to 255 characters). With g2.diagnostics=1 the last driver statistics go to <label>-stat.txt.
 #   wide=1 gives LOR a 16:9 window through Android's per-app aspect ratio override, so "1080p" is 1920x1080 and not the
-#   1920x1280 of the 3:2 screen. turbo=<n> is the performance level Game Turbo keeps for LOR. Both are put back.
+#   1920x1280 of the 3:2 screen. down=55|60|65|70 shrinks the window's buffers to that percentage (Android's per-app
+#   downscaling); the display hardware enlarges them instead of LOR's last pass. turbo=<n> is the performance level Game Turbo keeps for LOR. Both are put back.
 #   A pinned GPU clock also pins the top domain and holds the DDR at 9600. COOL=<millidegrees>: wait before every run
 #   until the board sensor is below it (default 38000; Xiaomi caps the frame rate at 60 from 43.5 C on).
 R=/data/local/tmp/mali-g2; C=$R/sgtotk/c391; DL=/storage/emulated/0/Download; EV=$DL/panvk-g2-driver-events.log
@@ -30,8 +31,11 @@ T0=$(cut -d. -f1 /proc/uptime)
 faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
 lo=$(cat $G/min_freq); hi=$(cat $G/max_freq); tlo=$(cat $T/min_freq); thi=$(cat $T/max_freq)
 cp -p $S $B; PROPS=; TK=gamebooster_perf_level_cross_process_$P; TV=$(settings get secure $TK)
-wide() { # 1: 16:9 window, 0: as installed
-  am compat reset-all $P > /dev/null 2>&1; [ $1 = 1 ] || return
+wide() { # 1: 16:9 window, 0: as installed; then the size of its buffers in percent, 100: as installed
+  am compat reset-all $P > /dev/null 2>&1
+  dn=; case ${2:-100} in 55) dn=189970036;; 60) dn=176926771;; 65) dn=189969744;; 70) dn=176926829;; esac
+  for id in $dn ${dn:+168419799}; do am compat enable $id $P > /dev/null; done
+  [ $1 = 1 ] || return
   for id in 174042980 180326787; do am compat enable $id $P > /dev/null; done; am compat disable 203647190 $P > /dev/null; }
 restore() {
   timeout 30 am force-stop $P; for q in $PROPS; do setprop $q ""; done
@@ -49,15 +53,15 @@ cool() { n=90; while [ $(cat /sys/class/thermal/thermal_message/board_sensor_tem
 UT=/data/user/0/$P/files
 one() { # run round
   l=$(echo $1 | tr ':=' '--')-$2; set -- $(echo $1 | tr ':' ' '); tag=$1; hz=$2; shift 2
-  ed="s/^frame_rate=.*/frame_rate=120/; s/^vsync=.*/vsync=0/; s/^automatic_updates=.*/automatic_updates=0/"; pr=; ev=; tr=; win=; sc=; pm=; wd=0; tb=$TV
+  ed="s/^frame_rate=.*/frame_rate=120/; s/^vsync=.*/vsync=0/; s/^automatic_updates=.*/automatic_updates=0/"; pr=; ev=; tr=; win=; sc=; pm=; wd=0; dw=100; tb=$TV
   a=; for kv in "$@"; do case $kv in K=1) a="$a g2.wsi.storage=0 LO_DEPTH_ONLY_KEEP_COLOR=1 g2.crc.bpp=8";; A0=1) a="$a ambient_occlusion=0";; *) a="$a $kv";; esac; done
   for kv in $a; do case ${kv%%=*} in
-    LO_*) ev="$ev;$kv";; win) win=1;; sched) sc=1;; prime) pm=$(echo ${kv#*=} | tr + ' ');; wide) wd=1;; turbo) tb=${kv#*=};; trace) tr=1; pr="$pr debug.mesa.gpu.traces=print_csv debug.mesa.gpu.tracefile=$UT/ut-%p.csv";;
+    LO_*) ev="$ev;$kv";; win) win=1;; sched) sc=1;; prime) pm=$(echo ${kv#*=} | tr + ' ');; wide) wd=1;; down) dw=${kv#*=};; turbo) tb=${kv#*=};; trace) tr=1; pr="$pr debug.mesa.gpu.traces=print_csv debug.mesa.gpu.tracefile=$UT/ut-%p.csv";;
     pan.*) pr="$pr debug.mesa.$kv";; *.*) pr="$pr debug.mesa.panvk.$kv";;
     *) grep -q "^${kv%%=*}=" $B || { echo "no setting ${kv%%=*}"; exit 2; }; ed="$ed; s/^${kv%%=*}=.*/$kv/";; esac; done
   [ -n "$ev" ] && pr="$pr debug.mesa.panvk.g2.setenv=${ev#;}"
   for q in $pr; do PROPS="$PROPS ${q%%=*}"; done
-  timeout 30 am force-stop $P; wide $wd; settings put secure $TK $tb; sed "$ed" $B > $R/lor-settings.ini.new; cat $R/lor-settings.ini.new > $S; rm -f $R/lor-settings.ini.new
+  timeout 30 am force-stop $P; wide $wd $dw; settings put secure $TK $tb; sed "$ed" $B > $R/lor-settings.ini.new; cat $R/lor-settings.ini.new > $S; rm -f $R/lor-settings.ini.new
   case $a in *g2.diagnostics=1*) touch $EV; chmod 666 $EV;; esac
   cool; n0=$(stat -c %Y /data/tombstones); t=$(date '+%m-%d %H:%M:%S.000')
   if [ -n "$win" ]; then
@@ -66,7 +70,7 @@ one() { # run round
   if [ $hz = gov ]; then LOR_HZ=0 sh lorbench.sh $l $tag $w $pr 2>&1 | tail -1
   else LOR_HZ=$hz LOR_TOP_HZ=$hz LOR_DDR=1 sh lorbench.sh $l $tag $w $pr 2>&1 | tail -1; fi
   cat $C/$l-sys.txt; cp $DL/panvk-lor/$l-cnt.json $DL/panvk-lor/$l.log $C/ 2>/dev/null; cp $DL/panvk-lor/$l-end.png $C/ 2>/dev/null
-  logcat -d -T "$t" 2>/dev/null | grep 'panvk record' | tail -2
+  logcat -d -T "$t" 2>/dev/null | grep -E 'panvk record|g2 carry' | tail -3 | sed 's/^.*MESA/MESA/'
   [ -f $EV ] && { cp $EV $C/$l-stat.txt; rm -f $EV; wc -l $C/$l-stat.txt; }
   if [ -n "$tr" ]; then f=$(ls -t $UT/ut-*.csv 2>/dev/null | head -1); echo "$l trace $(wc -c < "$f") bytes"; [ -n "$win" ] || { head -1 "$f"; tail -c 6000000 "$f"; } | gzip > $C/$l-trace.csv.gz; rm -f $UT/ut-*.csv; fi
   logcat -d -T "$t" 2>/dev/null | grep 'g2 setenv' | sed 's/^.*MESA/MESA/' | sort -u

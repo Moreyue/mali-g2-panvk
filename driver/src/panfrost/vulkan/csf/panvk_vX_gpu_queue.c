@@ -26,6 +26,7 @@
 #include "util/log.h"
 #include "util/u_debug.h"
 #include "panvk_g2_trace.h"
+#include "panvk_g2_track.h"
 #include "vk_drm_syncobj.h"
 #include "vk_log.h"
 
@@ -1709,6 +1710,144 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
    simple_mtx_unlock(&lock);
 }
 
+#if PAN_ARCH == 15
+/* PANVK_G2_VT_TRACK bit 6: what the fragment [0] and compute [1] subqueues were given since the
+ * vertex/tiler subqueue last waited for them. Used by whoever submits, one at a time. */
+struct g2_carry {
+   struct {
+      struct g2_ranges w;
+      bool any;
+      /* In the calls collected for the submission being built, not sent yet. */
+      bool here;
+      uint64_t seq;
+   } q[2];
+   /* Command buffers, those that waited, by reason, and those that went ahead. */
+   uint32_t stat[12];
+   uint64_t report_ns;
+};
+
+enum g2_carry_stat {
+   G2_CARRY_CMDBUF,
+   G2_CARRY_IDLE,
+   G2_CARRY_AHEAD,
+   G2_CARRY_SPLIT,
+   G2_CARRY_OLD,
+   G2_CARRY_EARLY_ALL,
+   G2_CARRY_EARLY_W,
+   G2_CARRY_ALIAS,
+   G2_CARRY_UNKNOWN_F,
+   G2_CARRY_UNKNOWN_C,
+   G2_CARRY_BUFFER,
+   G2_CARRY_IMAGE,
+};
+
+static void
+g2_carry_split_done(void *data, bool ok)
+{
+}
+
+static void
+g2_carry_report(struct g2_carry *c)
+{
+   const uint64_t now = os_time_get_nano();
+
+   if (!c->report_ns)
+      c->report_ns = now;
+   if (now - c->report_ns < 5000000000ull)
+      return;
+   mesa_logi("g2 carry: cmdbufs=%u idle=%u ahead=%u split=%u waits: old=%u early=%u vsw=%u "
+             "alias=%u unknown_f=%u unknown_c=%u buffer=%u image=%u",
+             c->stat[0], c->stat[1], c->stat[2], c->stat[3], c->stat[4], c->stat[5], c->stat[6],
+             c->stat[7], c->stat[8], c->stat[9], c->stat[10], c->stat[11]);
+   memset(c->stat, 0, sizeof(c->stat));
+   c->report_ns = now;
+}
+
+/* The subqueues the vertex/tiler work of cmdbuf has to wait for before it starts. A command
+ * buffer leaves out the waits its vertex/tiler work still owed at the end, and does not know what
+ * ran before it, so nothing but this keeps it behind earlier work that wrote what it reads. Its
+ * draws may read any buffer alive (bound ones, or through an address), so all of them count;
+ * images read by vertex shaders were listed. Work that is done needs no wait: the caches were
+ * flushed after it. */
+static uint32_t
+g2_carry_waits(struct panvk_device *dev, struct g2_carry *c, const struct g2_track *t,
+               uint64_t done_seq, bool *ahead)
+{
+   uint32_t waits = 0;
+   bool busy = false;
+
+   c->stat[G2_CARRY_CMDBUF]++;
+   for (uint32_t k = 0; k < 2; k++) {
+      if (c->q[k].any && !c->q[k].here && c->q[k].seq <= done_seq) {
+         g2_ranges_clear(&c->q[k].w);
+         c->q[k].any = false;
+      }
+      if (!c->q[k].any)
+         continue;
+      busy = true;
+
+      enum g2_carry_stat why;
+      if (!t->carry)
+         why = G2_CARRY_OLD;
+      else if (t->early_all)
+         why = G2_CARRY_EARLY_ALL;
+      else if (t->early_w)
+         why = G2_CARRY_EARLY_W;
+      else if (p_atomic_read(&dev->g2_sparse_buffer_seen) ||
+               p_atomic_read(&dev->g2_host_imports) > 1)
+         why = G2_CARRY_ALIAS;
+      else if (c->q[k].w.all)
+         why = k ? G2_CARRY_UNKNOWN_C : G2_CARRY_UNKNOWN_F;
+      else if (g2_ranges_hit_bufs(dev, &c->q[k].w, 0))
+         why = G2_CARRY_BUFFER;
+      else if (g2_ranges_overlap(&c->q[k].w, &t->early_img))
+         why = G2_CARRY_IMAGE;
+      else {
+         *ahead = true;
+         continue;
+      }
+      c->stat[why]++;
+      waits |= BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT + k);
+   }
+   if (!busy)
+      c->stat[G2_CARRY_IDLE]++;
+   else if (*ahead)
+      c->stat[G2_CARRY_AHEAD]++;
+   return waits;
+}
+
+/* The vertex/tiler work of cmdbuf went in behind waits. Adds what its other work writes. */
+static void
+g2_carry_add(struct g2_carry *c, const struct g2_track *t, uint32_t waits)
+{
+   for (uint32_t k = 0; k < 2; k++) {
+      const uint32_t x = PANVK_SUBQUEUE_FRAGMENT + k;
+
+      /* It may have waited for all before it on the way, too. */
+      if ((waits & BITFIELD_BIT(x)) || (t->carry && !(t->open & BITFIELD_BIT(x)))) {
+         g2_ranges_clear(&c->q[k].w);
+         c->q[k].any = false;
+      }
+      for (uint32_t s = 0; s < 2; s++) {
+         g2_ranges_merge(&c->q[k].w, &t->w[x][s]);
+         if (x == PANVK_SUBQUEUE_FRAGMENT)
+            g2_ranges_merge(&c->q[k].w, &t->w[PANVK_SUBQUEUE_VERTEX_TILER][s]);
+      }
+      c->q[k].any = c->q[k].here = true;
+   }
+}
+
+static void
+g2_carry_sent(struct g2_carry *c, uint64_t seq)
+{
+   for (uint32_t k = 0; c && k < 2; k++) {
+      if (c->q[k].here)
+         c->q[k].seq = seq;
+      c->q[k].here = false;
+   }
+}
+#endif
+
 static VkResult
 panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *vk_submit)
 {
@@ -1811,9 +1950,48 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
       }
    }
 
+#if PAN_ARCH == 15
+   if (!queue->g2_carry && vk_submit->command_buffer_count &&
+       (panvk_per_arch(g2_vt_track)() & 64))
+      queue->g2_carry = calloc(1, sizeof(*queue->g2_carry));
+   struct g2_carry *carry = queue->g2_carry;
+   const uint64_t carry_done = carry ? pan_kmod_kbase_csf_done_seq(queue->kbase_group) : 0;
+#endif
+
    for (uint32_t i = 0; i < vk_submit->command_buffer_count; i++) {
       struct panvk_cmd_buffer *cmdbuf =
          container_of(vk_submit->command_buffers[i], struct panvk_cmd_buffer, vk);
+#if PAN_ARCH == 15
+      uint32_t vt_waits = 0;
+      bool vt_flush = false;
+
+      if (carry) {
+         /* Without vertex/tiler work there is nothing to hold back, nor to wait on its behalf. */
+         if (!cs_is_empty(&cmdbuf->state.cs[PANVK_SUBQUEUE_VERTEX_TILER].builder))
+            vt_waits = g2_carry_waits(dev, carry, &cmdbuf->state.g2_track, carry_done, &vt_flush);
+         bool split = false;
+         for (uint32_t k = 0; k < 2; k++)
+            split |= carry->q[k].here && (vt_waits & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT + k));
+         if (split) {
+            /* Queues signal at the end of a submission only: what comes before goes first. */
+            pan_kmod_flush_bo_map_syncs(dev->kmod.dev);
+            const uint64_t seq =
+               pan_kmod_kbase_csf_submit(queue->kbase_group, calls, nr_calls,
+                                         BITFIELD_MASK(PANVK_SUBQUEUE_COUNT), wait_seq,
+                                         g2_carry_split_done, NULL);
+            if (!seq) {
+               free(calls);
+               free(d);
+               return vk_queue_set_lost(&queue->vk, "kbase: the submission was refused");
+            }
+            g2_carry_sent(carry, seq);
+            carry->stat[G2_CARRY_SPLIT]++;
+            nr_calls = 0;
+            wait_seq = 0;
+         }
+         g2_carry_add(carry, &cmdbuf->state.g2_track, vt_waits);
+      }
+#endif
       for (uint32_t j = 0; j < PANVK_SUBQUEUE_COUNT; j++) {
          struct cs_builder *b = panvk_get_cs_builder(cmdbuf, j);
          assert(cs_is_valid(b));
@@ -1823,6 +2001,10 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
             .queue = j,
             .size = cs_root_chunk_size(b),
             .addr = cs_root_chunk_gpu_addr(b),
+#if PAN_ARCH == 15
+            .wait_queues = j == PANVK_SUBQUEUE_VERTEX_TILER ? vt_waits : 0,
+            .flush = j == PANVK_SUBQUEUE_VERTEX_TILER && vt_flush,
+#endif
          };
       }
 
@@ -1890,6 +2072,13 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
                                 BITFIELD_MASK(PANVK_SUBQUEUE_COUNT), wait_seq,
                                 panvk_kbase_csf_done, d);
    free(calls);
+#if PAN_ARCH == 15
+   if (carry) {
+      g2_carry_sent(carry, seq);
+      if (panvk_per_arch(g2_vt_track)() & 256)
+         g2_carry_report(carry);
+   }
+#endif
    for (unsigned i = 0; i < nr_ut; i++)
       ut_data[i]->kbase_seq = seq;
    if (nr_ut)
@@ -2120,6 +2309,7 @@ panvk_per_arch(destroy_gpu_queue)(struct vk_queue *vk_queue)
    cleanup_queue(queue);
    destroy_group(queue);
    cleanup_tiler(queue);
+   free(queue->g2_carry);
    if (!pan_kmod_dev_is_kbase(dev->kmod.dev))
       pan_kmod_sync_destroy(dev->kmod.dev, queue->syncobj_handle);
    vk_queue_finish(&queue->vk);

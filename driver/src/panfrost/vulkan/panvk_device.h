@@ -158,6 +158,18 @@ struct panvk_device {
       simple_mtx_t lock;
       struct hash_table_u64 *ht;
    } g2_views;
+   /* PANVK_G2_VT_TRACK: the address ranges of the buffers alive now, [0] all of them, [1] those a
+    * shader may reach through a device address. Sorted by start; top is the largest end so far.
+    * lost: one could not be listed, any address counts as in there. */
+   struct panvk_g2_buf_list {
+      simple_mtx_t lock;
+      struct panvk_g2_buf_range {
+         uint64_t lo, hi, top;
+      } *r;
+      uint32_t count, size;
+      uint32_t gen;
+      bool lost;
+   } g2_bufs[2];
    /* Memory objects imported from host pointers alive now. Two may cover the same pages at two
     * addresses, so address comparisons do not count while there is more than one. */
    uint32_t g2_host_imports;

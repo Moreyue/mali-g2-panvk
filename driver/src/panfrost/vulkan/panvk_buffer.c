@@ -15,6 +15,120 @@
 #include "util/log.h"
 #include "util/u_atomic.h"
 
+void
+panvk_g2_bufs_init(struct panvk_g2_buf_list *l)
+{
+   simple_mtx_init(&l->lock, mtx_plain);
+   l->gen = 1;
+}
+
+void
+panvk_g2_bufs_finish(struct panvk_g2_buf_list *l)
+{
+   free(l->r);
+   simple_mtx_destroy(&l->lock);
+}
+
+/* The first entry that starts at lo or later. */
+static uint32_t
+g2_bufs_find(const struct panvk_g2_buf_list *l, uint64_t lo)
+{
+   uint32_t a = 0, b = l->count;
+
+   while (a < b) {
+      const uint32_t m = (a + b) / 2;
+
+      if (l->r[m].lo < lo)
+         a = m + 1;
+      else
+         b = m;
+   }
+   return a;
+}
+
+static void
+g2_bufs_changed(struct panvk_g2_buf_list *l, uint32_t from)
+{
+   for (uint32_t k = from; k < l->count; k++)
+      l->r[k].top = k ? MAX2(l->r[k - 1].top, l->r[k].hi) : l->r[k].hi;
+   /* 0 stands for a result not known yet. */
+   p_atomic_set(&l->gen, l->gen + 1 ? l->gen + 1 : 1);
+}
+
+bool
+panvk_g2_bufs_hit(const struct panvk_g2_buf_list *l, uint64_t lo, uint64_t hi)
+{
+   const uint32_t k = g2_bufs_find(l, hi);
+
+   return l->lost || (k && l->r[k - 1].top > lo);
+}
+
+static void
+g2_bufs_add(struct panvk_device *dev, struct panvk_buffer *buffer, unsigned which)
+{
+   struct panvk_g2_buf_list *l = &dev->g2_bufs[which];
+   const uint64_t lo = buffer->vk.device_address, hi = lo + buffer->vk.size;
+
+   simple_mtx_lock(&l->lock);
+   if (!(buffer->g2_listed & BITFIELD_BIT(which))) {
+      if (l->count == l->size) {
+         const uint32_t size = MAX2(l->size * 2, 256);
+         struct panvk_g2_buf_range *r = realloc(l->r, size * sizeof(*r));
+
+         if (r) {
+            l->r = r;
+            l->size = size;
+         }
+      }
+      if (l->count < l->size) {
+         const uint32_t at = g2_bufs_find(l, lo);
+
+         memmove(&l->r[at + 1], &l->r[at], (l->count - at) * sizeof(*l->r));
+         l->r[at] = (struct panvk_g2_buf_range){.lo = lo, .hi = hi};
+         l->count++;
+         buffer->g2_listed |= BITFIELD_BIT(which);
+         g2_bufs_changed(l, at);
+      } else {
+         l->lost = true;
+         g2_bufs_changed(l, l->count);
+      }
+   }
+   simple_mtx_unlock(&l->lock);
+}
+
+static void
+g2_bufs_remove(struct panvk_device *dev, struct panvk_buffer *buffer, unsigned which)
+{
+   struct panvk_g2_buf_list *l = &dev->g2_bufs[which];
+   const uint64_t lo = buffer->vk.device_address, hi = lo + buffer->vk.size;
+
+   simple_mtx_lock(&l->lock);
+   if (buffer->g2_listed & BITFIELD_BIT(which)) {
+      for (uint32_t k = g2_bufs_find(l, lo); k < l->count && l->r[k].lo == lo; k++) {
+         if (l->r[k].hi != hi)
+            continue;
+         memmove(&l->r[k], &l->r[k + 1], (l->count - k - 1) * sizeof(*l->r));
+         l->count--;
+         g2_bufs_changed(l, k);
+         break;
+      }
+      buffer->g2_listed &= ~BITFIELD_BIT(which);
+   }
+   simple_mtx_unlock(&l->lock);
+}
+
+VKAPI_ATTR VkDeviceAddress VKAPI_CALL
+panvk_GetBufferDeviceAddress(VkDevice _device, const VkBufferDeviceAddressInfo *pInfo)
+{
+   VK_FROM_HANDLE(panvk_device, device, _device);
+   VK_FROM_HANDLE(panvk_buffer, buffer, pInfo->buffer);
+
+   /* Whoever asks may hand the address to a shader, whatever the usage says. */
+   if (buffer->vk.device_address)
+      g2_bufs_add(device, buffer, 1);
+   return buffer->vk.device_address;
+}
+
 VKAPI_ATTR uint64_t VKAPI_CALL
 panvk_GetBufferOpaqueCaptureAddress(VkDevice _device,
                                     const VkBufferDeviceAddressInfo *pInfo)
@@ -92,6 +206,9 @@ panvk_BindBufferMemory2(VkDevice _device, uint32_t bindInfoCount,
          *bind_status->pResult = VK_SUCCESS;
 
       buffer->vk.device_address = mem->addr.dev + pBindInfos[i].memoryOffset;
+      g2_bufs_add(device, buffer, 0);
+      if (buffer->vk.usage & VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT)
+         g2_bufs_add(device, buffer, 1);
 
       panvk_address_binding_report(device, &buffer->vk.base,
                                    buffer->vk.device_address, buffer->vk.size,
@@ -216,6 +333,11 @@ panvk_DestroyBuffer(VkDevice _device, VkBuffer _buffer,
 
    if (!buffer)
       return;
+
+   if (buffer->g2_listed) {
+      g2_bufs_remove(device, buffer, 0);
+      g2_bufs_remove(device, buffer, 1);
+   }
 
    if (buffer->vk.create_flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) {
       uint64_t va_range = panvk_buffer_get_sparse_size(buffer);

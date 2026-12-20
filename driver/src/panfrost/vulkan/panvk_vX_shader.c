@@ -1778,9 +1778,13 @@ g2_collect_mem_uses(nir_shader *nir, uint32_t set_layout_count,
                   img_unknown = true;
                   m->unknown_r = true;
                   m->unknown_w |= store;
+               } else if (strstr(name, "global_invocation") || strstr(name, "global_size")) {
+                  /* not memory */
                } else if (strstr(name, "global")) {
-                  m->unknown_r = true;
-                  m->unknown_w |= store;
+                  if (store)
+                     m->unknown_r = m->unknown_w = true;
+                  else
+                     m->global_r = true;
                } else if (strstr(name, "ssbo")) {
                   write_any |= store;
                } else if (strstr(name, "deref")) {
@@ -1790,7 +1794,10 @@ g2_collect_mem_uses(nir_shader *nir, uint32_t set_layout_count,
                      if (!d)
                         continue;
                      if (nir_deref_mode_may_be(d, nir_var_mem_global)) {
-                        m->unknown_r = true;
+                        if (strstr(name, "load") && nir_deref_mode_is(d, nir_var_mem_global))
+                           m->global_r = true;
+                        else
+                           m->unknown_r = true;
                         m->unknown_w |= !strstr(name, "load");
                      }
                      if (nir_deref_mode_may_be(d, nir_var_mem_ssbo) && !strstr(name, "load")) {

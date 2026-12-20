@@ -125,6 +125,12 @@ get_builder(struct panvk_cmd_buffer *cmdbuf, struct u_trace *ut)
    const uint32_t subqueue = ut - cmdbuf->utrace.uts;
    assert(subqueue < PANVK_SUBQUEUE_COUNT);
 
+#if PAN_ARCH == 15
+   /* A time stamp reads nothing: it neither needs the waits left pending nor counts as work that
+    * went ahead of them. */
+   if (cmdbuf->state.g2_track.carry)
+      return &cmdbuf->state.cs[subqueue].builder;
+#endif
    return panvk_get_cs_builder(cmdbuf, subqueue);
 }
 

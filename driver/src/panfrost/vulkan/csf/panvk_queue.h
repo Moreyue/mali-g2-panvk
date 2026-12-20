@@ -92,6 +92,8 @@ struct panvk_gpu_queue {
    uint32_t kbase_present_id;
    uint32_t kbase_frame_subs;
    uint32_t kbase_prev_frame_subs;
+   /* PANVK_G2_VT_TRACK bit 6, see g2_carry_waits(). */
+   struct g2_carry *g2_carry;
 
    struct panvk_tiler_heap tiler_heap;
    struct panvk_desc_ringbuf render_desc_ringbuf;

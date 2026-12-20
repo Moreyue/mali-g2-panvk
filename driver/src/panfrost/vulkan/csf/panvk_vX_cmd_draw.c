@@ -5426,12 +5426,12 @@ launch_indirect_draw(struct panvk_cmd_buffer *cmdbuf,
 /* PANVK_G2_VT_TRACK: whether the vertex/tiler half of this draw has to wait for what subqueue x
  * did before the last barrier. */
 static enum panvk_g2_track_why
-g2_track_draw_needs(const struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw,
+g2_track_draw_needs(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw,
                     const struct panvk_shader_variant *vs, const struct panvk_shader *fs,
                     unsigned x)
 {
-   const struct g2_track *t = &cmdbuf->state.g2_track;
-   const struct g2_ranges *w = &t->w[x][0];
+   struct g2_track *t = &cmdbuf->state.g2_track;
+   struct g2_ranges *w = &t->w[x][0];
    /* What render passes write has no list of its own for reads. */
    const struct g2_ranges *a = x ? &t->a[x][0] : w;
    const struct panvk_descriptor_state *ds = &cmdbuf->state.gfx.desc_state;
@@ -5446,7 +5446,8 @@ g2_track_draw_needs(const struct panvk_cmd_buffer *cmdbuf, const struct panvk_dr
        g2_track_image_hits(dev, w, ds, &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem))
       return PANVK_G2_TRACK_TEX;
 
-   switch (g2_track_shader_hits(w, a, ds, &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem, false)) {
+   switch (g2_track_shader_hits(dev, w, a, ds, &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem,
+                                false, opts & 128)) {
    case 1: return PANVK_G2_TRACK_VS_READ;
    case 2: return PANVK_G2_TRACK_VS_WRITE;
    case 3: return PANVK_G2_TRACK_SHADER;
@@ -5512,6 +5513,10 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
    }
    if (wait)
       g2_track_settle(t);
+   /* The wait, if any, comes before the draw and is for everything still pending. */
+   if (t->open & ~(wait ? cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_VERTEX_TILER] : 0))
+      g2_track_early(to_panvk_device(cmdbuf->vk.base.device), t, &cmdbuf->state.gfx.desc_state,
+                     &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem, vs->info.reads_images);
 
    if (fs)
       g2_track_add_shader(&t->w[PANVK_SUBQUEUE_FRAGMENT][1], &t->a[PANVK_SUBQUEUE_FRAGMENT][1],
@@ -6106,6 +6111,9 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
    cmdbuf->state.g2_lazy.in_render = true;
    if (panvk_per_arch(g2_vt_track)())
       g2_track_begin_rendering(cmdbuf, pRenderingInfo);
+   /* The pass goes on with vertex/tiler work of an earlier command buffer. */
+   if (cmdbuf->state.g2_track.open && (pRenderingInfo->flags & VK_RENDERING_RESUMING_BIT))
+      cmdbuf->state.g2_track.early_all = true;
 #endif
    if (panvk_g2_diagnostics) {
       const VkRenderingAttachmentInfo *c0 =

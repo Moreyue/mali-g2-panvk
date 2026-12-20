@@ -7,6 +7,8 @@ layout(location = 0) out uint color;
 layout(std140, set = 0, binding = 1) uniform U { uvec4 w[4]; } u;
 #elif defined(SLOW_READ) || defined(LOAD)
 layout(std430, set = 0, binding = 0) readonly buffer X { uint w[]; } x;
+#elif defined(SLOW_HOST)
+layout(std430, set = 0, binding = 6) volatile readonly buffer H { uint w[]; } h;
 #endif
 void main()
 {
@@ -14,6 +16,11 @@ void main()
    color = u.w[2].x;
 #elif defined(SLOW_READ)
    color = x.w[8u + slow(3u)];
+#elif defined(SLOW_HOST) /* keeps loading the cache line the host writes next to */
+   uint a = pc.value;
+   for (uint i = 0u; i < pc.iters; i++)
+      a = a * 1664525u + 1013904223u + h.w[0];
+   color = a == pc.magic ? 1u : 0u;
 #elif defined(VALUE)
    color = pc.value + slow(pc.value);
 #elif defined(LOAD)

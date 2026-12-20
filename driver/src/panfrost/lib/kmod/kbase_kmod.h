@@ -179,6 +179,11 @@ struct pan_kmod_kbase_cs_call {
    uint32_t queue;
    uint32_t size;
    uint64_t addr;
+   /* Queues whose work of every earlier submission has to be done before the call. */
+   uint32_t wait_queues;
+   /* Drop what the GPU caches hold first: an earlier submission still runs, so the flush at its
+    * end is yet to come, and the host may have written since. */
+   bool flush;
 };
 
 /* Writes the calls into the rings in order, then a completion signal on every queue that has a
@@ -203,6 +208,8 @@ int pan_kmod_kbase_csf_fence_fd(struct pan_kmod_kbase_csf_group *group, uint64_t
  * is none to make: all done, one of them pending on anything but a submission of the one group,
  * or PANVK_KBASE_FRAME_FENCE is not 1. */
 int pan_kmod_kbase_sync_frame_fence_fd(const uint32_t *handles, unsigned count);
+/* The group's latest submission that is done, along with all before it. */
+uint64_t pan_kmod_kbase_csf_done_seq(struct pan_kmod_kbase_csf_group *group);
 /* The group's latest submission, or 0 when everything it was given is done. */
 uint64_t pan_kmod_kbase_csf_pending_seq(struct pan_kmod_kbase_csf_group *group);
 /* The latest submission of group the pending ones among handles stand for, 0 if none does. */

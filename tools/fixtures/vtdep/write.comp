@@ -2,7 +2,10 @@
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
 layout(local_size_x = 1) in;
-#ifdef TO_Y
+#ifdef LOAD
+layout(std430, set = 0, binding = 0) readonly buffer X { uint w[]; } x;
+layout(std430, set = 0, binding = 2) buffer Y { uint w[]; } y;
+#elif defined(TO_Y)
 layout(std430, set = 0, binding = 2) buffer X { uint w[]; } x;
 #else
 layout(std430, set = 0, binding = 0) buffer X { uint w[]; } x;
@@ -14,6 +17,8 @@ void main()
 {
 #ifdef TEX
    imageStore(tex, ivec2(0), uvec4(pc.value + slow(pc.value)));
+#elif defined(LOAD)
+   y.w[32u + pc.step] = x.w[8];
 #elif defined(CHAIN)
    x.w[8] = x.w[8] + 1u + slow(7u);
 #else

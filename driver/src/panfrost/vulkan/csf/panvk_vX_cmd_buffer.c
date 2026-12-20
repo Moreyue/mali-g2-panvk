@@ -243,6 +243,10 @@ skip_flush:
    cs_end(&cmdbuf->state.cs[subqueue].builder);
 }
 
+#if PAN_ARCH == 15
+static void g2_track_check_compute(struct panvk_cmd_buffer *cmdbuf);
+#endif
+
 static void
 finish_queries(struct panvk_cmd_buffer *cmdbuf)
 {
@@ -269,7 +273,15 @@ finish_queries(struct panvk_cmd_buffer *cmdbuf)
     * deferred SYNC_ADDs added after frag jobs. */
    u_foreach_bit(i, deps.dst[signal_queue].wait_subqueue_mask)
       deps.src[i].wait_sb_mask = SB_MASK(LS) | SB_MASK(DEFERRED_SYNC);
+#if PAN_ARCH == 15
+   /* Only the time stamps matter here, and this queue waits for both others itself: what the
+    * vertex/tiler subqueue still has to wait for can stay pending. */
+   cmdbuf->state.g2_lazy.vt_signal_covered = cmdbuf->state.g2_track.carry;
+#endif
    panvk_per_arch(emit_barrier)(cmdbuf, deps);
+#if PAN_ARCH == 15
+   cmdbuf->state.g2_lazy.vt_signal_covered = false;
+#endif
 
    cs_single_link_list_for_each_from(b, next, struct panvk_cs_timestamp_query,
                                      node) {
@@ -307,8 +319,25 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
       (cmdbuf->flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT) &&
       cmdbuf->state.contains_timestamp_queries;
    if (cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY ||
-       unlikely(sim_use_sec_with_ts))
+       unlikely(sim_use_sec_with_ts)) {
+#if PAN_ARCH == 15
+      struct g2_track *t = &cmdbuf->state.g2_track;
+
+      if (t->carry) {
+         panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, PANVK_SUBQUEUE_COMPUTE, 0,
+                                                PANVK_G2_LAZY_SITE_END);
+         g2_track_check_compute(cmdbuf);
+         t->own_compute = true;
+      }
+#endif
       finish_queries(cmdbuf);
+#if PAN_ARCH == 15
+      if (t->carry) {
+         t->own_compute = false;
+         t->compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
+      }
+#endif
+   }
 
    emit_tls(cmdbuf);
 #if PAN_ARCH == 15
@@ -319,9 +348,21 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
          panvk_g2_rec_stat(PANVK_G2_REC_TRACK_C + PANVK_G2_TRACK_END);
    }
    for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
-      if (i == PANVK_SUBQUEUE_VERTEX_TILER && (panvk_per_arch(g2_vt_track)() & 8))
+      if (i == PANVK_SUBQUEUE_VERTEX_TILER &&
+          ((panvk_per_arch(g2_vt_track)() & 8) || cmdbuf->state.g2_track.carry))
          continue;
       panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, 0, PANVK_G2_LAZY_SITE_END);
+   }
+   if (cmdbuf->state.g2_track.carry) {
+      /* Whoever recorded on the compute subqueue last may not have said what it wrote. */
+      g2_track_check_compute(cmdbuf);
+      /* The next submission decides whether its vertex/tiler work has to wait. */
+      cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_VERTEX_TILER] = 0;
+      cmdbuf->state.g2_lazy.flush[PANVK_SUBQUEUE_VERTEX_TILER] =
+         (struct panvk_cache_flush_info){0};
+      cmdbuf->state.g2_lazy.vt_any = false;
+      /* From here on whoever asks for a builder adds nothing that depends on memory. */
+      cmdbuf->state.g2_lazy.suppress = true;
    }
 #endif
    flush_sync_points(cmdbuf);
@@ -407,7 +448,13 @@ panvk_per_arch(g2_vt_follow_buffers)(void)
  * to write nothing, bit 3 drops the waits still pending at the end of a command buffer, bit 4
  * lets vertex shaders that read textures go on without a wait.
  * Bit 5: a vertex shader that reads textures only waits when one of them lies in memory the work
- * waited for wrote. Without it every such draw waits. */
+ * waited for wrote. Without it every such draw waits.
+ * Bit 6, kbase only: the vertex/tiler subqueue does not wait at the end of a command buffer, nor
+ * for work of earlier ones it has not waited for; the submission compares what that work wrote
+ * with every buffer alive and with the images read by its vertex shaders, and waits there.
+ * Bit 7: a vertex shader that loads through device addresses waits only when the work waited for
+ * wrote to a buffer whose address can be had. Without it every such draw waits.
+ * Bit 8: log every 5 s how often and why a submission waited. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_vt_track, "PANVK_G2_VT_TRACK", 2)
 
 unsigned
@@ -962,6 +1009,8 @@ g2_track_check_compute(struct panvk_cmd_buffer *cmdbuf)
    struct g2_track *t = &cmdbuf->state.g2_track;
    const uintptr_t pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
 
+   if (t->own_compute)
+      return;
    /* No chunk yet: nothing has been recorded. */
    if (!pos && !t->compute_pos &&
        cs_cur_block(&cmdbuf->state.cs[PANVK_SUBQUEUE_COMPUTE].builder) == NULL)
@@ -1364,8 +1413,10 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
    }
 
    lazy->mask[i] &= keep;
-   if (i == PANVK_SUBQUEUE_VERTEX_TILER)
+   if (i == PANVK_SUBQUEUE_VERTEX_TILER) {
       lazy->vt_any = (lazy->mask[i] & ~BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)) != 0;
+      cmdbuf->state.g2_track.open &= ~mask;
+   }
    lazy->suppress = true;
 
    u_foreach_bit(j, mask) {
@@ -1808,6 +1859,10 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
              cmdbuf->state.g2_lazy.mask[i] &&
              !(i == PANVK_SUBQUEUE_VERTEX_TILER && cmdbuf->state.g2_lazy.vt_signal_covered))
             panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, 0, PANVK_G2_LAZY_SITE_SIGNAL);
+         /* Whoever waits here relies on what an earlier command buffer left pending, too. */
+         if (i == PANVK_SUBQUEUE_VERTEX_TILER && cmdbuf->state.g2_track.open &&
+             !cmdbuf->state.g2_lazy.vt_signal_covered)
+            cmdbuf->state.g2_track.early_all = true;
 
          if (debug_get_option_g2_barrier_sb()) {
             /* One token for every subqueue this barrier makes wait for i, whether it waits
@@ -2494,7 +2549,11 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
    cmdbuf->state.g2_lazy.fs_global_after = true;
    cmdbuf->state.g2_lazy.cfs_w_after = cmdbuf->state.g2_lazy.cfs_g_after = true;
    cmdbuf->state.g2_ird.need_drain = true;
-   if (!(panvk_per_arch(g2_vt_track)() & 4)) {
+   const bool g2_carry =
+      (panvk_per_arch(g2_vt_track)() & (2 | 64)) == (2 | 64) && debug_get_option_g2_barrier_sb() &&
+      cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY &&
+      pan_kmod_kbase_is_csf(to_panvk_device(cmdbuf->vk.base.device)->kmod.dev);
+   if (!(panvk_per_arch(g2_vt_track)() & 4) && !g2_carry) {
       g2_track_unknown(&cmdbuf->state.g2_track, PANVK_SUBQUEUE_FRAGMENT);
       g2_track_unknown(&cmdbuf->state.g2_track, PANVK_SUBQUEUE_COMPUTE);
    }
@@ -2524,6 +2583,9 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
 #if PAN_ARCH == 15
    /* What begins the command buffer is not work of the compute subqueue. */
    cmdbuf->state.g2_track.compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
+   cmdbuf->state.g2_track.carry = g2_carry;
+   cmdbuf->state.g2_track.open =
+      g2_carry ? BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT) | BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE) : 0;
 #endif
 
    return VK_SUCCESS;
@@ -2584,6 +2646,9 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
       primary->state.g2_ird.owed = false;
       primary->state.g2_ird.set_any = false;
    }
+   /* Nor is it known what they do ahead of waits left to the submission. */
+   if (primary->state.g2_track.open)
+      primary->state.g2_track.early_all = true;
 #endif
 
    /* Write out any pending seqno changes to registers before calling

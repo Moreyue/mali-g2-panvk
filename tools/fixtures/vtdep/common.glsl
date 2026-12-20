@@ -1,4 +1,4 @@
-layout(push_constant) uniform Pc { uint value; uint iters; uint magic; uint pad; } pc;
+layout(push_constant) uniform Pc { uint value; uint iters; uint magic; uint step; uvec2 addr; } pc;
 /* Takes a while; the result is only known by running it. */
 uint slow(uint seed)
 {
