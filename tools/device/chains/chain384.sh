@@ -20,7 +20,8 @@ for part in $PARTS; do case $part in
 1) echo "== 1 synthetic"
   for m in 0 5 6; do
     setprop $RT $m; t=$(date '+%m-%d %H:%M:%S.000')
-    echo "$m order: $(LD_LIBRARY_PATH=$LV timeout 60 $R/bin/vulkan_order $N all 50 2>/dev/null | grep -E 'ORDER|VIEW' | tr '\n' ';' | cut -c1-200)"
+    o=$(LD_LIBRARY_PATH=$LV timeout 60 $R/bin/vulkan_order $N all 50 2>/dev/null | grep -E 'ORDER|VIEW' | tr '\n' ';'); echo "$m order: $o"
+    echo "$o" | grep -q 'ORDER_RESULT PASS' || { echo "mode $m does not work, stop"; exit 5; }
     echo "$m lost: $(LD_LIBRARY_PATH=$LV PANVK_G2_DIAGNOSTICS=1 KBASE_CSF_TEST_LOST=20 timeout 9 $R/bin/vulkan_order $N lost 2>/dev/null | grep -E 'ORDER|LOST' | tr '\n' ';')"
     echo "$m hostimport: $(LD_LIBRARY_PATH=$LV PANVK_G2_HOST_IMPORT=3 timeout 200 $R/bin/vulkan_hostimport $N 16 4 2>/dev/null | grep -E 'DIRTY|UBO|RESULT' | tr '\n' ';')"
     echo "$m vtdep: $(LD_LIBRARY_PATH=$LV timeout 100 $R/bin/vulkan_vtdep $N 6 20000 2>/dev/null | grep RESULT)"

@@ -428,8 +428,17 @@ panvk_g2_rec_init(struct panvk_device *dev)
 
    dev->cmd_dispatch = rec->real;
    struct vk_device_dispatch_table *t = &dev->vk.dispatch_table;
-   vk_device_dispatch_table_from_entrypoints(t, &vk_cmd_enqueue_if_deferred_device_entrypoints,
+   /* Only the vkCmd* functions that can be queued: filling a table clears the rest of it. */
+   struct vk_device_dispatch_table queued;
+   vk_device_dispatch_table_from_entrypoints(&queued, &vk_cmd_enqueue_if_deferred_device_entrypoints,
                                              true);
+   static_assert(sizeof(queued) % sizeof(PFN_vkVoidFunction) == 0, "only function pointers");
+   for (size_t i = 0; i < sizeof(queued) / sizeof(PFN_vkVoidFunction); i++) {
+      PFN_vkVoidFunction f;
+      memcpy(&f, (const char *)&queued + i * sizeof(f), sizeof(f));
+      if (f)
+         memcpy((char *)t + i * sizeof(f), &f, sizeof(f));
+   }
    t->BeginCommandBuffer = rec_BeginCommandBuffer;
    t->EndCommandBuffer = rec_EndCommandBuffer;
    t->ResetCommandBuffer = rec_ResetCommandBuffer;
