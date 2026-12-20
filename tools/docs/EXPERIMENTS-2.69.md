@@ -887,3 +887,19 @@ Policy marker: biblioklept
    - 第一次对照里原厂“站着约 60、走动约 120 fps”的数字作废：当时没有看原厂那一轮的截图，量到的多半是黑屏。exp252 去掉限速走动时 1590 帧 / 约 13 s，到了屏幕 120 Hz 的上限。
    - 测完 Eden 换回用户原来的 `test62`。注意：Eden 用系统驱动启动时会清空 `files/gpu_driver`，还原脚本要按目录的属主写回文件，不能按原来的 so 取。
    - Eden 的按键只绑在用户的 GameSir 手柄上，`input gamepad keyevent` 没有作用；用 `/system/bin/uinput` 建一个同 vid/pid 的虚拟手柄可以按（JSON 里的事件类型和键码要写数字）。测完已删。
+137. **审计里的三个旧错误（exp253），2026-12-20**。[AUDIT-2026-12-10](AUDIT-2026-12-10.md) 的 58 条没有一条上机复现过。先写测试、在 exp252 上看到它出错，再改驱动。测试是 `tools/vulkan_order.c`（`tools/order-build.sh`）。
+   - **空提交提前发信号**（`empty-submit-early-signal`）。没有命令缓冲的提交，fence 和信号量只等它自己的 wait，不等同一队列里更早、还没跑完的提交；应用看到 fence 就可能重用 GPU 还在读写的内存。任务约 100 ms，fence 在 12 µs 时就触发：
+
+       | 用例（每个 20 次，数字是提前触发的次数） | 原厂 | exp252 | exp253（50 次） |
+       | --- | --- | --- | --- |
+       | 信号量早已触发，后面有一个在跑的任务 | 0 | 20 | 0 |
+       | 信号量属于在跑的任务，后面又提交了一个 | 0 | 20 | 0 |
+       | 信号量就属于最后一个任务（常见情况） | 0 | 0 | 0 |
+
+       修法：队列里还有 wait 没覆盖到的提交时，把最后一次提交的 fence 并进去。常见情况不加任何系统调用，`vkQueueSubmit` 仍是 20–21 µs；另外两种从 6–22 µs 变成约 70–100 µs。安卓的上屏走 `copy_sync_payloads`，不经过这里。
+   - **顶点 shader 的 `gl_ViewIndex`**（`v15-preload-mask-drops-primid-viewid`）。预载掩码漏了 r31，multiview 下读到旧值，两层的 4096 个像素全错（片元里的 `gl_ViewIndex` 是对的）。原厂编译出来的同一个 shader 从 r4 读它（`VSC_VIEW_MASK=3 vulkan_vscompile`），照此补上后全对。其他 shader 不受影响：107 个 TOTK 顶点 shader 在两个驱动上编译，pipeline cache 只有第 16–31 字节（驱动标识）不同。同一条里的片元 `PrimitiveID` 不用管：没有几何和曲面细分着色器时，合法的程序走不到。
+   - **队列组出错后 sync file 一直不触发**（`kcpu-cqs-never-satisfied-after-group-termination`）。kbase 结束队列组以后，KCPU 队列里等它 seqno 的 fence 没有人来满足，同一设备后面的 fence 都被挡住，约 10 秒后内核复位整个 GPU（2.26 见过）。现在事件线程收到出错通知时由 CPU 把 seqno 补到位，再用 `KBASE_IOCTL_CS_EVENT_SIGNAL` 叫醒内核。没有真的让 GPU 出错来测：`KBASE_CSF_TEST_LOST=n`（要开 `PANVK_G2_DIAGNOSTICS`）把第 n 次提交扣下不给 GPU，200 ms 后按收到出错通知处理；`-n` 是旧做法。旧做法 3 秒后 sync file 还没触发，现在 201 ms 触发，下一次提交返回 device lost。
+   - 验收（chain371）：新测试全过；`hostimport` 0 错；`vtdep` 0 错；回归 44 项全过，包括第一次和默认的 36 项一起跑的 8 项深度 / 模板读回（`depthrb`，原厂 8 项也全过，说明期望值是对的）。dmesg 0，已还原。
+   - LOR（979.2 MHz，120 / vsync 关，三对，exp252 / exp253）：69.38 / 69.31、69.60 / 68.87、61.18 / 61.12 fps。每帧 `GPU_ACTIVE` 平均 14.109 对 14.170 M（+0.4%），同一驱动几轮之间自己差 0.6%，看不出变化。前四轮约 69、后两轮约 61，两个驱动一样，是系统限帧有没有生效，不是驱动。LOR 的 shader 没有逐个比对机器码。
+   - TOTK 世界里一直转视角，不限帧（上限 120）：exp253 111.25 / 111.26 fps，exp252 111.42 fps；默认设置 60.00 fps（最低 59.9）。换进 TOTKDroid 的驱动槽后用应用自己的方式加载核对过：2144 MB 堆已导入，60.0 fps，dmesg 0。
+   - **审计剩下的**。脚本类的几条 `87a2451` 早就修了，HANDOFF 一直没有更新。`afbc-z24-copy-fault-reenabled`：没有复现。`depthrb` 加了 `X8_D24`，上传、渲染、读回都对，没有 GPU 错误。当时深度图确实是 AFBC：`MALI_G2_TILES_COMPRESSION=default` 打印的分配是 8,282,112 字节，装不下不压缩的每像素 4 字节（10,045,440）。只测了 1920×1308、单层单 mip。IRD 乒乓（`ird-wb-pingpong-untested`）在现在的默认值 59 上补跑了 `vulkan_ird`（1920×1080，8 轮）：`totk`、`full`、`lor2` 三种屏障、三个模式都是 0 个错像素。去掉屏障时模式 1（先读后写）错 160,624 个，说明这个模式测得出问题；模式 0、2 去掉屏障也不出错，不能当证据。原厂在 `totk` 屏障下模式 1 错 149,296 个（2.7 已经见过）。三输入 min/max 的 NaN 用例在 `fsrun_minmax3` 里有。没有修的：`blend-sample-id-r29-not-reserved`（MSAA 加 blend shader 加高寄存器压力才会出错，给所有片元 shader 留出一个寄存器会伤性能，搁置）；`two-devices-steal-notifications`（同一进程两个设备，其中一个出错时另一个设备的线程可能读走通知）；tiler heap 用尽时 `SHARED_SB` 的行为（测它可能把 GPU 卡死，不测）；其余是内存不足、超时这类少见路径。
