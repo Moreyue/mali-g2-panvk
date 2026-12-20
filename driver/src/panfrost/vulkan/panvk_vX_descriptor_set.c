@@ -370,7 +370,8 @@ panvk_desc_pool_free_set(struct panvk_descriptor_pool *pool,
       struct panvk_descriptor_set_layout *set_layout =
          (struct panvk_descriptor_set_layout *)set->layout;
 
-      vk_descriptor_set_layout_unref(pool->base.device, &set_layout->vk);
+      if (set->layout_ref)
+         vk_descriptor_set_layout_unref(pool->base.device, &set_layout->vk);
       vk_object_base_finish(&set->base);
       memset(set, 0, sizeof(*set));
    }
@@ -383,6 +384,10 @@ panvk_destroy_descriptor_pool(struct panvk_device *device,
 {
    for (uint32_t i = 0; i < pool->max_sets; i++)
       panvk_desc_pool_free_set(pool, &pool->sets[i]);
+
+   for (uint32_t i = 0; i < ARRAY_SIZE(pool->layouts); i++)
+      if (pool->layouts[i].layout)
+         vk_descriptor_set_layout_unref(&device->vk, &pool->layouts[i].layout->vk);
 
    if (pool->desc_bo) {
       util_vma_heap_finish(&pool->desc_heap);
@@ -579,15 +584,45 @@ panvk_init_iub(struct panvk_descriptor_set *set, uint32_t binding,
 #endif
 }
 
+/* What the pool knows of a layout, NULL if its slot belongs to another one. */
+static const struct panvk_desc_pool_layout *
+panvk_desc_pool_get_layout(struct panvk_descriptor_pool *pool,
+                           struct panvk_descriptor_set_layout *layout)
+{
+   const uintptr_t a = (uintptr_t)layout;
+   struct panvk_desc_pool_layout *l =
+      &pool->layouts[((a >> 4) ^ (a >> 12)) % PANVK_DESC_POOL_LAYOUTS];
+
+   if (unlikely(!l->layout)) {
+      vk_descriptor_set_layout_ref(&layout->vk);
+      l->layout = layout;
+      l->bindings = layout->bindings;
+      l->desc_count = layout->desc_count;
+      l->plain = layout->plain;
+   }
+   return likely(l->layout == layout) ? l : NULL;
+}
+
 static VkResult
 panvk_desc_pool_allocate_set(struct panvk_descriptor_pool *pool,
                              struct panvk_descriptor_set_layout *layout,
                              uint32_t variable_count,
                              struct panvk_descriptor_set **out)
 {
-   uint32_t num_descs = layout->desc_count;
+   const struct panvk_desc_pool_layout *known = panvk_desc_pool_get_layout(pool, layout);
+   const bool plain = known ? known->plain : layout->plain;
+   uint32_t num_descs = known ? known->desc_count : layout->desc_count;
 
-   if (layout->binding_count) {
+#if defined(__GNUC__)
+   /* The update that follows looks the bindings up. */
+   if (known) {
+      __builtin_prefetch(&layout->desc_count);
+      __builtin_prefetch(known->bindings);
+      __builtin_prefetch((const char *)known->bindings + 64);
+   }
+#endif
+
+   if (!plain && layout->binding_count) {
       uint32_t last_binding = layout->binding_count - 1;
 
       if ((layout->bindings[last_binding].flags &
@@ -624,7 +659,9 @@ panvk_desc_pool_allocate_set(struct panvk_descriptor_pool *pool,
 
    vk_object_base_init(pool->base.device, &set->base,
                        VK_OBJECT_TYPE_DESCRIPTOR_SET);
-   vk_descriptor_set_layout_ref(&layout->vk);
+   if (!known)
+      vk_descriptor_set_layout_ref(&layout->vk);
+   set->layout_ref = !known;
    set->pool = pool;
    set->layout = layout;
    set->desc_count = num_descs;
@@ -644,15 +681,17 @@ panvk_desc_pool_allocate_set(struct panvk_descriptor_pool *pool,
    }
    set->descs.dirty_min = SIZE_MAX;
    set->descs.dirty_max = 0;
-   desc_set_write_immutable_samplers(set, variable_count);
    BITSET_CLEAR(pool->free_sets, first_free_set - 1);
+   *out = set;
+   if (plain)
+      return VK_SUCCESS;
 
+   desc_set_write_immutable_samplers(set, variable_count);
    for (uint32_t b = 0; b < layout->binding_count; ++b) {
       if (layout->bindings[b].type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK)
          panvk_init_iub(set, b, variable_count);
    }
 
-   *out = set;
    return VK_SUCCESS;
 }
 
@@ -910,6 +949,22 @@ panvk_per_arch(UpdateDescriptorSets)(
    const VkWriteDescriptorSet *pDescriptorWrites, uint32_t descriptorCopyCount,
    const VkCopyDescriptorSet *pDescriptorCopies)
 {
+#if defined(__GNUC__)
+   /* The image views are all over the heap: ask for them together instead of one after the other. */
+   for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+      const VkWriteDescriptorSet *w = &pDescriptorWrites[i];
+
+      if (w->descriptorType != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER &&
+          w->descriptorType != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE)
+         continue;
+      for (uint32_t j = 0; j < w->descriptorCount; j++) {
+         VK_FROM_HANDLE(panvk_image_view, view, w->pImageInfo[j].imageView);
+         if (view)
+            __builtin_prefetch(&view->descs.tex[0]);
+      }
+   }
+#endif
+
    for (uint32_t i = 0; i < descriptorWriteCount; i++) {
       VK_FROM_HANDLE(panvk_descriptor_set, set, pDescriptorWrites[i].dstSet);
 

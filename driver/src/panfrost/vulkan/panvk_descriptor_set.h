@@ -58,7 +58,23 @@ struct panvk_descriptor_set {
 
    /* Includes adjustment for variable-sized descriptors */
    unsigned desc_count;
+
+   /* The set holds a reference to its layout itself, its pool does not. */
+   bool layout_ref;
 };
+
+/* What allocating a set needs to know of its layout. The pool keeps a reference for as long as it
+ * lives, so that allocating sets does not go to the layouts at all: a game that allocates
+ * thousands of sets per frame from hundreds of layouts pays a cache miss and an atomic each time
+ * otherwise. */
+struct panvk_desc_pool_layout {
+   struct panvk_descriptor_set_layout *layout;
+   const struct panvk_descriptor_set_binding_layout *bindings;
+   uint32_t desc_count;
+   bool plain;
+};
+
+#define PANVK_DESC_POOL_LAYOUTS 256 /* a power of two */
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(panvk_descriptor_set, base, VkDescriptorSet,
                                VK_OBJECT_TYPE_DESCRIPTOR_SET)
@@ -75,6 +91,9 @@ struct panvk_descriptor_pool {
 
    uint32_t max_sets;
    struct panvk_descriptor_set *sets;
+
+   /* Indexed by a hash of the layout's address. */
+   struct panvk_desc_pool_layout layouts[PANVK_DESC_POOL_LAYOUTS];
 };
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(panvk_descriptor_pool, base, VkDescriptorPool,

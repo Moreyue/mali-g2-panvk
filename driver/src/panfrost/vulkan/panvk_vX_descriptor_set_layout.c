@@ -148,6 +148,8 @@ panvk_per_arch(CreateDescriptorSetLayout)(
    layout->bindings = binding_layouts;
    layout->binding_count = num_bindings;
 
+   layout->plain = true;
+
    unsigned desc_idx = 0;
    unsigned dyn_buf_idx = 0;
    uint32_t dyn_ssbos = 0;
@@ -187,6 +189,11 @@ panvk_per_arch(CreateDescriptorSetLayout)(
             set_immutable_sampler(binding_layout, j, sampler);
          }
       }
+
+      if (binding_layout->immutable_samplers ||
+          binding_layout->type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK ||
+          (binding_layout->flags & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT_EXT))
+         layout->plain = false;
 
       if (vk_descriptor_type_is_dynamic(binding_layout->type)) {
          binding_layout->desc_idx = dyn_buf_idx;

@@ -208,6 +208,15 @@ rec_before(struct panvk_g2_rec *rec, const struct vk_command_buffer *cmd, enum r
    rec_wait(rec, cmd, &rec->stats.call_wait_ns);
 }
 
+/* Before a command buffer is reset. What its command pool shares between command buffers has locks
+ * of its own, so a primary one only waits for itself. A secondary one may still be read for a
+ * primary one that executes it. */
+static void
+rec_before_cmd(struct panvk_g2_rec *rec, const struct vk_command_buffer *cmd, enum rec_call call)
+{
+   rec_before(rec, cmd->level == VK_COMMAND_BUFFER_LEVEL_PRIMARY ? cmd : NULL, call);
+}
+
 static void
 rec_report(struct panvk_g2_rec *rec)
 {
@@ -236,8 +245,7 @@ rec_BeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBegin
    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
    struct panvk_g2_rec *rec = container_of(cmd->base.device, struct panvk_device, vk)->g2_rec;
 
-   /* What its command pool shares between command buffers has locks of its own. */
-   rec_before(rec, cmd, REC_CALL_BEGIN);
+   rec_before_cmd(rec, cmd, REC_CALL_BEGIN);
    cmd->deferred.active = false;
    const VkResult result = rec->real.BeginCommandBuffer(commandBuffer, info);
    if (result != VK_SUCCESS || cmd->level != VK_COMMAND_BUFFER_LEVEL_PRIMARY || !cmd->cmd_queue.ctx)
@@ -303,7 +311,7 @@ rec_ResetCommandBuffer(VkCommandBuffer commandBuffer, VkCommandBufferResetFlags 
    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
    struct panvk_g2_rec *rec = container_of(cmd->base.device, struct panvk_device, vk)->g2_rec;
 
-   rec_before(rec, cmd, REC_CALL_RESET);
+   rec_before_cmd(rec, cmd, REC_CALL_RESET);
    cmd->deferred.active = false;
    return rec->real.ResetCommandBuffer(commandBuffer, flags);
 }

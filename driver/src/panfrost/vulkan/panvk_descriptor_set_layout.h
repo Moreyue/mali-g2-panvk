@@ -109,6 +109,10 @@ struct panvk_descriptor_set_layout {
 
    /* Bindings in this descriptor set */
    struct panvk_descriptor_set_binding_layout *bindings;
+
+   /* Nothing in the bindings matters for allocating a set: no variable descriptor count, no
+    * immutable samplers, no inline uniform block. */
+   bool plain;
 };
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(panvk_descriptor_set_layout, vk.base,
