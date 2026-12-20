@@ -165,6 +165,7 @@ panvk_image_stencil_only_pfmt(const struct panvk_image *image)
 }
 
 bool panvk_g2_wsi_afbc(void);
+bool panvk_g2_wsi_storage(void);
 bool panvk_g2_anb_crc(void);
 
 VkResult panvk_image_init(struct panvk_image *image,

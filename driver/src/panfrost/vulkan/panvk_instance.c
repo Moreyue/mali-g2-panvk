@@ -67,9 +67,32 @@ static const struct debug_control panvk_debug_options[] = {
 
 uint64_t panvk_debug;
 
+/* PANVK_G2_SETENV="NAME=VALUE;NAME=VALUE": environment variables for the application, set before it creates its device.
+ * A release build of an application takes no variables from the launcher, and its own switches (LO_* of Lost Odyssey
+ * Recomp, LARECOMP_* of TOTKDroid) are read on first use. Variables the application already has are left alone. */
+static void
+panvk_g2_setenv_init(void)
+{
+   const char *list = os_get_option("PANVK_G2_SETENV");
+   char buf[512];
+
+   if (!list || strlen(list) >= sizeof(buf))
+      return;
+   strcpy(buf, list);
+   for (char *save = NULL, *kv = strtok_r(buf, ";", &save); kv; kv = strtok_r(NULL, ";", &save)) {
+      char *eq = strchr(kv, '=');
+      if (!eq || eq == kv)
+         continue;
+      *eq = '\0';
+      setenv(kv, eq + 1, 0);
+      mesa_logi("panvk g2 setenv: %s=%s", kv, eq + 1);
+   }
+}
+
 static void
 panvk_debug_init_once(void)
 {
+   panvk_g2_setenv_init();
    panvk_g2_diagnostics = debug_get_bool_option("PANVK_G2_DIAGNOSTICS", false);
    if (!panvk_g2_diagnostics)
       return;

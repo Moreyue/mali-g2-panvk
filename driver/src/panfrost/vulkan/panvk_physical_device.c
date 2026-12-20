@@ -1794,6 +1794,10 @@ panvk_GetPhysicalDeviceImageFormatProperties2(
 
       if (external_info->handleType ==
           VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID) {
+         if ((base_info->usage & VK_IMAGE_USAGE_STORAGE_BIT) && !panvk_g2_wsi_storage()) {
+            result = VK_ERROR_FORMAT_NOT_SUPPORTED;
+            goto fail;
+         }
          result = vk_android_get_ahb_image_properties(physicalDevice, base_info,
                                                       base_props);
       } else {

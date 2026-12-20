@@ -386,6 +386,18 @@ panvk_g2_wsi_afbc(void)
    return enabled;
 }
 
+/* PANVK_G2_WSI_STORAGE (default 1). Storage writes need an uncompressed swapchain buffer. 0 refuses storage usage for
+ * AHardwareBuffer images, which is what the Android 16 loader asks about when a swapchain is created: an application
+ * that then retries without it (Lost Odyssey Recomp does) presents with a draw into a compressed buffer. */
+bool
+panvk_g2_wsi_storage(void)
+{
+   static int enabled = -1;
+   if (enabled < 0)
+      enabled = debug_get_bool_option("PANVK_G2_WSI_STORAGE", true);
+   return enabled;
+}
+
 static uint64_t
 panvk_image_get_explicit_mod(
    struct panvk_image *image, const struct pan_image_usage *iusage,

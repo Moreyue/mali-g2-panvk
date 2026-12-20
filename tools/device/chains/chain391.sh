@@ -4,7 +4,12 @@
 # usage: sh chain391.sh "<run> <run> ..." [rounds]
 #   run: <tag>:<hz|gov>[:<key>=<value>...]; key is a settings.ini key (vsync=1, ambient_occlusion=0), or a driver
 #   property suffix with a dot in it: g2.record.thread=6 -> debug.mesa.panvk.g2.record.thread, pan.g2.latency=7 ->
-#   debug.mesa.pan.g2.latency. A pinned GPU clock also pins the top domain and holds the DDR at 9600.
+#   debug.mesa.pan.g2.latency, or an environment variable of LOR: LO_DEPTH_ONLY_KEEP_COLOR=1 (needs exp272's
+#   PANVK_G2_SETENV). win=1 measures what reaches the screen right after the save loads, second by second, with Xiaomi's
+#   frame cap next to it (lorwin.sh; clocks are pinned only then; no counters). trace=1 writes the GPU time of every pass
+#   (u_trace, read with tools/analysis/lorpasses.py).
+#   A pinned GPU clock also pins the top domain and holds the DDR at 9600. COOL=<millidegrees>: wait before every run
+#   until the board sensor is below it (default 38000; Xiaomi caps the frame rate at 60 from 43.5 C on).
 R=/data/local/tmp/mali-g2; C=$R/sgtotk/c391; DL=/storage/emulated/0/Download
 P=io.github.freefrank.lostodyssey; S=/data/data/$P/files/config/settings.ini; B=$R/lor-settings.ini.c391
 DD=/sys/class/devfreq/ddr_devfreq; G=/sys/class/devfreq/gpufreq_core; T=/sys/class/devfreq/gpufreq_top
@@ -31,19 +36,28 @@ restore() {
 trap restore EXIT; trap 'exit 4' INT TERM HUP
 rm -rf $C; mkdir -p $C; export LORSYS_OUT=$C LOR_SAMPLE_HOOK=$R/lorsys.sh LOR_CNT=1
 sh unlocked.sh || exit 3
+cool() { n=90; while [ $(cat /sys/class/thermal/thermal_message/board_sensor_temp) -gt ${COOL:-38000} ] && [ $n -gt 0 ]; do n=$((n - 1)); sleep 10; done; echo "board $(cat /sys/class/thermal/thermal_message/board_sensor_temp) after $(((90 - n) * 10)) s"; }
+UT=/data/user/0/$P/files
 one() { # run round
   l=$(echo $1 | tr ':=' '--')-$2; set -- $(echo $1 | tr ':' ' '); tag=$1; hz=$2; shift 2
-  ed="s/^frame_rate=.*/frame_rate=120/; s/^vsync=.*/vsync=0/; s/^automatic_updates=.*/automatic_updates=0/"; pr=
+  ed="s/^frame_rate=.*/frame_rate=120/; s/^vsync=.*/vsync=0/; s/^automatic_updates=.*/automatic_updates=0/"; pr=; ev=; tr=; win=
   for kv in "$@"; do case ${kv%%=*} in
+    LO_*) ev="$ev;$kv";; win) win=1;; trace) tr=1; pr="$pr debug.mesa.gpu.traces=print_csv debug.mesa.gpu.tracefile=$UT/ut-%p.csv";;
     pan.*) pr="$pr debug.mesa.$kv";; *.*) pr="$pr debug.mesa.panvk.$kv";;
     *) grep -q "^${kv%%=*}=" $B || { echo "no setting ${kv%%=*}"; exit 2; }; ed="$ed; s/^${kv%%=*}=.*/$kv/";; esac; done
+  [ -n "$ev" ] && pr="$pr debug.mesa.panvk.g2.setenv=${ev#;}"
   for q in $pr; do PROPS="$PROPS ${q%%=*}"; done
   timeout 30 am force-stop $P; sed "$ed" $B > $R/lor-settings.ini.new; cat $R/lor-settings.ini.new > $S; rm -f $R/lor-settings.ini.new
-  n0=$(stat -c %Y /data/tombstones); t=$(date '+%m-%d %H:%M:%S.000')
-  if [ $hz = gov ]; then LOR_HZ=0 sh lorbench.sh $l $tag 60 40 $pr 2>&1 | tail -1
-  else LOR_HZ=$hz LOR_TOP_HZ=$hz LOR_DDR=1 sh lorbench.sh $l $tag 60 40 $pr 2>&1 | tail -1; fi
+  cool; n0=$(stat -c %Y /data/tombstones); t=$(date '+%m-%d %H:%M:%S.000')
+  if [ -n "$win" ]; then
+    export LOR_PIN_LATE=1 LOR_MAP_HOOK=$R/lorwin.sh LOR_SAMPLE_HOOK= LOR_CNT=0; w="0 50"
+  else export LOR_PIN_LATE=0 LOR_MAP_HOOK= LOR_SAMPLE_HOOK=$R/lorsys.sh LOR_CNT=1; w="60 40"; fi
+  if [ $hz = gov ]; then LOR_HZ=0 sh lorbench.sh $l $tag $w $pr 2>&1 | tail -1
+  else LOR_HZ=$hz LOR_TOP_HZ=$hz LOR_DDR=1 sh lorbench.sh $l $tag $w $pr 2>&1 | tail -1; fi
   cat $C/$l-sys.txt; cp $DL/panvk-lor/$l-cnt.json $DL/panvk-lor/$l.log $C/ 2>/dev/null; cp $DL/panvk-lor/$l-end.png $C/ 2>/dev/null
-  logcat -d -T "$t" 2>/dev/null | grep -E 'panvk record|g2 ' | tail -2
+  logcat -d -T "$t" 2>/dev/null | grep 'panvk record' | tail -2
+  if [ -n "$tr" ]; then f=$(ls -t $UT/ut-*.csv 2>/dev/null | head -1); echo "$l trace $(wc -c < "$f") bytes"; { head -1 "$f"; tail -c 6000000 "$f"; } | gzip > $C/$l-trace.csv.gz; rm -f $UT/ut-*.csv; fi
+  logcat -d -T "$t" 2>/dev/null | grep 'g2 setenv' | sed 's/^.*MESA/MESA/' | sort -u
   rm -f $DL/panvk-lor/$l-*.png $DL/panvk-lor/$l-cnt.* $DL/panvk-lor/$l.log
   [ "$(stat -c %Y /data/tombstones)" = "$n0" ] || { echo "new tombstone in $l, stop"; exit 6; }
   [ "$(faults)" = 0 ] || { echo "fault in $l, stop"; exit 5; }

@@ -12,6 +12,8 @@
 #   props are system properties (debug.mesa.panvk.*), set for the run and cleared after.
 #   LOR_SAMPLE_HOOK=<script> runs "sh <script> <label>" once, in the background, when the sample
 #   window starts (uijank.sh: a UI load next to the game).
+#   LOR_PIN_LATE=1 leaves the clocks alone until the save starts loading (less heat before the sample);
+#   LOR_MAP_HOOK=<script> runs "sh <script> <label>" in the background at that moment (lorwin.sh).
 #   The original frequency limits, the DDR minimum and the prop names are saved to
 #   $R/lorbench.state before anything is changed. A normal end, INT/TERM/HUP and lorstop.sh all
 #   restore from it; a state file left by a run that was killed hard is restored first by the next run.
@@ -124,18 +126,21 @@ FD=/sys/class/devfreq/ddr_devfreq/cur_freq
 echo -1000 > /proc/$$/oom_score_adj 2>/dev/null
 lim=${LOR_GPU_LIMIT_PAGES:-786432}   # 3 GiB of GPU pages, then stop the game
 minavail=${LOR_MIN_AVAIL_KB:-1500000}
-if [ -n "$LOR_TOP_HZ" ]; then
-  sh $R/pinfreq.sh $LOR_TOP_HZ $((300 + warm + samp)) 0 $TD > /dev/null 2>&1 &
-  tpin=$!
-fi
-if [ "$HZ" != 0 ]; then
-  sh $R/pinfreq.sh $HZ $((300 + warm + samp)) > /dev/null 2>&1 &
-  pin=$!
-fi
-# LOR_DDR=1 holds the DDR at its top step for the run. Left alone, the DDR governor settles on
-# different steps from one run to the next and our per-frame GPU time follows it by 13-16%
-# (HANDOFF 2.26), which is more than most A/B differences.
-if [ "${LOR_DDR:-0}" = 1 ]; then cat $DD/max_freq > $DD/min_freq; fi
+pin_clocks() {
+  if [ -n "$LOR_TOP_HZ" ]; then
+    sh $R/pinfreq.sh $LOR_TOP_HZ $((300 + warm + samp)) 0 $TD > /dev/null 2>&1 &
+    tpin=$!
+  fi
+  if [ "$HZ" != 0 ]; then
+    sh $R/pinfreq.sh $HZ $((300 + warm + samp)) > /dev/null 2>&1 &
+    pin=$!
+  fi
+  # LOR_DDR=1 holds the DDR at its top step for the run. Left alone, the DDR governor settles on
+  # different steps from one run to the next and our per-frame GPU time follows it by 13-16%
+  # (HANDOFF 2.26), which is more than most A/B differences.
+  if [ "${LOR_DDR:-0}" = 1 ]; then cat $DD/max_freq > $DD/min_freq; fi
+}
+[ "${LOR_PIN_LATE:-0}" = 1 ] || pin_clocks
 rm -f $R/lorbench-gu0 $R/lorbench-gu1
 hooked=; nofg=0; t=0; log=; map=; mapts=; killed=; k=0; kb=0; lastkey=0; lt=0; fs=0; fn=0; ft=0; fdd=0; u0=; u1=; up0=; up1=; cnt=; dead=0
 while [ $t -lt $((300 + warm + samp)) ]; do
@@ -154,6 +159,8 @@ while [ $t -lt $((300 + warm + samp)) ]; do
     m=$(grep -m1 'scene load: map ' $log)
     if [ -n "$m" ]; then
       map=$(echo "$m" | sed 's/.*scene load: map \([^ ]*\).*/\1/'); mapts=$(echo "$m" | sed 's/^\[ *\([0-9.]*\).*/\1/')
+      [ "${LOR_PIN_LATE:-0}" = 1 ] && pin_clocks
+      if [ -n "$LOR_MAP_HOOK" ]; then sh $LOR_MAP_HOOK $label > /dev/null 2>&1 & fi
       screencap -p $out/$label-map.png
     elif grep -q 'update check: .* opened' $log; then
       # A confirm key landed on the update prompt and opened the browser: drop this run.

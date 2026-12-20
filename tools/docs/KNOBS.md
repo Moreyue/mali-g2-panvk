@@ -151,6 +151,8 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_EMPTY_CLEAR` | **2**（2.67 起） | 位 0：只用于测量，零 draw、只清整张线性颜色图的 pass 不跑（之后的 LOAD 会读到旧内容）。位 1：只对 Android 交换链图（无 STORAGE / INPUT_ATTACHMENT 用途），清屏 pass 不跑，下一个覆盖整图的 LOAD + STORE pass 改成 CLEAR；遇到别的布局的图像屏障、别的用法、`ExecuteCommands`、`EndCommandBuffer` 时补发 `CmdClearColorImage`。位 2：只用于测试，不限交换链 |
 | `PANVK_G2_ANB_CRC` | **1**（2.68 起） | 1：Android 交换链图像用单独的 BO 放 CRC 表，开 transaction elimination（带 STORAGE usage 的不开）；2：带 STORAGE 也开，只用于测量。LOR 上无收益（2.21） |
 | `PANVK_G2_WSI_AFBC` | **1**（2.69 起） | 交换链（以及 Android 16 loader 用来定交换链 usage 的 `android_ahb_image_usage`）不再带 `MALI_GRALLOC_USAGE_NO_AFBC`，按 gralloc 报的布局导入（含 XRing gralloc 的 `0x0800000000000071`），不能用就拒绝。0 恢复 linear |
+| `PANVK_G2_WSI_STORAGE` | 1 | 0：AHardwareBuffer 图像（Android 16 loader 建交换链时就查这个）拒绝 STORAGE 用途。LOR 会自己去掉 STORAGE 重试，改用片元呈现，交换链就能用 AFBC |
+| `PANVK_G2_SETENV` | 空 | `名=值;名=值`，在应用建设备之前写进它的环境变量，已有的不覆盖。属性 `debug.mesa.panvk.g2.setenv` 最长 91 个字符；给不能带启动参数的应用（LOR 的 `LO_*`）用 |
 | `PANVK_G2_VARY_NOFS` | 0 | 1：没有 FS 的 draw 报 `VARY_SIZE` 0。LOR 上 DVS 再翻倍，帧时间不变（2.22） |
 | `PANVK_G2_ADPF` | 0 | 目标帧率。0 关。给提交和 present 的线程建 Android performance hint 会话，每次 present 上报帧间隔（2.20）。**默认待用户决定（0.6）** |
 | `PANVK_G2_ADPF_THREADS` | 0 | 和 `PANVK_G2_ADPF` 一起用：每约 4 s 把本进程最忙的 k 个线程（最多 6）放进会话。LOR 979 MHz 锁频约 +19%，不锁频 19.7 → 36.5 fps（2.20） |
