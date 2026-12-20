@@ -38,6 +38,7 @@ if [ -z "$dd" ] || [ ! -d "$dd" ]; then
     exit 1
   fi
 fi
+sh $R/unlocked.sh || exit 1
 mkdir -p $out
 [ -e $R/lor-orig.so ] || cp $dd/libvulkan_panfrost.so $R/lor-orig.so
 u=$(stat -c %u /data/data/$P)

@@ -11,7 +11,8 @@ SHOTS=${SHOTS:-$((WARM + SAMP - 5))}
 mkdir -p $C
 # The input goes last: its commas are part of it.
 env="${x:+$x,}LARECOMP_INPUT=600:A:6,750:A:6,900:A:6,1100:A:6,1300:A:6,1500:A:6${MOVE:+,$MOVE}"
-input keyevent KEYCODE_WAKEUP; cmd statusbar collapse
+sh $R/unlocked.sh || exit 1
+cmd statusbar collapse
 if [ $hz != gov ]; then
   sh $R/pinfreq.sh $hz $((WARM + SAMP + 5)) > /dev/null 2>&1 &
   sh $R/pinfreq.sh ${DDR:-2750000000} $((WARM + SAMP + 5)) 0 $DD > /dev/null 2>&1 &
