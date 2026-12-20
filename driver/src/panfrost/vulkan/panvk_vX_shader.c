@@ -2434,8 +2434,8 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
              debug_get_num_option("PANVK_G2_DUMP_FS_COUNT", 96)) {
          char path[128];
          snprintf(path, sizeof(path),
-                  "/storage/emulated/0/Download/panvk-vsdump/fs-%u-bin%u.nir",
-                  g2_fs_dumped, (unsigned)binary.size);
+                  "/storage/emulated/0/Download/panvk-vsdump/fs-%u-bin%u-%08x.nir",
+                  g2_fs_dumped, (unsigned)binary.size, _mesa_hash_data(binary.data, binary.size));
          FILE *f = fopen(path, "wb");
          if (f) {
             fwrite(g2_dump.data, 1, g2_dump.size, f);
