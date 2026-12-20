@@ -82,7 +82,12 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 每队列 GPU 时间线（u_trace，exp202 起 kbase 可用，2.69 §95–96）：游戏里设 `debug.mesa.gpu.traces=print_csv`、`debug.mesa.gpu.tracefile=/data/user/0/<包名>/files/ut-%p.csv`、`debug.mesa.panvk.utrace.clone.mem.size=67108864`（流程见 `tools/device/chains/chain273.sh`）。render 结束事件 flags 第 28–29 位、barrier 结束事件 `sync_wait` 第 4–5 位是子队列号。链里用 awk 截 10 s 的区间文件，本地 `python tools/analysis/utrace_overlap.py <label>-iv.txt <fps>`。开追踪 fps 约低 14%、`GPU_ACTIVE` 每三角形约 +8%，只和同样开追踪的轮比。
 
 - 画面闪烁：平板上 `screenrecord --size 1704x1136 --bit-rate 40000000`，取回后 `python tools/flicker.py <录像> [截图目录] [条数]`，列出只在一帧里变了的块和整屏亮度突变，并存前后各两帧的小图。火焰、镜头切换、刚出现的文字也会被标出，要自己看图判断（2.69 §135）。
+  - `python tools/flips.py <录像> ...`：只数“一大片只变了一帧”的次数，适合比较很多段录像。
+  - `python -I tools/cutflip.py <录像> ...`：TOTK 第一段过场切镜头后人物火光闪一帧的专用检测（录法见 `tools/device/chains/chain367.sh`），会核对录到的是不是那次切镜头。
 - TOTKDroid 自带的诊断（经启动环境变量传入，见 `tools/device/chains/chain354.sh`、`chain356.sh`）：`LARECOMP_GPUPROF_AT=<帧>` 逐 pass 计时（每个 pass 之间等 GPU 跑空，只能比同一个 pass，不能相加当整帧），用 `python tools/totk_gpuprof.py 名字=<日志> ...` 汇总；`LARECOMP_DEBUG_FRAME=<帧>` 加 `LARECOMP_DEBUG_RT=<序号>` 把每个 pass 的渲染目标存成 PNG；`LARECOMP_SAVE_MSL=1` 存 GLSL；`LARECOMP_VK_NO_PIPELINE_CACHE=1`、`LARECOMP_VK_NO_SPIRV_CACHE=1` 模拟第一次运行，不用删缓存文件。
+  - 查某个 uniform 的值：`LARECOMP_LOG_FS_CB=<片元着色器哈希>:<0 顶点/1 片元>:<cb 号>:<起始行>:<行数>` 正常速度下每帧记一行（`[fscb]`，是 CPU 看到的内容，GPU 读到的可能更旧）；`LARECOMP_DUMP_CBUF_FS=<哈希>` 在调试帧里把这些绘制的 uniform 全打出来。哈希在 `LARECOMP_DEBUG_FRAME` 的绘制列表里。
+  - `LARECOMP_DEBUG_DIR=<目录>` 改调试图片的位置（要应用能写：root 建好目录再 `chown` 给应用），`LARECOMP_DEBUG_FRAMES=<帧数>` 连续多帧，`LARECOMP_DEBUG_NO_PASSES=1` 只要绘制列表不要图片。
+  - 录像和应用帧号对不上时，用相机矩阵定位切镜头：日志里的 `[vk] t=` 行不是录像结束的时刻，按它倒推会错几百帧。
 
 ## 属性名
 
