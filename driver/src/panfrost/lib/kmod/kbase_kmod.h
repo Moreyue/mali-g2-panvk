@@ -203,6 +203,12 @@ int pan_kmod_kbase_csf_fence_fd(struct pan_kmod_kbase_csf_group *group, uint64_t
  * is none to make: all done, one of them pending on anything but a submission of the one group,
  * or PANVK_KBASE_FRAME_FENCE is not 1. */
 int pan_kmod_kbase_sync_frame_fence_fd(const uint32_t *handles, unsigned count);
+/* The group's latest submission, or 0 when everything it was given is done. */
+uint64_t pan_kmod_kbase_csf_pending_seq(struct pan_kmod_kbase_csf_group *group);
+/* The latest submission of group the pending ones among handles stand for, 0 if none does. */
+uint64_t pan_kmod_kbase_sync_csf_seq(const uint32_t *handles, unsigned count, const void *group);
+/* A sync file signaling with both of these (neither is closed), -1 on failure. */
+int pan_kmod_kbase_sync_merge(int fd1, int fd2);
 bool pan_kmod_kbase_csf_group_faulted(const struct pan_kmod_kbase_csf_group *group);
 
 #endif /* KBASE_KMOD_H */

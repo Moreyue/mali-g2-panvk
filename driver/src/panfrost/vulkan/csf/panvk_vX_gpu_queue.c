@@ -1724,9 +1724,29 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
          waits[i] = vk_sync_as_drm_syncobj(vk_submit->waits[i].sync)->syncobj;
 
       /* Nothing for the GPU to run (a present's release, a semaphore hand-off): the signals
-       * stand for the waits, as one sync file, so nobody blocks here. */
+       * stand for the waits, as one sync file, so nobody blocks here. They also stand for all
+       * the queue was given before, which the waits may say nothing about. */
       if (!vk_submit->command_buffer_count && vk_submit->signal_count) {
-         const int fd = pan_kmod_kbase_sync_merged_fd(waits, vk_submit->wait_count);
+         const uint64_t covered =
+            pan_kmod_kbase_sync_csf_seq(waits, vk_submit->wait_count, queue->kbase_group);
+         const uint64_t last = pan_kmod_kbase_csf_pending_seq(queue->kbase_group);
+         int fd = pan_kmod_kbase_sync_merged_fd(waits, vk_submit->wait_count);
+         if (fd != -2 && last > covered) {
+            const int own = pan_kmod_kbase_csf_fence_fd(queue->kbase_group, last);
+            int both = -1;
+            if (own >= 0)
+               both = fd >= 0 ? pan_kmod_kbase_sync_merge(fd, own) : dup(own);
+            if (both >= 0) {
+               if (fd >= 0)
+                  close(fd);
+               fd = both;
+            } else {
+               /* Done meanwhile, or no fence to be had: then it is this thread that waits. */
+               pan_kmod_kbase_csf_wait(queue->kbase_group, last, INT64_MAX);
+            }
+            if (own >= 0)
+               close(own);
+         }
          if (fd != -2) {
             for (uint32_t i = 0; i < vk_submit->signal_count; i++) {
                const uint32_t h = vk_sync_as_drm_syncobj(vk_submit->signals[i].sync)->syncobj;

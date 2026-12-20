@@ -1277,6 +1277,7 @@ va_v15_preload_reg(mesa_shader_stage stage, unsigned reg)
       case 60: return 0;
       case 61: return 1;
       case 62: return 3;
+      case 63: return 4; /* the view of a multiview draw, as the vendor's shaders read it */
       default: UNREACHABLE("Unvalidated v15 vertex preload");
       }
    }
@@ -1303,7 +1304,7 @@ va_v15_preload_regs(mesa_shader_stage stage)
    if (stage == MESA_SHADER_COMPUTE || stage == MESA_SHADER_KERNEL)
       return BITFIELD64_RANGE(55 - 32, 8);
    if (stage == MESA_SHADER_VERTEX)
-      return BITFIELD64_RANGE(59 - 32, 4);
+      return BITFIELD64_RANGE(59 - 32, 5);
    if (stage == MESA_SHADER_FRAGMENT)
       return pan_g2_preload_direct() ? BITFIELD64_MASK(5)
                                      : BITFIELD64_RANGE(58 - 32, 5);

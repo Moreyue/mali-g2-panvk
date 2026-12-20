@@ -4,6 +4,7 @@
  *
  * usage: vulkan_vscompile <driver.so> <vertex.spv> <fragment.spv> <interface.txt> <cache out>
  *   VSC_DYN_UBO=1  uniform buffers are UNIFORM_BUFFER_DYNAMIC
+ *   VSC_VIEW_MASK=<n>  viewMask of the rendering (multiview)
  * Build: tools/vscompile-build.sh */
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -145,7 +146,8 @@ main(int argc, char **argv)
    VkPipelineColorBlendAttachmentState ba = {.colorWriteMask = 15};
    VkPipelineColorBlendStateCreateInfo cb = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &ba};
    VkFormat format = VK_FORMAT_R16G16B16A16_SFLOAT;
-   VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &format};
+   VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+      .viewMask = getenv("VSC_VIEW_MASK") ? strtoul(getenv("VSC_VIEW_MASK"), NULL, 0) : 0, .colorAttachmentCount = 1, .pColorAttachmentFormats = &format};
    VkGraphicsPipelineCreateInfo gpi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = 2, .pStages = stages,
       .pVertexInputState = &vis, .pInputAssemblyState = &ias, .pViewportState = &vps, .pRasterizationState = &rs, .pMultisampleState = &ms,
       .pColorBlendState = &cb, .layout = layout};

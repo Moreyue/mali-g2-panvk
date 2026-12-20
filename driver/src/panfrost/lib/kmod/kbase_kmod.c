@@ -1368,6 +1368,20 @@ pan_kmod_kbase_sync_attach_csf(const uint32_t *handles, unsigned count, const vo
    pthread_mutex_unlock(&ks_lock);
 }
 
+uint64_t
+pan_kmod_kbase_sync_csf_seq(const uint32_t *handles, unsigned count, const void *group)
+{
+   uint64_t seq = 0;
+   pthread_mutex_lock(&ks_lock);
+   for (unsigned i = 0; i < count; i++) {
+      const struct ks_obj *o = ks_get(handles[i]);
+      if (o && o->state == KS_SUBMITTED && o->csf_group == group)
+         seq = MAX2(seq, o->csf_seq);
+   }
+   pthread_mutex_unlock(&ks_lock);
+   return seq;
+}
+
 unsigned
 pan_kmod_kbase_sync_csf_split(uint32_t *handles, unsigned count, const void *group, uint64_t *seq)
 {
@@ -1443,6 +1457,13 @@ pan_kmod_kbase_sync_merged_fd(const uint32_t *handles, unsigned count)
    }
    pthread_mutex_unlock(&ks_lock);
    return fd;
+}
+
+int
+pan_kmod_kbase_sync_merge(int fd1, int fd2)
+{
+   struct ks_sync_merge_data m = {.name = "panvk", .fd2 = fd2};
+   return ioctl(fd1, KS_SYNC_IOC_MERGE, &m) ? -1 : m.fence;
 }
 
 static uint64_t
@@ -2458,6 +2479,7 @@ struct kbase_ioctl_cs_tiler_heap_term {
    _IOW(KBASE_IOCTL_TYPE, 41, struct kbase_ioctl_cs_queue_addr)
 #define KBASE_IOCTL_CS_QUEUE_GROUP_TERMINATE                                                      \
    _IOW(KBASE_IOCTL_TYPE, 43, struct kbase_ioctl_cs_queue_group_term)
+#define KBASE_IOCTL_CS_EVENT_SIGNAL _IO(KBASE_IOCTL_TYPE, 44)
 #define KBASE_IOCTL_CS_TILER_HEAP_INIT                                                            \
    _IOWR(KBASE_IOCTL_TYPE, 48, union kbase_ioctl_cs_tiler_heap_init)
 #define KBASE_IOCTL_CS_TILER_HEAP_TERM                                                            \
@@ -2519,6 +2541,7 @@ struct pan_kmod_kbase_csf_group {
    unsigned first_sub, nr_subs;
    uint64_t next_seq, done_seq;
    bool faulted;
+   uint64_t test_lost_at; /* KBASE_CSF_TEST_LOST: when to act as if kbase reported an error */
 };
 
 /* The device the frame fences are made on: the one whose CSF queue was created last. */
@@ -2753,6 +2776,37 @@ kbase_csf_collect(struct pan_kmod_kbase_csf_group *g, struct kbase_csf_sub *out,
    return n;
 }
 
+/* KBASE_CSF_TEST_LOST=<n> (with the diagnostics on): the nth submission is written but never
+ * handed to the GPU, and 200 ms later the group is treated as if kbase had reported a fatal
+ * error on it. Nothing goes wrong on the GPU. -n: the same without releasing the fences, to see
+ * what that changes. */
+static int64_t
+kbase_csf_test_lost(void)
+{
+   static int64_t n = INT64_MIN;
+   if (n == INT64_MIN)
+      n = debug_get_option_kbase_g2_diagnostics() ?
+             debug_get_num_option("KBASE_CSF_TEST_LOST", 0) : 0;
+   return n;
+}
+
+/* Under c->lock: kbase ended the group, so its rings will not run any further. Whoever waits for
+ * the seqnos in the kernel has to be let go: the KCPU queue runs the fences of every group in
+ * order, and one that never signals holds back the later ones, the compositor, and after about
+ * ten seconds makes kbase reset the GPU for the whole system. */
+static void
+kbase_csf_group_lost(struct pan_kmod_kbase_csf_group *g)
+{
+   g->faulted = true;
+   if (kbase_csf_test_lost() < 0)
+      return;
+   for (unsigned q = 0; q < g->nr_queues; q++)
+      g->seqno[q * 8] = MAX2(g->seqno[q * 8], g->ring[q].signals);
+   __sync_synchronize();
+   if (pan_kmod_ioctl(g->kdev->base.fd, KBASE_IOCTL_CS_EVENT_SIGNAL, NULL))
+      mesa_loge("kbase: CS_EVENT_SIGNAL failed (err=%d)", errno);
+}
+
 static void *
 kbase_csf_thread(void *arg)
 {
@@ -2823,10 +2877,18 @@ kbase_csf_thread(void *arg)
             pthread_mutex_lock(&c->lock);
             list_for_each_entry(struct pan_kmod_kbase_csf_group, g, &c->groups, link) {
                if (g->handle == handle)
-                  g->faulted = true;
+                  kbase_csf_group_lost(g);
             }
             pthread_mutex_unlock(&c->lock);
          }
+      }
+      if (unlikely(kbase_csf_test_lost())) {
+         pthread_mutex_lock(&c->lock);
+         list_for_each_entry(struct pan_kmod_kbase_csf_group, g, &c->groups, link) {
+            if (g->test_lost_at && !g->faulted && ks_now() > g->test_lost_at)
+               kbase_csf_group_lost(g);
+         }
+         pthread_mutex_unlock(&c->lock);
       }
 
       if (dbg && busy && ++polls % 500 == 0) {
@@ -3243,7 +3305,15 @@ pan_kmod_kbase_csf_submit(struct pan_kmod_kbase_csf_group *g,
    sub.seq = g->next_seq++;
    g->subs[(g->first_sub + g->nr_subs) % KBASE_CSF_MAX_SUBS] = sub;
    g->nr_subs++;
+   const int64_t lost = kbase_csf_test_lost();
+   if (unlikely(lost && sub.seq == (uint64_t)llabs(lost)))
+      g->test_lost_at = ks_now() + 200000000ull;
+   const bool withheld = g->test_lost_at != 0;
    pthread_mutex_unlock(&c->lock);
+   if (unlikely(withheld)) {
+      kbase_csf_wake(c);
+      return sub.seq;
+   }
 
    __sync_synchronize();
    u_foreach_bit(q, mask) {
@@ -3312,6 +3382,17 @@ pan_kmod_kbase_csf_wait_idle(struct pan_kmod_dev *dev)
          pthread_cond_wait(&c->cond, &c->lock);
    }
    pthread_mutex_unlock(&c->lock);
+}
+
+uint64_t
+pan_kmod_kbase_csf_pending_seq(struct pan_kmod_kbase_csf_group *g)
+{
+   struct kbase_csf_dev *c = g->kdev->csfq;
+   pthread_mutex_lock(&c->lock);
+   const uint64_t last = g->next_seq - 1;
+   const uint64_t seq = g->done_seq < last ? last : 0;
+   pthread_mutex_unlock(&c->lock);
+   return seq;
 }
 
 static int

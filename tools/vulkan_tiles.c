@@ -185,6 +185,7 @@ main(int argc, char **argv)
        vertex_offset > 0 || vertex_offset < -32767)) return 2;
    if (depth_format && (!graphics || (depth_format != VK_FORMAT_D16_UNORM &&
        depth_format != VK_FORMAT_D32_SFLOAT && depth_format != VK_FORMAT_D24_UNORM_S8_UINT &&
+       depth_format != VK_FORMAT_X8_D24_UNORM_PACK32 &&
        depth_format != VK_FORMAT_D32_SFLOAT_S8_UINT))) return 2;
    VkImageAspectFlags depth_aspects = VK_IMAGE_ASPECT_DEPTH_BIT;
    if (depth_format == VK_FORMAT_D24_UNORM_S8_UINT || depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT)
@@ -1282,7 +1283,8 @@ main(int argc, char **argv)
                   uint32_t target = (uint32_t)(wanted_depth * 65535.0f + 0.5f);
                   got_depth = (float)actual / 65535.0f;
                   depth_mismatch = abs((int)actual - (int)target) > 1;
-               } else if (depth_format == VK_FORMAT_D24_UNORM_S8_UINT) {
+               } else if (depth_format == VK_FORMAT_D24_UNORM_S8_UINT ||
+                          depth_format == VK_FORMAT_X8_D24_UNORM_PACK32) {
                   uint32_t actual = ((const uint32_t *)depth_pixels)[i] & 0xffffff;
                   uint32_t target = (uint32_t)(wanted_depth * 16777215.0f + 0.5f);
                   got_depth = (float)actual / 16777215.0f;
