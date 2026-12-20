@@ -75,6 +75,9 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 - 每帧计数器：在仓库根目录跑 `python tools/analysis/perframe.py '<正则>' 标签=tools/work/lor-if104/sgtotk/cN/b1@<fps> ...`。GPU 占比：`tools/analysis/busy.py`。热度加权的指令构成：`tools/analysis/unitsrc.py`、`movsrc.py`（输入是 `PANVK_G2_FS_PROFILE` 加 `DUMP_BIN` 的结果）。
 - 主机回放：WSL clone 里 `ninja -C driver/build-host && python3 tools/build_helpers.py`（先把改动同步过去），然后 `tools/build/bin/replay_nir <nir> /root/o.bin`。`BIFROST_MESA_DEBUG=shaderdb` 打统计行（静态计数以它为准），`=shaders` 打 IR 和反汇编；编译器开关用环境变量（`PAN_G2_ISEL=...`）。TOTK 语料在 `tools/work/lor-if104/sgtotk/nir`（155 个片元、2 个顶点），SPIR-V 在 `sgtotk/spv`。`MALI_G2_REPLAY_MEDIUMP=1` 把 32 位浮点 ALU 都改成 16 位，用来查编码。
+- 主机上查内存错误：另配一个 `driver/build-asan`（和 `build-host` 同样的选项加 `-Db_sanitize=address -Db_lundef=false`），`python3 tools/build_helpers.py --mesa-build build-asan`，运行时设 `ASAN_OPTIONS=detect_leaks=0`。`build_helpers.py` 会覆盖 `tools/build/bin/replay_nir`，先把普通版备份出来。
+- 渲染线程的 CPU 采样：`simpleperf record -t <线程> -e cpu-clock`，再 `report-sample`，用 `tools/cpuprof_syms.py` 对到没 strip 的驱动（写法见 `chain378.sh` 的 `sp`）。
+- 构建偶尔报 `panfrost_compile … list_validate` 断言（只见于 v7 的内置 shader）：重跑即可，原因未知（2.69 §139）。
 - 从平板取二进制文件用 `adb exec-out 'su -c "cat ..."' > 文件`；`adb shell cat` 走终端，会把 `\n` 改成 `\r\n`。
 - v15 二进制反汇编：`python tools/v15_disasm.py <文件或目录> [最少字数]`。
 - 统计溢出：`python tools/spillscan.py <panvk-bin 目录> [个数]`，列出 `LOAD` / `STORE` 最多的二进制。

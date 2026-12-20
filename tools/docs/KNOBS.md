@@ -158,8 +158,11 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_TRACE_FILE` | — | 诊断日志路径；TOTK 要指向应用自己的外部目录并预先建好文件（见 `tools/work/chain-rec.sh`） |
 | `PANVK_G2_DUMP_BIN` | 0 | 1：把加载的着色器写到 `Download/panvk-bin`，用 `tools/v15_bin_stats.py` 解码（2.2） |
 | `PAN_G2_RESCHED` | 1 | 编译器的重新调度开关，进编译器 key（151c40e 修了 key 漏掉它的问题，见 2.18） |
-| `PAN_G2_SSA_SLACK` | 2 | SSA 溢出的余量，进编译器 key。设得过大时 `bi_ra.c:1514` 会下溢（2.4、2.18） |
-| `PAN_G2_RA_STATS` | 未设 | 设置后打印 `demand=`，即 SSA 阶段测出的寄存器需求（2.16） |
+| `PAN_G2_SSA_SLACK` | 2 | SSA 溢出的起始余量，进编译器 key。v15 上分配失败时自动按 4 一级加到最多 +28（`PAN_G2_SPILL=1` 时，2.69 §139），不超过寄存器上限的一半 |
+| `PAN_G2_SPILL` | **1**（exp257 起） | v15：互不冲突的 phi 来源和结果共用一个栈槽，不同时存活的溢出值共用内存，并自动加大 SSA 溢出余量；进编译器 key。0：每个溢出值一个槽，分配失败就逐个溢出。监视堡 31 → 40.5 fps（2.69 §139） |
+| `PAN_G2_SPILL_CHECK` | 未设 | 只在本机回放用：检查每次填充读到的栈槽里确实是要的那个值，打印 `SPILL_CHECK ok` / `SPILL_CHECK FAIL`（2.69 §139） |
+| `PAN_G2_QUAD_CLPER` | **1**（exp257 起） | v15：quad swap、常量通道的 quad broadcast、`shuffle_xor` 1–3 各用一条 `CLPER`，进编译器 key。0：各展开成一个循环（2.69 §139） |
+| `PAN_G2_RA_STATS` | 未设 | 设置后打印 `RA_STATS`（寄存器需求 `demand=`、溢出和填充条数，2.16）和 `PHI_STATS`（溢出 phi 的边怎么处理，2.69 §139） |
 | `PAN_G2_RA_TIGHT` | 0 | N：片元 shader 寄存器需求只比 32/48 多不到 N 个时封顶再编，溢出少量值换低一档，进编译器 key。LOR 上无收益（2.16） |
 | `PAN_G2_FOLD_FRAG_W` | **1**（2.61 起） | 片元 shader 里 `(x * gl_FragCoord.w) * (1 / gl_FragCoord.w)` 折成 `x`，进编译器 key，只对 v15。0 关闭。见 2.61 |
 | `PAN_G2_LUT3` | **1**（2.61 起） | 至多三个输入的按位表达式按真值表重建，进编译器 key，只对 v15。0 关闭。见 2.61 |
