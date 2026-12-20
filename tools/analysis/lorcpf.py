@@ -2,8 +2,9 @@
 Frames come from FRAG_PTILES (126.8 K tiles per frame) and TRIANGLES (323 K per frame), both measured on the
 1080p save of chain391 (16:9 window, 60% buffers); the two agree within 0.3%. At a pinned GPU clock a sample under
 Xiaomi's 60 fps cap gives the same cycles per frame as an uncapped one (within 0.7%, 2.70 §3). A game setting can
-change the tile count per frame (depth_of_field=0 and shadow_resolution=1 add about 19%, 2.70 §9); lines where the
-two estimates differ by more than 3% end in TILES!=TRIS, and then cyc/frame(tri) is the one to read.
+change the tile or triangle count per frame (with depth_of_field=0 or shadow_resolution=1 the tile estimate is about
+16% lower than the triangle one, 2.70 §9); lines where the two differ by more than 3% end in TILES!=TRIS, and then
+neither is safe: check against the frame= counter in the run's .log.
 usage: python tools/analysis/lorcpf.py <file.json>...
        python tools/analysis/lorcpf.py --ratio <a.json> <b.json> [min per-frame value]: b / a per frame for every
        counter that moved more than 3%, over the samples above 90 fps."""
