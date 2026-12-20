@@ -1682,7 +1682,8 @@ bi_register_allocate(bi_context *ctx)
          if (ctx->inputs->is_blend)
             UNREACHABLE("Blend shaders may not spill");
 
-         bi_spill_ssa(ctx, regs_to_use - ctx->g2_ssa_slack);
+         /* g2_try_slack() goes up to 30; a register cap can be as low as 16. */
+         bi_spill_ssa(ctx, regs_to_use - MIN2(ctx->g2_ssa_slack, regs_to_use / 2));
          spill_count += bi_lower_spill(ctx, spill_count);
 
          /* By default, we use packed TLS addressing on Valhall.
