@@ -5,6 +5,7 @@
 
 #include "panvk_g2_framegen.h"
 #include "panvk_g2_interp.h"
+#include "panvk_physical_device.h"
 
 #include <dlfcn.h>
 #include <link.h>
@@ -17,6 +18,7 @@
 #include "util/log.h"
 #include "util/macros.h"
 #include "util/os_time.h"
+#include "util/u_atomic.h"
 #include "util/u_debug.h"
 
 #include "vk_device.h"
@@ -28,7 +30,7 @@
 
 #include <system/window.h>
 
-DEBUG_GET_ONCE_NUM_OPTION(g2_framegen, "PANVK_G2_FRAMEGEN", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_framegen, "PANVK_G2_FRAMEGEN", -1)
 
 enum {
    FG_OFF = 0,
@@ -37,6 +39,20 @@ enum {
    FG_INTERPOLATE = 3,
    FG_VECTORS = 4,
 };
+
+static int
+fg_mode(void)
+{
+   static int mode = -1;
+   int m = p_atomic_read(&mode);
+   if (m < 0) {
+      m = debug_get_option_g2_framegen();
+      if (m < 0)
+         m = panvk_process_is("com.totkrecompandroid") ? FG_INTERPOLATE : FG_OFF;
+      p_atomic_set(&mode, m);
+   }
+   return m;
+}
 
 #define FG_MAX_SWAPCHAINS 4
 #define FG_MAX_IMAGES     16
@@ -56,6 +72,14 @@ enum {
 #define FG_LONGEST_BREAK_NS  80000000000ll
 /* Pairs in a row that were not held for the next break to be a short one again. */
 #define FG_FREE_PAIRS 300
+/* With every second refresh taken by a generated frame the application cannot go above half the
+ * refresh rate, and FIFO hides whether it would: it makes one frame in two refreshes either way.
+ * What shows is that the screen keeps it waiting for images. After a window with that much waiting,
+ * generation stops for another window. An application that speeds up is left alone for a while, one
+ * that does not has a limit of its own and is not tried again for a few minutes. */
+#define FG_WINDOW          60
+#define FG_WAITING_PERCENT 20
+#define FG_LIMITED_NS      300000000000ll
 
 /* One generated frame's objects, reused once its fence has signalled. */
 struct fg_slot {
@@ -94,6 +118,10 @@ struct fg_swapchain {
    bool paced;
    unsigned held_pairs, free_pairs;
    int64_t break_ns, break_end_ns;
+   /* See FG_WINDOW. */
+   bool fast, trying;
+   unsigned window_frames;
+   int64_t window_start_ns, window_waiting_ns, alone_ns, alone_end_ns, limited_end_ns;
    uint64_t frames, generated, skipped;
    int64_t last_report_ns;
    uint64_t last_frames, last_generated, last_skipped;
@@ -216,7 +244,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL
 fg_CreateAndroidSurface(VkInstance instance, const VkAndroidSurfaceCreateInfoKHR *info,
                         const VkAllocationCallbacks *alloc, VkSurfaceKHR *surface)
 {
-   if (debug_get_option_g2_framegen() >= FG_REPEAT)
+   if (fg_mode() >= FG_REPEAT)
       fg_intercept_connect(info->window);
    const VkResult result = real_CreateAndroidSurface(instance, info, alloc, surface);
    if (result == VK_SUCCESS) {
@@ -302,6 +330,43 @@ fg_measure_interval(struct fg_swapchain *sc, int64_t now)
    sc->paced = paced;
 }
 
+/* Whether the application leaves room for generated frames, from its last window of frames. */
+static void
+fg_watch_room(struct fg_swapchain *sc, int64_t now)
+{
+   if (!sc->window_start_ns || !sc->interval_ns || !sc->refresh_ns) {
+      sc->window_start_ns = now;
+      sc->window_waiting_ns = sc->window_frames = 0;
+      return;
+   }
+   if (++sc->window_frames < FG_WINDOW)
+      return;
+   const int64_t time = now - sc->window_start_ns;
+   const int64_t two = 2 * FG_WINDOW * (int64_t)sc->refresh_ns;
+   const bool above = time * 20 < two * 17; /* 70 fps at 120 Hz */
+   const bool waiting = sc->window_waiting_ns * 100 > time * FG_WAITING_PERCENT;
+   sc->window_start_ns = now;
+   sc->window_waiting_ns = sc->window_frames = 0;
+
+   if (above) {
+      if (!sc->fast) {
+         sc->alone_ns = CLAMP(sc->alone_ns * 2, FG_SHORTEST_BREAK_NS, FG_LONGEST_BREAK_NS);
+         sc->alone_end_ns = now + sc->alone_ns;
+         mesa_logi("panvk framegen: the application makes %.0f frames/s by itself, not generating",
+                   FG_WINDOW * 1e9 / time);
+      }
+      sc->fast = true;
+      sc->trying = false;
+   } else if (sc->fast) {
+      sc->fast = now < sc->alone_end_ns;
+   } else if (sc->trying) {
+      sc->trying = false;
+      sc->limited_end_ns = now + FG_LIMITED_NS;
+   } else if (now >= sc->limited_end_ns && waiting && time * 20 < two * 21) {
+      sc->trying = true;
+   }
+}
+
 /* Keeps asking, since the application may ask for its own rate at any time, and looks at what the
  * screen does. */
 static void
@@ -326,7 +391,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL
 fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
                    const VkAllocationCallbacks *alloc, VkSwapchainKHR *swapchain)
 {
-   const int mode = debug_get_option_g2_framegen();
+   const int mode = fg_mode();
    const bool usable = mode >= FG_REPEAT && info->imageArrayLayers == 1 && !info->flags &&
                        (info->presentMode == VK_PRESENT_MODE_FIFO_KHR ||
                         info->presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR ||
@@ -465,7 +530,7 @@ fg_make_interp(struct fg_swapchain *sc)
       .extent = sc->extent,
       .format = sc->format,
       .srgb = vk_format_is_srgb(sc->format),
-      .show_vectors = debug_get_option_g2_framegen() == FG_VECTORS,
+      .show_vectors = fg_mode() == FG_VECTORS,
    };
    sc->interp = panvk_g2_interp_create(&info);
    return sc->interp != NULL;
@@ -500,7 +565,7 @@ fg_make_objects(struct fg_swapchain *sc, uint32_t queue_family)
           t->CreateSemaphore(sc->device, &sem_info, NULL, &slot->drawn_real) != VK_SUCCESS)
          return false;
    }
-   return debug_get_option_g2_framegen() < FG_INTERPOLATE || fg_make_interp(sc);
+   return fg_mode() < FG_INTERPOLATE || fg_make_interp(sc);
 }
 
 static void
@@ -679,7 +744,7 @@ fg_generate(struct fg_swapchain *sc, VkQueue queue, const VkPresentInfoKHR *info
 
    if (sc->failed || sc->previous == UINT32_MAX || info->waitSemaphoreCount > 8 ||
        !sc->refresh_ns || sc->refresh_ns > FG_SLOWEST_REFRESH_NS ||
-       os_time_get_nano() < sc->break_end_ns)
+       os_time_get_nano() < sc->break_end_ns || sc->fast || sc->trying)
       return false;
    if (!sc->ready) {
       sc->ready = fg_make_objects(sc, vk_queue->queue_family_index);
@@ -783,6 +848,19 @@ fg_generate(struct fg_swapchain *sc, VkQueue queue, const VkPresentInfoKHR *info
    return true;
 }
 
+/* The application's own calls: how long the screen keeps it waiting. */
+static VKAPI_ATTR VkResult VKAPI_CALL
+fg_AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
+                    VkSemaphore semaphore, VkFence fence, uint32_t *index)
+{
+   const int64_t t0 = os_time_get_nano();
+   const VkResult result = real_AcquireNextImage(device, swapchain, timeout, semaphore, fence, index);
+   struct fg_swapchain *sc = fg_find(swapchain);
+   if (sc)
+      p_atomic_add(&sc->window_waiting_ns, os_time_get_nano() - t0);
+   return result;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 fg_QueuePresent(VkQueue queue, const VkPresentInfoKHR *info)
 {
@@ -810,13 +888,16 @@ fg_QueuePresent(VkQueue queue, const VkPresentInfoKHR *info)
       fg_watch_refresh(sc);
    const int64_t t0 = os_time_get_nano();
    fg_measure_interval(sc, t0);
+   fg_watch_room(sc, t0);
    if (!fg_generate(sc, queue, info, &result)) {
       if (sc->paced)
          fg_show_from(sc, NATIVE_WINDOW_TIMESTAMP_AUTO);
       result = real_QueuePresent(queue, info);
       sc->skipped++;
    }
-   sc->present_ns += os_time_get_nano() - t0;
+   const int64_t presenting_ns = os_time_get_nano() - t0;
+   sc->present_ns += presenting_ns;
+   sc->window_waiting_ns += presenting_ns;
    sc->frames++;
    if (result < 0)
       fg_retire(sc);
@@ -885,12 +966,12 @@ panvk_g2_framegen_hook_loader(const void *caller)
       {"vkCreateSwapchainKHR", fg_CreateSwapchain, (void **)&real_CreateSwapchain},
       {"vkDestroySwapchainKHR", fg_DestroySwapchain, (void **)&real_DestroySwapchain},
       {"vkGetSwapchainImagesKHR", NULL, (void **)&real_GetSwapchainImages},
-      {"vkAcquireNextImageKHR", NULL, (void **)&real_AcquireNextImage},
+      {"vkAcquireNextImageKHR", fg_AcquireNextImage, (void **)&real_AcquireNextImage},
       {"vkQueuePresentKHR", fg_QueuePresent, (void **)&real_QueuePresent},
       {"vkGetRefreshCycleDurationGOOGLE", NULL, (void **)&real_GetRefreshCycleDuration},
    };
 
-   if (debug_get_option_g2_framegen() <= FG_OFF)
+   if (fg_mode() <= FG_OFF)
       return;
    pthread_mutex_lock(&lock);
    if (done)
@@ -945,7 +1026,7 @@ panvk_g2_framegen_hook_loader(const void *caller)
    mprotect((void *)first, size, PROT_READ);
    done = true;
    mesa_logi("panvk framegen: hooked the loader at %p, mode %d", (void *)image.base,
-             (int)debug_get_option_g2_framegen());
+             fg_mode());
    goto out;
 
 missing:

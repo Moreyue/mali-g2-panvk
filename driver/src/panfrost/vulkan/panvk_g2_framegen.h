@@ -13,9 +13,14 @@
  * spare swapchain images, and at each vkQueuePresentKHR acquires one, draws a frame into it and
  * presents it ahead of the application's.
  *
- * PANVK_G2_FRAMEGEN (debug.mesa.panvk.g2.framegen), default 0: nothing is touched.
+ * PANVK_G2_FRAMEGEN (debug.mesa.panvk.g2.framegen), default 3 in TOTKDroid and 0 elsewhere:
+ *   0  nothing is touched
  *   1  the entry points are taken and presents counted, nothing else changes
  *   2  the previous frame is shown once more before each new one (pacing test)
+ *   3  a frame is made from the motion between the two
+ *   4  shows the motion vectors (test)
+ * An application that makes more than one frame in two refreshes by itself is left alone: the
+ * screen has no room for generated frames then.
  */
 void panvk_g2_framegen_hook_loader(const void *caller);
 

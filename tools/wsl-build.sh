@@ -31,6 +31,8 @@ git clean -fdq driver/src
 git checkout -q --detach $head
 if [ -s '$wout/driver.patch' ]; then git apply '$wout/driver.patch'; fi
 cd driver
+# panfrost_compile for v7 libpan shaders now and then aborts in list_validate; a rerun passes. Keep the core.
+mkdir -p /root/cores; sysctl -qw kernel.core_pattern=/root/cores/%e.%p.%t || true; ulimit -c unlimited
 ./build.sh /opt/android-ndk-r29 > '$wout/build.log' 2>&1 || { tail -40 '$wout/build.log'; exit 1; }
 cp build-android/libvulkan_panfrost.so '$wout/libvulkan_panfrost.so'
 if [ '$pkg' = --pkg ]; then

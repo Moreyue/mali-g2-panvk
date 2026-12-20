@@ -436,7 +436,7 @@ panvk_physical_device_finish(struct panvk_physical_device *device)
  * heap over an imported one. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_host_import, "PANVK_G2_HOST_IMPORT", -1)
 
-static bool
+bool
 panvk_process_is(const char *name)
 {
    /* The package name on Android, where getprogname() may still be app_process64. */
