@@ -81,6 +81,9 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 只依赖 uniform 却逐线程执行的指令：`python tools/analysis/uniops.py <panvk-bin 目录>`（下界）。原厂 VT 环里每个 pass 的计算任务：`vtcompute.py`（要本地的 `tools/work/vsnap290`）。按顶点数加权：`vsweight.py <prof 目录>`（chain295）。
 - 每队列 GPU 时间线（u_trace，exp202 起 kbase 可用，2.69 §95–96）：游戏里设 `debug.mesa.gpu.traces=print_csv`、`debug.mesa.gpu.tracefile=/data/user/0/<包名>/files/ut-%p.csv`、`debug.mesa.panvk.utrace.clone.mem.size=67108864`（流程见 `tools/device/chains/chain273.sh`）。render 结束事件 flags 第 28–29 位、barrier 结束事件 `sync_wait` 第 4–5 位是子队列号。链里用 awk 截 10 s 的区间文件，本地 `python tools/analysis/utrace_overlap.py <label>-iv.txt <fps>`。开追踪 fps 约低 14%、`GPU_ACTIVE` 每三角形约 +8%，只和同样开追踪的轮比。
 
+- 画面闪烁：平板上 `screenrecord --size 1704x1136 --bit-rate 40000000`，取回后 `python tools/flicker.py <录像> [截图目录] [条数]`，列出只在一帧里变了的块和整屏亮度突变，并存前后各两帧的小图。火焰、镜头切换、刚出现的文字也会被标出，要自己看图判断（2.69 §135）。
+- TOTKDroid 自带的诊断（经启动环境变量传入，见 `tools/device/chains/chain354.sh`、`chain356.sh`）：`LARECOMP_GPUPROF_AT=<帧>` 逐 pass 计时（每个 pass 之间等 GPU 跑空，只能比同一个 pass，不能相加当整帧），用 `python tools/totk_gpuprof.py 名字=<日志> ...` 汇总；`LARECOMP_DEBUG_FRAME=<帧>` 加 `LARECOMP_DEBUG_RT=<序号>` 把每个 pass 的渲染目标存成 PNG；`LARECOMP_SAVE_MSL=1` 存 GLSL；`LARECOMP_VK_NO_PIPELINE_CACHE=1`、`LARECOMP_VK_NO_SPIRV_CACHE=1` 模拟第一次运行，不用删缓存文件。
+
 ## 属性名
 
 环境变量名转小写、`_` 换成 `.`、加 `debug.mesa.` 前缀：`PAN_G2_ISEL` → `debug.mesa.pan.g2.isel`，`PANVK_G2_HSR` → `debug.mesa.panvk.g2.hsr`。设置用 `adb shell su -c 'setprop ...'`，空字符串表示恢复默认。
