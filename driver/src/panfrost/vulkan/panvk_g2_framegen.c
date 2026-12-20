@@ -362,8 +362,11 @@ fg_watch_room(struct fg_swapchain *sc, int64_t now)
    } else if (sc->trying) {
       sc->trying = false;
       sc->limited_end_ns = now + FG_LIMITED_NS;
+      mesa_logi("panvk framegen: no faster alone (%.0f frames/s), generating again",
+                FG_WINDOW * 1e9 / time);
    } else if (now >= sc->limited_end_ns && waiting && time * 20 < two * 21) {
       sc->trying = true;
+      mesa_logi("panvk framegen: the application waits for images, trying without generation");
    }
 }
 

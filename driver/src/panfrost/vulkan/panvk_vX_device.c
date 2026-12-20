@@ -16,6 +16,7 @@
 #include "drm-uapi/panthor_drm.h"
 
 #include "vk_cmd_enqueue_entrypoints.h"
+#include "panvk_g2_rec.h"
 #include "vk_common_entrypoints.h"
 #include "vk_drm_syncobj.h"
 #include "kmod/kbase_kmod.h"
@@ -865,6 +866,8 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
 #if PAN_ARCH == 15
    panvk_per_arch(device_init_fsprof)(device);
 #endif
+   if (PAN_ARCH == 15)
+      panvk_g2_rec_init(device);
    *pDevice = panvk_device_to_handle(device);
    if (PAN_ARCH == 15)
       panvk_g2_trace("device ready");
@@ -927,6 +930,7 @@ panvk_per_arch(destroy_device)(struct panvk_device *device,
    if (!device)
       return;
 
+   panvk_g2_rec_finish(device);
    panvk_per_arch(utrace_context_fini)(device);
 
    vk_foreach_queue_safe(queue, &device->vk)

@@ -127,6 +127,9 @@ struct panvk_device {
 
    struct vk_device_dispatch_table cmd_dispatch;
 
+   /* PANVK_G2_RECORD_THREAD, NULL without it. */
+   struct panvk_g2_rec *g2_rec;
+
    struct panvk_precomp_cache *precomp_cache;
 
    struct {

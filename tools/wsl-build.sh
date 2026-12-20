@@ -35,6 +35,8 @@ cd driver
 mkdir -p /root/cores; sysctl -qw kernel.core_pattern=/root/cores/%e.%p.%t || true; ulimit -c unlimited
 ./build.sh /opt/android-ndk-r29 > '$wout/build.log' 2>&1 || { tail -40 '$wout/build.log'; exit 1; }
 cp build-android/libvulkan_panfrost.so '$wout/libvulkan_panfrost.so'
+# with symbols, for tools/cpuprof_syms.py --so; the last 8 builds
+mkdir -p /root/syms; cp build-android/src/panfrost/vulkan/libvulkan_panfrost.so /root/syms/$label.so; ls -t /root/syms/*.so | tail -n +9 | xargs -r rm -f
 if [ '$pkg' = --pkg ]; then
    python3 android/package.py build-android/libvulkan_panfrost.so '$wout' '$label'
 fi

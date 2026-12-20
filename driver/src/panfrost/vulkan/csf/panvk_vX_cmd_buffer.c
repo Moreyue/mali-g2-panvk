@@ -32,6 +32,7 @@
 #include "panvk_tracepoints.h"
 #include "panvk_utrace.h"
 #include "panvk_g2_trace.h"
+#include "panvk_g2_rec.h"
 #include "panvk_g2_track.h"
 
 #include "pan_desc.h"
@@ -2404,8 +2405,14 @@ panvk_create_cmdbuf(struct vk_command_pool *vk_pool, VkCommandBufferLevel level,
    if (!cmdbuf)
       return panvk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
 
-   VkResult result = vk_command_buffer_init(
-      &pool->vk, &cmdbuf->vk, &panvk_per_arch(cmd_buffer_ops), level);
+   VkResult result = vk_command_buffer_init_with_params(
+      &cmdbuf->vk, &(struct vk_command_buffer_init_params){
+                      .pool = &pool->vk,
+                      .ops = &panvk_per_arch(cmd_buffer_ops),
+                      .level = level,
+                      .needs_cmd_queue = level == VK_COMMAND_BUFFER_LEVEL_PRIMARY &&
+                                         panvk_g2_rec_enabled(device),
+                   });
    if (result != VK_SUCCESS) {
       vk_free(&device->vk.alloc, cmdbuf);
       return result;

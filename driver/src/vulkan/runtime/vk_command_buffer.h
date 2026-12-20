@@ -29,6 +29,7 @@
 #include "vk_log.h"
 #include "vk_meta_object_list.h"
 #include "vk_object.h"
+#include "c11/threads.h"
 #include "util/list.h"
 #include "util/u_dynarray.h"
 
@@ -122,6 +123,33 @@ struct vk_command_buffer {
    /** Command list for emulated secondary command buffers */
    struct vk_cmd_queue cmd_queue;
 
+   /**
+    * Commands of a primary command buffer put in cmd_queue by the
+    * vk_cmd_enqueue_if_deferred_Cmd* entrypoints, for the driver to execute
+    * later with vk_cmd_queue_execute_range().  The driver owns the policy.
+    */
+   struct {
+      /** Commands go to the queue. */
+      bool active;
+
+      /** The thread that executes the queue, whose own calls are not queued
+       * (they come from helpers that use the device's dispatch table).
+       */
+      thrd_t executor;
+      bool has_executor;
+
+      /** Commands queued since the last call of full(). */
+      uint32_t count;
+      uint32_t chunk;
+      void (*full)(struct vk_command_buffer *cmd_buffer);
+
+      /** The last command handed over, and the last one executed; NULL for none. */
+      struct vk_cmd_queue_entry *handed, *executed;
+
+      /** Parts of the queue handed over and not executed yet. */
+      uint32_t pending;
+   } deferred;
+
    /** Object list for meta objects */
    struct vk_meta_object_list meta_objects;
 
@@ -193,6 +221,23 @@ struct vk_command_buffer {
 
 VK_DEFINE_HANDLE_CASTS(vk_command_buffer, base, VkCommandBuffer,
                        VK_OBJECT_TYPE_COMMAND_BUFFER)
+
+static inline bool
+vk_command_buffer_is_deferring(const struct vk_command_buffer *cmd_buffer)
+{
+   return cmd_buffer->deferred.active &&
+          !(cmd_buffer->deferred.has_executor &&
+            thrd_equal(thrd_current(), cmd_buffer->deferred.executor));
+}
+
+/** A command went to the queue. */
+static inline void
+vk_command_buffer_deferred(struct vk_command_buffer *cmd_buffer)
+{
+   if (++cmd_buffer->deferred.count >= cmd_buffer->deferred.chunk &&
+       cmd_buffer->deferred.full)
+      cmd_buffer->deferred.full(cmd_buffer);
+}
 
 struct vk_command_buffer_init_params {
    struct vk_command_pool *pool;

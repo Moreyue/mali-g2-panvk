@@ -200,6 +200,15 @@ void vk_cmd_queue_execute(struct vk_cmd_queue *queue,
                           VkCommandBuffer commandBuffer,
                           const struct vk_device_dispatch_table *disp);
 
+/* Executes the commands after first (from the start of the queue if it is NULL) up to and
+ * including last. Another thread may add commands behind last at the same time.
+ */
+void vk_cmd_queue_execute_range(struct vk_cmd_queue *queue,
+                                struct vk_cmd_queue_entry *first,
+                                struct vk_cmd_queue_entry *last,
+                                VkCommandBuffer commandBuffer,
+                                const struct vk_device_dispatch_table *disp);
+
 #ifdef __cplusplus
 }
 #endif
@@ -436,12 +445,11 @@ vk_free_queue(struct vk_cmd_queue *queue)
    linear_free_context(queue->ctx);
 }
 
-void
-vk_cmd_queue_execute(struct vk_cmd_queue *queue,
-                     VkCommandBuffer commandBuffer,
-                     const struct vk_device_dispatch_table *disp)
+static void
+vk_cmd_queue_execute_entry(struct vk_cmd_queue_entry *cmd,
+                           VkCommandBuffer commandBuffer,
+                           const struct vk_device_dispatch_table *disp)
 {
-   list_for_each_entry(struct vk_cmd_queue_entry, cmd, &queue->cmds, cmd_link) {
       switch (cmd->type) {
 % for c in commands:
 % if c.guard is not None:
@@ -460,7 +468,32 @@ vk_cmd_queue_execute(struct vk_cmd_queue *queue,
 % endfor
       default: UNREACHABLE("Unsupported command");
       }
-   }
+}
+
+void
+vk_cmd_queue_execute(struct vk_cmd_queue *queue,
+                     VkCommandBuffer commandBuffer,
+                     const struct vk_device_dispatch_table *disp)
+{
+   list_for_each_entry(struct vk_cmd_queue_entry, cmd, &queue->cmds, cmd_link)
+      vk_cmd_queue_execute_entry(cmd, commandBuffer, disp);
+}
+
+void
+vk_cmd_queue_execute_range(struct vk_cmd_queue *queue,
+                           struct vk_cmd_queue_entry *first,
+                           struct vk_cmd_queue_entry *last,
+                           VkCommandBuffer commandBuffer,
+                           const struct vk_device_dispatch_table *disp)
+{
+   struct list_head *link = first ? &first->cmd_link : &queue->cmds;
+   struct vk_cmd_queue_entry *cmd;
+
+   do {
+      link = link->next;
+      cmd = list_entry(link, struct vk_cmd_queue_entry, cmd_link);
+      vk_cmd_queue_execute_entry(cmd, commandBuffer, disp);
+   } while (cmd != last);
 }
 
 % for c in commands:
@@ -507,6 +540,22 @@ vk_cmd_enqueue_unless_primary_${c.name}(${c.decl_params()})
       disp->${c.name}(${c.call_params()});
    } else {
       vk_cmd_enqueue_${c.name}(${c.call_params()});
+   }
+}
+
+VKAPI_ATTR void VKAPI_CALL
+vk_cmd_enqueue_if_deferred_${c.name}(${c.decl_params()})
+{
+   VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
+
+   if (vk_command_buffer_is_deferring(cmd_buffer)) {
+      vk_cmd_enqueue_${c.name}(${c.call_params()});
+      vk_command_buffer_deferred(cmd_buffer);
+   } else {
+      const struct vk_device_dispatch_table *disp =
+         cmd_buffer->base.device->command_dispatch_table;
+
+      disp->${c.name}(${c.call_params()});
    }
 }
 % if c.guard is not None:

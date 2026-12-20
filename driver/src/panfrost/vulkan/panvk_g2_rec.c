@@ -1,0 +1,460 @@
+/*
+ * Copyright 2026 mali-g2-project
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "panvk_g2_rec.h"
+#include "panvk_device.h"
+
+#include <sched.h>
+#include <stdio.h>
+
+#include "c11/threads.h"
+#include "util/log.h"
+#include "util/os_time.h"
+#include "util/u_atomic.h"
+#include "util/u_debug.h"
+#include "util/u_thread.h"
+#include "util/macros.h"
+
+#include "vk_cmd_enqueue_entrypoints.h"
+#include "vk_command_buffer.h"
+#include "vk_common_entrypoints.h"
+#include "vk_queue.h"
+
+DEBUG_GET_ONCE_NUM_OPTION(g2_record_thread, "PANVK_G2_RECORD_THREAD", 0)
+
+/* Commands handed to the worker at a time: few enough for it to start early, enough for the hand
+ * over not to count. */
+#define REC_CHUNK 192
+#define REC_JOBS  1024 /* a power of two */
+
+enum {
+   REC_SAME_THREAD = 1,
+   REC_WORKER = 2,
+   REC_STATS = 4,
+};
+
+struct rec_job {
+   struct vk_command_buffer *cmd;
+   /* Execute up to and including this one, NULL for nothing. */
+   struct vk_cmd_queue_entry *last;
+   bool end;
+};
+
+/* Calls that may take away what commands not executed yet refer to. */
+enum rec_call {
+   REC_CALL_BEGIN,
+   REC_CALL_RESET,
+   REC_CALL_DESTROY,
+   REC_CALL_FREE_SETS,
+   REC_CALL_UPDATE,
+   REC_CALL_COUNT,
+};
+
+struct panvk_g2_rec {
+   unsigned mode;
+   /* The device's table before the functions here went into it. */
+   struct vk_device_dispatch_table real;
+
+   thrd_t thread;
+   bool running;
+   mtx_t lock;
+   cnd_t work, done;
+   bool worker_sleeps, stop;
+   unsigned waiters;
+   struct rec_job jobs[REC_JOBS];
+   /* Jobs taken and added so far, under the lock. outstanding is read without it. */
+   uint32_t tail, head;
+   uint32_t outstanding;
+
+   struct {
+      uint64_t commands, jobs, submits, execute_ns, submit_wait_ns, call_wait_ns;
+      uint64_t calls[REC_CALL_COUNT], calls_waited[REC_CALL_COUNT];
+      int64_t since_ns;
+   } stats;
+};
+
+bool
+panvk_g2_rec_enabled(const struct panvk_device *dev)
+{
+   return dev->g2_rec != NULL;
+}
+
+static struct panvk_g2_rec *
+rec_of(VkDevice device)
+{
+   VK_FROM_HANDLE(panvk_device, dev, device);
+   return dev->g2_rec;
+}
+
+static void
+rec_execute(struct panvk_g2_rec *rec, const struct rec_job *job)
+{
+   struct vk_command_buffer *cmd = job->cmd;
+   const VkCommandBuffer handle = vk_command_buffer_to_handle(cmd);
+
+   if (job->last) {
+      vk_cmd_queue_execute_range(&cmd->cmd_queue, cmd->deferred.executed, job->last, handle,
+                                 &rec->real);
+      cmd->deferred.executed = job->last;
+   }
+   if (job->end)
+      rec->real.EndCommandBuffer(handle);
+}
+
+static int
+rec_thread(void *data)
+{
+   struct panvk_g2_rec *rec = data;
+
+   u_thread_setname("panvk-record");
+   mtx_lock(&rec->lock);
+   while (true) {
+      while (rec->tail == rec->head && !rec->stop) {
+         rec->worker_sleeps = true;
+         cnd_wait(&rec->work, &rec->lock);
+         rec->worker_sleeps = false;
+      }
+      if (rec->tail == rec->head)
+         break;
+      const struct rec_job job = rec->jobs[rec->tail % REC_JOBS];
+      mtx_unlock(&rec->lock);
+
+      const int64_t t0 = rec->mode & REC_STATS ? os_time_get_nano() : 0;
+      rec_execute(rec, &job);
+      if (rec->mode & REC_STATS)
+         rec->stats.execute_ns += os_time_get_nano() - t0;
+
+      mtx_lock(&rec->lock);
+      rec->tail++;
+      job.cmd->deferred.pending--;
+      p_atomic_set(&rec->outstanding, rec->head - rec->tail);
+      if (rec->waiters)
+         cnd_broadcast(&rec->done);
+   }
+   mtx_unlock(&rec->lock);
+   return 0;
+}
+
+static void
+rec_push(struct panvk_g2_rec *rec, struct vk_command_buffer *cmd, bool end)
+{
+   struct vk_cmd_queue *queue = &cmd->cmd_queue;
+   struct rec_job job = {.cmd = cmd, .end = end};
+
+   /* Nothing new is added once the command buffer has an error. */
+   if (!list_is_empty(&queue->cmds))
+      job.last = list_last_entry(&queue->cmds, struct vk_cmd_queue_entry, cmd_link);
+   if (job.last == cmd->deferred.handed)
+      job.last = NULL;
+   else
+      cmd->deferred.handed = job.last;
+   rec->stats.commands += cmd->deferred.count;
+   rec->stats.jobs++;
+   cmd->deferred.count = 0;
+   if (!job.last && !end)
+      return;
+
+   mtx_lock(&rec->lock);
+   while (rec->head - rec->tail == REC_JOBS) {
+      rec->waiters++;
+      cnd_wait(&rec->done, &rec->lock);
+      rec->waiters--;
+   }
+   rec->jobs[rec->head++ % REC_JOBS] = job;
+   cmd->deferred.pending++;
+   p_atomic_set(&rec->outstanding, rec->head - rec->tail);
+   const bool wake = rec->worker_sleeps;
+   mtx_unlock(&rec->lock);
+   if (wake)
+      cnd_signal(&rec->work);
+}
+
+static void
+rec_full(struct vk_command_buffer *cmd)
+{
+   rec_push(container_of(cmd->base.device, struct panvk_device, vk)->g2_rec, cmd, false);
+}
+
+/* Waits until the worker has nothing left to do, or nothing of one command buffer. */
+static void
+rec_wait(struct panvk_g2_rec *rec, const struct vk_command_buffer *cmd, uint64_t *waited_ns)
+{
+   if (!p_atomic_read(&rec->outstanding))
+      return;
+   const int64_t t0 = os_time_get_nano();
+   mtx_lock(&rec->lock);
+   const uint32_t until = rec->head;
+   while (cmd ? cmd->deferred.pending : (int32_t)(until - rec->tail) > 0) {
+      rec->waiters++;
+      cnd_wait(&rec->done, &rec->lock);
+      rec->waiters--;
+   }
+   mtx_unlock(&rec->lock);
+   *waited_ns += os_time_get_nano() - t0;
+}
+
+static void
+rec_before(struct panvk_g2_rec *rec, enum rec_call call)
+{
+   rec->stats.calls[call]++;
+   if (!p_atomic_read(&rec->outstanding))
+      return;
+   /* The worker itself frees things of its own while it executes. */
+   if (rec->running && thrd_equal(thrd_current(), rec->thread))
+      return;
+   rec->stats.calls_waited[call]++;
+   rec_wait(rec, NULL, &rec->stats.call_wait_ns);
+}
+
+static void
+rec_report(struct panvk_g2_rec *rec)
+{
+   if (++rec->stats.submits < 1000)
+      return;
+   const int64_t now = os_time_get_nano();
+   const double n = rec->stats.submits;
+   mesa_logi("panvk record: %.1f s, per submission %.0f commands in %.1f jobs, executing %.1f us, "
+             "submission waited %.1f us, other calls %.1f us; calls (and waits) a submission: "
+             "begin %.1f (%.1f), reset %.1f (%.1f), destroy %.1f (%.1f), free sets %.1f (%.1f), "
+             "update sets %.1f", rec->stats.since_ns ? (now - rec->stats.since_ns) / 1e9 : 0.0,
+             rec->stats.commands / n, rec->stats.jobs / n, rec->stats.execute_ns / 1e3 / n,
+             rec->stats.submit_wait_ns / 1e3 / n, rec->stats.call_wait_ns / 1e3 / n,
+             rec->stats.calls[REC_CALL_BEGIN] / n, rec->stats.calls_waited[REC_CALL_BEGIN] / n,
+             rec->stats.calls[REC_CALL_RESET] / n, rec->stats.calls_waited[REC_CALL_RESET] / n,
+             rec->stats.calls[REC_CALL_DESTROY] / n, rec->stats.calls_waited[REC_CALL_DESTROY] / n,
+             rec->stats.calls[REC_CALL_FREE_SETS] / n,
+             rec->stats.calls_waited[REC_CALL_FREE_SETS] / n, rec->stats.calls[REC_CALL_UPDATE] / n);
+   memset(&rec->stats, 0, sizeof(rec->stats));
+   rec->stats.since_ns = now;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+rec_BeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBeginInfo *info)
+{
+   VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+   struct panvk_g2_rec *rec = container_of(cmd->base.device, struct panvk_device, vk)->g2_rec;
+
+   /* Beginning resets, and gives memory back to a pool other command buffers take theirs from. */
+   rec_before(rec, REC_CALL_BEGIN);
+   cmd->deferred.active = false;
+   const VkResult result = rec->real.BeginCommandBuffer(commandBuffer, info);
+   if (result != VK_SUCCESS || cmd->level != VK_COMMAND_BUFFER_LEVEL_PRIMARY || !cmd->cmd_queue.ctx)
+      return result;
+
+   cmd->deferred.count = 0;
+   cmd->deferred.chunk = REC_CHUNK;
+   cmd->deferred.full = rec->mode & REC_WORKER ? rec_full : NULL;
+   cmd->deferred.has_executor = rec->running;
+   cmd->deferred.executor = rec->thread;
+   cmd->deferred.handed = cmd->deferred.executed = NULL;
+   cmd->deferred.active = true;
+   return VK_SUCCESS;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+rec_EndCommandBuffer(VkCommandBuffer commandBuffer)
+{
+   VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+   struct panvk_g2_rec *rec = container_of(cmd->base.device, struct panvk_device, vk)->g2_rec;
+
+   if (!cmd->deferred.active)
+      return rec->real.EndCommandBuffer(commandBuffer);
+   if (rec->mode & REC_WORKER) {
+      rec_push(rec, cmd, true);
+      /* An error later on is reported by the submission. */
+      return vk_command_buffer_get_record_result(cmd);
+   }
+   cmd->deferred.active = false;
+   rec->stats.commands += cmd->deferred.count;
+   const int64_t t0 = os_time_get_nano();
+   vk_cmd_queue_execute(&cmd->cmd_queue, commandBuffer, &rec->real);
+   rec->stats.execute_ns += os_time_get_nano() - t0;
+   return rec->real.EndCommandBuffer(commandBuffer);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+rec_QueueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits, VkFence fence)
+{
+   VK_FROM_HANDLE(vk_queue, vk_queue, queue);
+   struct panvk_g2_rec *rec = container_of(vk_queue->base.device, struct panvk_device, vk)->g2_rec;
+
+   for (uint32_t i = 0; i < count; i++) {
+      for (uint32_t j = 0; j < submits[i].commandBufferInfoCount; j++) {
+         VK_FROM_HANDLE(vk_command_buffer, cmd,
+                        submits[i].pCommandBufferInfos[j].commandBuffer);
+         if (!cmd->deferred.active)
+            continue;
+         rec_wait(rec, cmd, &rec->stats.submit_wait_ns);
+         const VkResult result = vk_command_buffer_get_record_result(cmd);
+         if (result != VK_SUCCESS)
+            return result;
+      }
+   }
+   if (rec->mode & REC_STATS)
+      rec_report(rec);
+   return rec->real.QueueSubmit2(queue, count, submits, fence);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+rec_ResetCommandBuffer(VkCommandBuffer commandBuffer, VkCommandBufferResetFlags flags)
+{
+   VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
+   struct panvk_g2_rec *rec = container_of(cmd->base.device, struct panvk_device, vk)->g2_rec;
+
+   rec_before(rec, REC_CALL_RESET);
+   cmd->deferred.active = false;
+   return rec->real.ResetCommandBuffer(commandBuffer, flags);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+rec_UpdateDescriptorSets(VkDevice device, uint32_t write_count, const VkWriteDescriptorSet *writes,
+                         uint32_t copy_count, const VkCopyDescriptorSet *copies)
+{
+   struct panvk_g2_rec *rec = rec_of(device);
+   rec->stats.calls[REC_CALL_UPDATE]++;
+   rec->real.UpdateDescriptorSets(device, write_count, writes, copy_count, copies);
+}
+
+/* Functions that only have to wait first: return type, name, kind, parameters, arguments. */
+#define REC_WAITING(X)                                                                             \
+   X(VkResult, ResetCommandPool, RESET,                                                            \
+     (VkDevice device, VkCommandPool pool, VkCommandPoolResetFlags flags), (device, pool, flags))  \
+   X(void, TrimCommandPool, RESET,                                                                 \
+     (VkDevice device, VkCommandPool pool, VkCommandPoolTrimFlags flags), (device, pool, flags))   \
+   X(void, FreeCommandBuffers, RESET,                                                              \
+     (VkDevice device, VkCommandPool pool, uint32_t n, const VkCommandBuffer *cmds),               \
+     (device, pool, n, cmds))                                                                      \
+   X(VkResult, ResetDescriptorPool, FREE_SETS,                                                     \
+     (VkDevice device, VkDescriptorPool pool, VkDescriptorPoolResetFlags flags),                   \
+     (device, pool, flags))                                                                        \
+   X(VkResult, FreeDescriptorSets, FREE_SETS,                                                      \
+     (VkDevice device, VkDescriptorPool pool, uint32_t n, const VkDescriptorSet *sets),            \
+     (device, pool, n, sets))                                                                      \
+   X(void, FreeMemory, DESTROY,                                                                    \
+     (VkDevice device, VkDeviceMemory x, const VkAllocationCallbacks *alloc), (device, x, alloc))  \
+   REC_DESTROY(X, CommandPool)                                                                     \
+   REC_DESTROY(X, DescriptorPool)                                                                  \
+   REC_DESTROY(X, Buffer)                                                                          \
+   REC_DESTROY(X, BufferView)                                                                      \
+   REC_DESTROY(X, Image)                                                                           \
+   REC_DESTROY(X, ImageView)                                                                       \
+   REC_DESTROY(X, Sampler)                                                                         \
+   REC_DESTROY(X, Pipeline)                                                                        \
+   REC_DESTROY(X, RenderPass)                                                                      \
+   REC_DESTROY(X, Framebuffer)                                                                     \
+   REC_DESTROY(X, QueryPool)                                                                       \
+   REC_DESTROY(X, Event)
+#define REC_DESTROY(X, type)                                                                       \
+   X(void, Destroy##type, DESTROY,                                                                 \
+     (VkDevice device, Vk##type x, const VkAllocationCallbacks *alloc), (device, x, alloc))
+
+#define REC_DEFINE(ret, name, kind, params, args)                                                  \
+   static VKAPI_ATTR ret VKAPI_CALL rec_##name params                                              \
+   {                                                                                               \
+      struct panvk_g2_rec *rec = rec_of(device);                                                   \
+      rec_before(rec, REC_CALL_##kind);                                                            \
+      return rec->real.name args;                                                                  \
+   }
+REC_WAITING(REC_DEFINE)
+
+/* The worker may run on every core but the slowest kind: its creator may have tied itself, and what
+ * it starts, to some. */
+static void
+rec_use_fast_cores(void)
+{
+#ifdef __linux__
+   long khz[64] = {0}, slowest = 0, fastest = 0;
+   cpu_set_t set;
+   CPU_ZERO(&set);
+   for (unsigned i = 0; i < ARRAY_SIZE(khz); i++) {
+      char path[96];
+      snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%u/cpufreq/cpuinfo_max_freq", i);
+      FILE *f = fopen(path, "re");
+      if (!f)
+         break;
+      if (fscanf(f, "%ld", &khz[i]) != 1)
+         khz[i] = 0;
+      fclose(f);
+      slowest = slowest ? MIN2(slowest, khz[i]) : khz[i];
+      fastest = MAX2(fastest, khz[i]);
+   }
+   for (unsigned i = 0; i < ARRAY_SIZE(khz); i++)
+      if (khz[i] && (khz[i] > slowest || slowest == fastest))
+         CPU_SET(i, &set);
+   if (CPU_COUNT(&set))
+      sched_setaffinity(0, sizeof(set), &set);
+#endif
+}
+
+static int
+rec_start(void *data)
+{
+   rec_use_fast_cores();
+   return rec_thread(data);
+}
+
+void
+panvk_g2_rec_init(struct panvk_device *dev)
+{
+   const unsigned mode = debug_get_option_g2_record_thread();
+   if (!(mode & (REC_SAME_THREAD | REC_WORKER)))
+      return;
+
+   struct panvk_g2_rec *rec = calloc(1, sizeof(*rec));
+   if (!rec)
+      return;
+   rec->mode = mode;
+   rec->real = dev->vk.dispatch_table;
+   mtx_init(&rec->lock, mtx_plain);
+   cnd_init(&rec->work);
+   cnd_init(&rec->done);
+   if (mode & REC_WORKER) {
+      rec->running = u_thread_create(&rec->thread, rec_start, rec) == thrd_success;
+      if (!rec->running) {
+         mesa_logw("panvk record: no thread, recording on the application's");
+         cnd_destroy(&rec->done);
+         cnd_destroy(&rec->work);
+         mtx_destroy(&rec->lock);
+         free(rec);
+         return;
+      }
+   }
+
+   dev->cmd_dispatch = rec->real;
+   struct vk_device_dispatch_table *t = &dev->vk.dispatch_table;
+   vk_device_dispatch_table_from_entrypoints(t, &vk_cmd_enqueue_if_deferred_device_entrypoints,
+                                             true);
+   t->BeginCommandBuffer = rec_BeginCommandBuffer;
+   t->EndCommandBuffer = rec_EndCommandBuffer;
+   t->ResetCommandBuffer = rec_ResetCommandBuffer;
+   t->QueueSubmit2 = rec_QueueSubmit2;
+   t->UpdateDescriptorSets = rec_UpdateDescriptorSets;
+#define REC_SET(ret, name, kind, params, args) t->name = rec_##name;
+   REC_WAITING(REC_SET)
+   dev->g2_rec = rec;
+   mesa_logi("panvk record: command buffers are recorded %s",
+             mode & REC_WORKER ? "on the driver's thread" : "at their end");
+}
+
+void
+panvk_g2_rec_finish(struct panvk_device *dev)
+{
+   struct panvk_g2_rec *rec = dev->g2_rec;
+   if (!rec)
+      return;
+   if (rec->running) {
+      mtx_lock(&rec->lock);
+      rec->stop = true;
+      cnd_signal(&rec->work);
+      mtx_unlock(&rec->lock);
+      thrd_join(rec->thread, NULL);
+   }
+   dev->vk.dispatch_table = rec->real;
+   cnd_destroy(&rec->done);
+   cnd_destroy(&rec->work);
+   mtx_destroy(&rec->lock);
+   dev->g2_rec = NULL;
+   free(rec);
+}
