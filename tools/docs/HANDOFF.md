@@ -49,11 +49,11 @@ Policy marker: biblioklept
 
 **驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78），exp209 的五项（`FINISH_NOFLUSH`、`PROMO_REUSE`、`IDVS_STORE_POS`、`UBO_PUSH=23`、`PAN_G2_ISEL=3899647`，§108、§109，每三角形 `GPU_ACTIVE` −1.5 到 −1.9%），exp221 的 varying 打包加长顶点 shader 提前着色（`PAN_G2_LINK_VARY=2`、`PANVK_G2_EARLY_VS=8192`，§125、§126，每三角形 `GPU_ACTIVE` TOTK −2.0%、LOR −4.0%），exp236 的 `PANVK_G2_VT_TRACK=2`（顶点队列只在碰到前面写过的内存时才等，§132，TOTK 238.74 MHz 每三角形 −4.1%、+7.6% fps，LOR 不变）。
 
-**平板上的驱动**：`drv/` 下每个 18 MB；当前推荐 exp250（`20f175ad52a5e39c79eff230e830790f`）；exp220 会让 LOR 崩，不要用。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。TOTKDroid 的驱动槽（应用外部目录 `files/drivers`，只放一个包）2026-12-19 换成 exp250，原来的包在 `/data/local/tmp/mali-g2/totk-driver-before`。Eden（`com.miHoYo.Yuanshen.nightly`）的驱动槽 2026-12-20 换成 exp252，原来的驱动和配置在 `/data/local/tmp/mali-g2/eden-before`。TOTK 的测试存档（`slot_00`）留底在 `/data/local/tmp/mali-g2/totk-save-1219`。
+**平板上的驱动**：`drv/` 下每个 18 MB；当前推荐 exp250（`20f175ad52a5e39c79eff230e830790f`）；exp220 会让 LOR 崩，不要用。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。TOTKDroid 的驱动槽（应用外部目录 `files/drivers`，只放一个包）2026-12-19 换成 exp250，原来的包在 `/data/local/tmp/mali-g2/totk-driver-before`。Eden（`com.miHoYo.Yuanshen.nightly`）试过 exp252，已换回用户原来的 `test62`；exp252 的包留在它的驱动列表里。TOTK 的测试存档（`slot_00`）留底在 `/data/local/tmp/mali-g2/totk-save-1219`。
 
 ## 2. 下一步
 
-0. exp252 的验证（平板空闲时）：chain368（UBO 测试、回归、LOR），chain369（TOTK 转视角的代价），chain370（再找单帧 glitch）。都通过后 exp252 才换成推荐驱动，并装进 TOTKDroid 的槽。另有一件没有定论：用户在 Eden 对照途中报告黑屏（§136），先问清是载入时的黑底还是面板真的黑了。
+0. exp252 的验证（平板空闲时）：chain368（UBO 测试、回归、LOR），chain369（TOTK 转视角的代价），chain370（再找单帧 glitch）。都通过后 exp252 才换成推荐驱动，并装进 TOTKDroid 的槽。Eden 对照途中的黑屏已查清，是原厂驱动画不出那个游戏，和我们的驱动无关（§136）。
 1. 目标（原厂的 150%–200%）：TOTK 世界里已超过（默认设置站着约 8.2 倍，转视角约 5.2 倍）。标题场景默认设置是 1.29 倍，卡在应用给剧情定的 30 fps；去掉这个限制是 2.67 倍，但 TOTK 剧情里有些动画按帧数走，超过 30 fps 会快放，所以驱动不要替应用关掉它。用户 2026-12-19 决定保持 30，这一条不再做。生成的帧不算在这些倍数里。补帧可以继续做的：实测延迟；系统限帧时的重试更短；快速转镜头时人物轮廓和火苗边缘的误差；装着 0.5.8-beta 时重测。
 2. 应用升级后重新确认导入仍然自动打开（日志里要有 `guest heap imported … 2144 MB`）。
 3. GPU 侧剩余差距每千三角形约 1,100 周期，同频下 3.5%–4.5%（§132），现在不影响 TOTK 的实际帧率；只有在不限帧或更重的场景受 GPU 限制时才值得做。已估价、不做的：
