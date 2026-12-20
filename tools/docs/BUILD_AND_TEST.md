@@ -77,6 +77,9 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 主机回放：WSL clone 里 `ninja -C driver/build-host && python3 tools/build_helpers.py`（先把改动同步过去），然后 `tools/build/bin/replay_nir <nir> /root/o.bin`。`BIFROST_MESA_DEBUG=shaderdb` 打统计行（静态计数以它为准），`=shaders` 打 IR 和反汇编；编译器开关用环境变量（`PAN_G2_ISEL=...`）。TOTK 语料在 `tools/work/lor-if104/sgtotk/nir`（155 个片元、2 个顶点），SPIR-V 在 `sgtotk/spv`。`MALI_G2_REPLAY_MEDIUMP=1` 把 32 位浮点 ALU 都改成 16 位，用来查编码。
 - 从平板取二进制文件用 `adb exec-out 'su -c "cat ..."' > 文件`；`adb shell cat` 走终端，会把 `\n` 改成 `\r\n`。
 - v15 二进制反汇编：`python tools/v15_disasm.py <文件或目录> [最少字数]`。
+- 统计溢出：`python tools/spillscan.py <panvk-bin 目录> [个数]`，列出 `LOAD` / `STORE` 最多的二进制。
+- 按 pass 比较 GPU 时间：应用加 `LARECOMP_GPUPROF_AT=<帧>`，再 `python tools/totk_passes.py -n 30 vendor=<日志> ours=<日志>`。
+- TOTK 户外存档：`python tools/totk_savepos.py`（用法见文件头），只改副本，应用用 `LARECOMP_SAVE_DIR=<目录>` 读。chain372 是完整的例子。
 - 原厂对同一个 shader 编出的机器码：用 `BUFBENCH_DUMP` 取原厂的 pipeline cache，再跑 `python tools/analysis/mbs.py <cache.bin>`；我们的 cache 也能读。游戏里的原厂 shader 用 `tools/analysis/vshader.py`（数据在 `tools/work/vsnap290`）。
 - 锁频下每三角形 `GPU_ACTIVE` 差距的拆分：`tools/analysis/gapsplit.py`；单次 `counter_percore` 抓取按某个计数器归一：`cnt1.py`；片元 shader 里属性单元消息的粗略排名：`attrsrc.py <prof 目录>`（静态条数 × 线程数，循环只算一次，没走的分支也算）。
 - 只依赖 uniform 却逐线程执行的指令：`python tools/analysis/uniops.py <panvk-bin 目录>`（下界）。原厂 VT 环里每个 pass 的计算任务：`vtcompute.py`（要本地的 `tools/work/vsnap290`）。按顶点数加权：`vsweight.py <prof 目录>`（chain295）。
