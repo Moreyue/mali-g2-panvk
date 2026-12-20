@@ -7,6 +7,7 @@
 #   libvulkan_panfrost.so to tools/work/builds/<label>/. With --pkg it also packages a ZIP
 #   (the label must be new, or the app keeps the old driver) into the same folder.
 #   REV=<commit> builds that commit as is, without the working-tree diff.
+#   BUILD_ENV="OPT=0 BUILD_DIR=build-o2" passes settings on to driver/build.sh.
 set -eu
 label=${1:?label}
 pkg=${2:-}
@@ -33,12 +34,13 @@ if [ -s '$wout/driver.patch' ]; then git apply '$wout/driver.patch'; fi
 cd driver
 # panfrost_compile for v7 libpan shaders now and then aborts in list_validate; a rerun passes. Keep the core.
 mkdir -p /root/cores; sysctl -qw kernel.core_pattern=/root/cores/%e.%p.%t || true; ulimit -c unlimited
+export ${BUILD_ENV:-X=0}; B=\${BUILD_DIR:-build-android}
 ./build.sh /opt/android-ndk-r29 > '$wout/build.log' 2>&1 || { tail -40 '$wout/build.log'; exit 1; }
-cp build-android/libvulkan_panfrost.so '$wout/libvulkan_panfrost.so'
+cp \$B/libvulkan_panfrost.so '$wout/libvulkan_panfrost.so'
 # with symbols, for tools/cpuprof_syms.py --so; the last 8 builds
-mkdir -p /root/syms; cp build-android/src/panfrost/vulkan/libvulkan_panfrost.so /root/syms/$label.so; ls -t /root/syms/*.so | tail -n +9 | xargs -r rm -f
+mkdir -p /root/syms; cp \$B/src/panfrost/vulkan/libvulkan_panfrost.so /root/syms/$label.so; ls -t /root/syms/*.so | tail -n +9 | xargs -r rm -f
 if [ '$pkg' = --pkg ]; then
-   python3 android/package.py build-android/libvulkan_panfrost.so '$wout' '$label'
+   python3 android/package.py \$B/libvulkan_panfrost.so '$wout' '$label'
 fi
 EOF
 MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -u root -- bash "$wout/inner.sh"

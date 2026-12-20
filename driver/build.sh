@@ -6,6 +6,9 @@
 #   first stage builds host tools that need LLVM.
 #   BUILD_DIR overrides the Android build directory (default: build-android).
 #   GRALLOC=0 builds without the IMapper 4.0 gralloc backend (see README.md, Gralloc).
+#   OPT=0 builds for plain armv8-a.
+#   PGO=generate builds a driver that counts what it executes (use another BUILD_DIR), PGO=off one
+#   that ignores the profile in android/pgo (see README.md there); the default uses it.
 #
 # Two stages:
 #   1. build-host: mesa_clc, vtn_bindgen2 and panfrost_compile, native, from this tree. They
@@ -103,6 +106,25 @@ cpu = 'aarch64'
 endian = 'little'
 EOF
 
+# Recording is bound by one CPU thread in heavy games. Every Mali v15 sits next to armv9 cores; no SVE,
+# the loops here are short. No LTO: Mesa refuses it (random failures).
+ARCH=
+OPTS=
+[ "${OPT:-1}" = 0 ] || ARCH="-march=armv8.6-a -mtune=cortex-x925"
+PROFDATA="$PWD/android/pgo/driver.profdata"
+case "${PGO:-use}" in
+   generate) OPTS="$OPTS -Db_pgo=generate"; ARCH="$ARCH -DPANVK_G2_PGO_GENERATE=1" ;;
+   use)
+      if [ -f "$PROFDATA" ]; then
+         # meson's b_pgo=use has no place for the file name.
+         OPTS="$OPTS -Db_pgo=off"
+         ARCH="$ARCH -fprofile-use=$PROFDATA -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled"
+      else
+         OPTS="$OPTS -Db_pgo=off"
+      fi ;;
+   *) OPTS="$OPTS -Db_pgo=off" ;;
+esac
+
 if [ ! -f "$BUILD/build.ninja" ]; then
    meson setup "$BUILD" --cross-file "$BUILD/cross.ini" \
       -Dbuildtype=debugoptimized -Db_ndebug=true \
@@ -119,6 +141,7 @@ else
    # An existing build directory follows GRALLOC too.
    meson configure "$BUILD" -Dxclipse-gralloc-deps="$GRALLOC_DEPS"
 fi
+meson configure "$BUILD" $OPTS -Dc_args="$ARCH" -Dcpp_args="$ARCH"
 
 ninja -C "$BUILD" src/panfrost/vulkan/libvulkan_panfrost.so
 

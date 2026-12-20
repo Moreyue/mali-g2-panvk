@@ -57,6 +57,7 @@ libpanvk_files = files(
   'panvk_buffer.c',
   'panvk_cmd_pool.c',
   'panvk_device_memory.c',
+  'panvk_g2_pgo.c',
   'panvk_g2_rec.c',
   'panvk_g2_trace.c',
   'panvk_host_copy.c',
