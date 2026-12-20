@@ -5,6 +5,7 @@
 
 #include "panvk_g2_rec.h"
 #include "panvk_device.h"
+#include "panvk_physical_device.h"
 
 #include <sched.h>
 #include <stdio.h>
@@ -22,7 +23,8 @@
 #include "vk_common_entrypoints.h"
 #include "vk_queue.h"
 
-DEBUG_GET_ONCE_NUM_OPTION(g2_record_thread, "PANVK_G2_RECORD_THREAD", 0)
+/* -1: decided by application */
+DEBUG_GET_ONCE_NUM_OPTION(g2_record_thread, "PANVK_G2_RECORD_THREAD", -1)
 
 /* Commands handed to the worker at a time: few enough for it to start early, enough for the hand
  * over not to count. */
@@ -410,7 +412,10 @@ rec_start(void *data)
 void
 panvk_g2_rec_init(struct panvk_device *dev)
 {
-   const unsigned mode = debug_get_option_g2_record_thread();
+   int option = debug_get_option_g2_record_thread();
+   if (option < 0)
+      option = panvk_process_is("com.totkrecompandroid") ? REC_WORKER : 0;
+   const unsigned mode = option;
    if (!(mode & (REC_SAME_THREAD | REC_WORKER)))
       return;
 

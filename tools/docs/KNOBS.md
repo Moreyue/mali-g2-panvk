@@ -81,7 +81,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_SKIP_FS_HASH`、`PANVK_G2_SKIP_FS_HASH2` | 0 | 只用于测量：片元二进制哈希（`FS_PROFILE` / `DUMP_BIN` 打出来的）等于给定值的 draw 直接丢掉。见 2.45 |
 | `PANVK_G2_PROMO_IMM` | 8 | 驱动提升（UBO、BDA、纹理尺寸）留给编译器立即数的 FAU 槽数，进编译缓存 key。0 时 `ATTR_ISSUE` −7.5% 但 `GPU_ACTIVE` +0.7%（2.69 第 27 条） |
 | `PANVK_G2_VS_PROFILE` | 0 | 只用于测量：CPU 侧按顶点二进制记 draw、顶点×实例、indirect 数，每 N 秒追加到 `Download/panvk-fsprof/vs-<pid>.txt`（2.69 第 25 条） |
-| `PANVK_G2_DUMP_VS_LS` | 0 | 只用于测量（诊断模式下）：导出 ls ≥ N 的顶点 shader NIR 到 `Download/panvk-vsdump/`，文件名带模块名 |
+| `PANVK_G2_DUMP_VS_LS` | 0 | 只用于测量（诊断模式下）：导出 ls ≥ N 的顶点 shader NIR（最多 2048 个，exp268 前 64 个）到 `Download/panvk-vsdump/`，文件名带模块名 |
 | `PANVK_G2_ZS_NODISCARD_HASH` | 0 | 只用于测量：片元二进制哈希等于给定值的 draw 按“shader 不会 discard”算 early-ZS 状态（`ZS Update` 提前、`Shader Modifies Coverage` 关），logcat 打一行 `panvk-zsnd`。shader 真的 discard 时画面会错。见 2.45 |
 | `PANVK_G2_ZS_GUARD` | **1**（2.55 起） | 片元 shader 的所有 discard 都在同一个 FAU 字的标志位测试之下时（`pan_nir_g2_discard_guard()`，LOR 是 `xeFlags` 位 0），标志位为 0 的 draw 用“不会 discard”的 early-ZS 状态（第二张表 `earlyzs_lut_nd`）。CPU 填的字在录制时判断；BDA 提升的字在命令流里从 FAU 拷贝读出来判断。1：只在 kill / update 不同的 draw 上选；2：只有覆盖率标志不同的 draw 也选；3：选法同 1，但只换 `DCD0` 的 kill / update 位（测量用，结果和 1 相同）；4：选法同 1，但只对不写深度的 draw 生效（exp100 回归门通过，游戏内对照没做完）。见 2.45、2.46、2.48 |
 | `PANVK_G2_ZS_GUARD_FPK` | 0 | 需要 `PANVK_G2_ZS_GUARD`。位 0：guard 判定不会 discard 的那份状态重新算 `Allow forward pixel to kill`（静态 `can_fpk` 只要 shader 能 discard 就是假）；位 1：1、4 档里两份状态只差这一位的 draw 也做选择。exp100 回归门通过（2.48），游戏内对照没做完。见 2.47、2.48 |
@@ -162,6 +162,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PAN_G2_SPILL` | **1**（exp257 起） | v15：互不冲突的 phi 来源和结果共用一个栈槽，不同时存活的溢出值共用内存，并自动加大 SSA 溢出余量；进编译器 key。0：每个溢出值一个槽，分配失败就逐个溢出。监视堡 31 → 40.5 fps（2.69 §139） |
 | `PAN_G2_SPILL_CHECK` | 未设 | 只在本机回放用：检查每次填充读到的栈槽里确实是要的那个值，打印 `SPILL_CHECK ok` / `SPILL_CHECK FAIL`（2.69 §139） |
 | `PAN_G2_QUAD_CLPER` | **1**（exp257 起） | v15：quad swap、常量通道的 quad broadcast、`shuffle_xor` 1–3 各用一条 `CLPER`，进编译器 key。0：各展开成一个循环（2.69 §139） |
+| `PAN_G2_LATENCY` | 0（exp268 起有） | v15：让内存往返少串行几次，进编译器 key。位 0：读不等别的读，只等前面的写（所有阶段）；位 1：顶点输出的写不等内存访问，别人也不等它；位 2：顶点着色器在寄存器分配前按延迟重排；位 3：顶点着色器里的小 if 改成选择；位 4：顶点着色器的读不往下沉，并提前到地址已知的地方。位 8–15：位 2 最多占几个寄存器，0 表示 44。溢出时自动先去掉位 4、再去掉位 2 重编（2.69 §140） |
 | `PAN_G2_RA_STATS` | 未设 | 设置后打印 `RA_STATS`（寄存器需求 `demand=`、溢出和填充条数，2.16）和 `PHI_STATS`（溢出 phi 的边怎么处理，2.69 §139） |
 | `PAN_G2_RA_TIGHT` | 0 | N：片元 shader 寄存器需求只比 32/48 多不到 N 个时封顶再编，溢出少量值换低一档，进编译器 key。LOR 上无收益（2.16） |
 | `PAN_G2_FOLD_FRAG_W` | **1**（2.61 起） | 片元 shader 里 `(x * gl_FragCoord.w) * (1 / gl_FragCoord.w)` 折成 `x`，进编译器 key，只对 v15。0 关闭。见 2.61 |
@@ -180,6 +181,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_HOST_IMPORT` | **按应用**（exp240 起：`com.totkrecompandroid` 为 3，其他为 0；exp241 起还要求 v15 且内存不少于 7 GB；exp239 一律 0） | 位 0：提供 `VK_EXT_external_memory_host`（kbase 用户内存导入加 sticky 映射）。位 1：不提供 `VK_EXT_map_memory_placed`，否则 TOTKDroid 会优先走 placed map。没设这个开关且进程是 TOTKDroid 时，驱动还会设应用自己的 `LARECOMP_VK_HOST_IMPORT=1`，因为应用按设备名对所有 Mali-G2-Ultra 关掉了导入；用户已设的值不覆盖。设成 0 回到拷贝模式（§133） |
 | `PANVK_G2_IMPORT_CLEAN` | 3（exp252 起） | 绘制就地读导入内存里的 uniform 时，驱动先把那段 CPU 缓存写回内存。位 0：动态 uniform，绑定描述符集时；位 1：其他 uniform，写描述符时（之后只改内容、不重写描述符的，不会再清）。没有导入内存时不起作用。针对 TOTK 切镜头后人物火光闪一帧；直接测试里旧值 2000 / 2000 降到 0，TOTK 转视角帧率差 0.3%（波动以内），2.69 §135 |
 | `PANVK_G2_FRAMEGEN` | TOTKDroid 里 3（exp260 起），其他应用 0 | 驱动在 present 时补帧，对所有用这个驱动的应用有效。应用自己每秒能跑 70 帧以上（120 Hz 屏幕）时自动让开，日志里是 `by itself, not generating`。测游戏自己的帧率时要写明 0。0 = 关，不碰加载器；1 = 只接管并计数；2 = 把上一帧重复一遍（测试用）；3 = 用运动搜索生成中间帧；4 = 显示运动向量（测试用）。要 120 Hz 左右的屏幕，刷新周期超过 12 ms 时不生成。系统对应用限帧时（小米的游戏加速对 LOR 限 60）自动暂停生成，日志里是 `the system holds queued frames back`。日志前缀 `panvk framegen`，每 5 秒一行。用 exp250 或更新的构建：更早的在录屏、截图时可能让 GPU 复位（2.69 §134） |
+| `PANVK_G2_RECORD_THREAD` | TOTKDroid 里 2（exp269 起），其他应用 0 | 把绘制、绑定这类录制命令先排进队列，再真正录制。1：同一线程里晚些执行（只用来查错）；2：交给单独的线程；加 4：在 logcat 里打印 `panvk record` 统计（每帧命令数、入队和执行的耗时）。只包住主命令缓冲里热的那些入口，其他调用会先等队列排空。监视堡 41–43 → 47–48 fps（2.69 §140） |
 | `PANVK_G2_SKIP_NOGLOBAL` | 0（exp196 起，只用于测量，**不安全**） | 位 0：上次延后 VT←FRAG 以来录的片元 shader 都没碰全局内存时，屏障处丢掉这条等待；位 1：COMPUTE←FRAG 同理。§86 的 −4.7% / −5.1% 受 drain bug 污染；exp203 重测：1、2 单开各 −0.5% / −1%，3 为 −4.2%，每三角形 `GPU_ACTIVE`（2.69 §99） |
 | `PAN_G2_IDVS_STORE_POS` | **1**（exp209 起，原 0） | 1：顶点 shader 的内存写和结果没用到的原子操作只留在统一 IDVS shader 的位置副本里（进编译器缓存 key）。TOTK 顶点 shader 静态少 15–30%，运行时计数器不变（2.69 §104）；exp209 起和其他几项一起作为默认，叠加每三角形 `GPU_ACTIVE` −1.9%（2.69 §108） |
 | `PAN_G2_UBO_PUSH` | **23**（exp209 起；2.69 起 7，之前 1） | 句柄和偏移都是常量的 32 位 `load_ubo` 改成 FAU 提升字，每个 draw 由命令流从绑定的 buffer 拷贝。位 0 片元、位 1 顶点、位 2 写内存的 shader 也做（UBO 对 shader 只读，同一 draw 里写同一块内存是数据竞争）。位 4（值 16，exp206，默认不开）：计算 shader 也做，由计算队列在 dispatch 前拷贝（在它自己的屏障等待之后），见 2.69 §103。2.60 记的旧位 2 是另一个含义，已撤；位 4（16，计算 shader）exp209 起默认（2.69 §108）。位 5（32，exp210，默认不开）：存储缓冲写的边界检查所读的缓冲大小由 CPU 填进 FAU；`ITER_COMP_ACTIVE` −3.5%，`GPU_ACTIVE` 不变（2.69 §115） |

@@ -17,7 +17,10 @@ struct panvk_device;
  * streams while the application goes on. vkQueueSubmit waits for the rest, so nothing behind it
  * changes. For applications that record everything on one thread and are held back by it.
  *
- * PANVK_G2_RECORD_THREAD (debug.mesa.panvk.g2.record.thread), default 0: nothing is touched.
+ * PANVK_G2_RECORD_THREAD (debug.mesa.panvk.g2.record.thread), default 2 in TOTKDroid, whose one
+ * render thread records 4000 draws a frame outdoors (41-43 -> 47-48 fps, 2.69 section 140), and 0
+ * elsewhere.
+ *   0  nothing is touched
  *   1  commands are copied and executed on the same thread in vkEndCommandBuffer (test: what the
  *      copies cost, and whether late execution changes anything)
  *   2  the worker executes them
