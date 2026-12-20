@@ -4,6 +4,9 @@
  * usage: vulkan_copybench driver.so src_w src_h dst_w dst_h [copies [frames]]
  *   env COPYBENCH_FORMAT (VkFormat, default 97 = R16G16B16A16_SFLOAT)
  *   env COPYBENCH_BARRIER=1: transfer->transfer barrier between copies (default 1)
+ *   env COPYBENCH_PATTERN: 0 noise (default), 1 smooth gradient, 2 one colour (RGBA16F only for 1 and 2)
+ *   env COPYBENCH_VERIFY=1: read both images back afterwards and count the rows of the destination
+ *   that differ from the source, plus source rows that differ from the upload (bad_rows=)
  * Copies the dst_w x dst_h region at (0,0) of the source; the source holds noise uploaded once.
  * Output: COPYBENCH ... per_copy_us=<median over frames>
  */
@@ -54,6 +57,7 @@ main(int argc, char **argv)
    VkFormat format = getenv("COPYBENCH_FORMAT") ? strtoul(getenv("COPYBENCH_FORMAT"), NULL, 10) :
       VK_FORMAT_R16G16B16A16_SFLOAT;
    int barrier = getenv("COPYBENCH_BARRIER") ? atoi(getenv("COPYBENCH_BARRIER")) : 1;
+   int pattern = getenv("COPYBENCH_PATTERN") ? atoi(getenv("COPYBENCH_PATTERN")) : 0;
    uint32_t bpp = format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 :
       format == VK_FORMAT_R32G32B32A32_SFLOAT ? 16 : 4;
    if (!sw || !sh || dw > sw || dh > sh || !dw || !dh || !copies || copies > 64 || !frames ||
@@ -91,7 +95,7 @@ main(int argc, char **argv)
    LOAD(vkCmdPipelineBarrier); LOAD(vkCmdCopyBufferToImage); LOAD(vkCmdCopyImage);
    LOAD(vkQueueSubmit); LOAD(vkQueueWaitIdle); LOAD(vkCreateQueryPool);
    LOAD(vkGetQueryPoolResults); LOAD(vkCmdResetQueryPool); LOAD(vkCmdWriteTimestamp);
-   LOAD(vkDestroyDevice); LOAD(vkDestroyInstance);
+   LOAD(vkDestroyDevice); LOAD(vkDestroyInstance); LOAD(vkCmdCopyImageToBuffer);
 
    uint32_t count = 1;
    VkPhysicalDevice physical;
@@ -166,6 +170,12 @@ main(int argc, char **argv)
       seed = seed * 1103515245u + 12345u;
       /* Half floats in [0.25, 1) with random mantissas. */
       data[i] = bpp == 8 ? (uint16_t)(0x3400 | ((seed >> 16) & 0x7ff)) : (uint16_t)(seed >> 16);
+      if (bpp == 8 && pattern) {
+         /* Smooth: each channel steps by one mantissa unit every few pixels, like a sky or a fog
+          * gradient. One colour: every texel the same. */
+         uint32_t px = i / 4, x = px % sw, y = px / sw, c = i % 4;
+         data[i] = pattern == 1 ? (uint16_t)(0x3800 | ((x / 4 + y / 4 + c * 64) & 0x3ff)) : 0x3a00;
+      }
    }
 
    VkCommandPoolCreateInfo pci = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -237,12 +247,62 @@ main(int argc, char **argv)
                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
       samples[f] = (double)(ts[1] - ts[0]) * props.limits.timestampPeriod / 1000.0 / copies;
    }
+   long bad = -1;
+   if (getenv("COPYBENCH_VERIFY") && atoi(getenv("COPYBENCH_VERIFY"))) {
+      VkDeviceSize rb_size = ((VkDeviceSize)sw * sh + (VkDeviceSize)dw * dh) * bpp;
+      VkBufferCreateInfo rbi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+         .size = rb_size, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+      VkBuffer rb;
+      CHECK(vkCreateBuffer(device, &rbi, NULL, &rb));
+      VkMemoryRequirements rreq;
+      vkGetBufferMemoryRequirements(device, rb, &rreq);
+      VkMemoryAllocateInfo rai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+         .allocationSize = rreq.size,
+         .memoryTypeIndex = memory_type(&mp, rreq.memoryTypeBits,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
+      VkDeviceMemory rmem;
+      CHECK(vkAllocateMemory(device, &rai, NULL, &rmem));
+      CHECK(vkBindBufferMemory(device, rb, rmem, 0));
+      uint8_t *rbm;
+      CHECK(vkMapMemory(device, rmem, 0, rb_size, 0, (void **)&rbm));
+      CHECK(vkResetCommandBuffer(cmd, 0));
+      CHECK(vkBeginCommandBuffer(cmd, &cbi));
+      VkImageMemoryBarrier rd = to_dst[1];
+      rd.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      rd.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+      rd.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      rd.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           0, 0, NULL, 0, NULL, 1, &rd);
+      VkBufferImageCopy r0 = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+         .imageExtent = {sw, sh, 1}};
+      VkBufferImageCopy r1 = {.bufferOffset = (VkDeviceSize)sw * sh * bpp,
+         .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {dw, dh, 1}};
+      vkCmdCopyImageToBuffer(cmd, images[0], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rb, 1, &r0);
+      vkCmdCopyImageToBuffer(cmd, images[1], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rb, 1, &r1);
+      VkMemoryBarrier hr = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1,
+                           &hr, 0, NULL, 0, NULL);
+      CHECK(vkEndCommandBuffer(cmd));
+      CHECK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
+      CHECK(vkQueueWaitIdle(queue));
+      bad = 0;
+      const uint8_t *rs = rbm, *rdst = rbm + (size_t)sw * sh * bpp;
+      for (uint32_t y = 0; y < dh; y++)
+         bad += memcmp(rs + (size_t)y * sw * bpp, rdst + (size_t)y * dw * bpp, (size_t)dw * bpp) != 0;
+      /* Also the source against what was uploaded. */
+      for (uint32_t y = 0; y < sh; y++)
+         bad += memcmp(rs + (size_t)y * sw * bpp, (const uint8_t *)data + (size_t)y * sw * bpp,
+                       (size_t)sw * bpp) != 0;
+   }
    qsort(samples, frames, sizeof(double), compare_double);
    double mpix = (double)dw * dh / 1e6;
    printf("COPYBENCH src=%ux%u dst=%ux%u format=%u copies=%u frames=%u barrier=%d "
-          "per_copy_us=%.1f min_us=%.1f gpix_s=%.2f\n",
-          sw, sh, dw, dh, format, copies, frames, barrier, samples[frames / 2], samples[0],
-          mpix / samples[frames / 2] * 1e3);
+          "pattern=%d per_copy_us=%.1f min_us=%.1f gpix_s=%.2f bad_rows=%ld\n",
+          sw, sh, dw, dh, format, copies, frames, barrier, pattern, samples[frames / 2], samples[0],
+          mpix / samples[frames / 2] * 1e3, bad);
    vkDestroyDevice(device, NULL);
    vkDestroyInstance(instance, NULL);
    return 0;

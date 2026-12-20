@@ -39,7 +39,7 @@ wide() { # 1: 16:9 window, 0: as installed; then the size of its buffers in perc
   [ $1 = 1 ] || return
   for id in 174042980 180326787; do am compat enable $id $P > /dev/null; done; am compat disable 203647190 $P > /dev/null; }
 restore() {
-  timeout 30 am force-stop $P; for q in $PROPS; do setprop $q ""; done; input keyevent HOME
+  timeout 30 am force-stop $P; for q in $PROPS; do setprop $q ""; done; [ "$(fgapp)" = com.android.settings ] && input keyevent HOME
   wide 0; settings put secure $TK $TV; echo "game turbo level $(settings get secure $TK)"
   cat $B > $S; cmp -s $S $B && echo "settings.ini restored $(stat -c '%u %g %a' $S) $(grep '^frame_rate' $S)" || echo "SETTINGS RESTORE FAILED"
   cmp -s $R/lor-orig.so $dd/libvulkan_panfrost.so || cat $R/lor-orig.so > $dd/libvulkan_panfrost.so
@@ -52,7 +52,11 @@ rm -rf $C; mkdir -p $C; export LORSYS_OUT=$C LOR_SAMPLE_HOOK=$R/lorsys.sh LOR_CN
 sh unlocked.sh || exit 3
 # The cooling waits with Settings in front: on the launcher the user's live wallpaper keeps the GPU busy (about 7 s of
 # GPU time in 10 s, dumpsys gpu --gpuwork) and heats the tablet between runs.
-cool() { timeout 20 am start -W -a android.settings.SETTINGS > /dev/null 2>&1; n=120; while { [ $(cat /sys/class/thermal/thermal_message/board_sensor_temp) -gt ${COOL:-37000} ] || [ $(cat /sys/class/thermal/thermal_zone0/temp) -gt ${SOCCOOL:-42000} ]; } && [ $n -gt 0 ]; do n=$((n - 1)); sleep 10; done
+# Only from the launcher, LOR or Settings: when the user has opened something else, the chain leaves it alone.
+# COOLAPP=home waits on the launcher instead (the old behaviour).
+fgapp() { dumpsys activity activities | grep -m1 topResumedActivity | grep -o -E '[a-z][a-z0-9_.]*/' | tr -d /; }
+cool() { [ "${COOLAPP:-settings}" = settings ] && case $(fgapp) in com.miui.home|$P|com.android.settings) timeout 20 am start -W -a android.settings.SETTINGS > /dev/null 2>&1;; esac
+  n=120; while { [ $(cat /sys/class/thermal/thermal_message/board_sensor_temp) -gt ${COOL:-37000} ] || [ $(cat /sys/class/thermal/thermal_zone0/temp) -gt ${SOCCOOL:-42000} ]; } && [ $n -gt 0 ]; do n=$((n - 1)); sleep 10; done
   echo "board $(cat /sys/class/thermal/thermal_message/board_sensor_temp) soc $(cat /sys/class/thermal/thermal_zone0/temp) after $(((120 - n) * 10)) s"; }
 UT=/data/user/0/$P/files
 one() { # run round
