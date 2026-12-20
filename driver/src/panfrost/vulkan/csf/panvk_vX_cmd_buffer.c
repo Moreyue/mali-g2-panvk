@@ -2351,7 +2351,9 @@ panvk_reset_cmdbuf(struct vk_command_buffer *vk_cmdbuf,
    panvk_pool_reset(&cmdbuf->tls_pool);
    cmdbuf->wls.count = 0;
    cmdbuf->wls.shared_busy = 0;
+   simple_mtx_lock(&pool->push_sets_lock);
    list_splicetail(&cmdbuf->push_sets, &pool->push_sets);
+   simple_mtx_unlock(&pool->push_sets_lock);
    list_inithead(&cmdbuf->push_sets);
 
    for (uint32_t i = 0; i < ARRAY_SIZE(cmdbuf->utrace.uts); i++) {
@@ -2385,7 +2387,9 @@ panvk_destroy_cmdbuf(struct vk_command_buffer *vk_cmdbuf)
    panvk_pool_cleanup(&cmdbuf->cs_pool);
    panvk_pool_cleanup(&cmdbuf->desc_pool);
    panvk_pool_cleanup(&cmdbuf->tls_pool);
+   simple_mtx_lock(&pool->push_sets_lock);
    list_splicetail(&cmdbuf->push_sets, &pool->push_sets);
+   simple_mtx_unlock(&pool->push_sets_lock);
    vk_command_buffer_finish(&cmdbuf->vk);
    vk_free(&dev->vk.alloc, cmdbuf);
 }

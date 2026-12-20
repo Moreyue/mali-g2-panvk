@@ -64,17 +64,24 @@ cmd_get_push_desc_set(struct vk_command_buffer *vk_cmdbuf,
       container_of(vk_cmdbuf, struct panvk_cmd_buffer, vk);
    struct panvk_cmd_pool *pool =
       container_of(cmdbuf->vk.pool, struct panvk_cmd_pool, vk);
-   struct panvk_push_set *push_set;
+   struct panvk_push_set *push_set = NULL;
 
    assert(set_idx < MAX_SETS);
+
+   if (unlikely(!desc_state->push_sets[set_idx])) {
+      simple_mtx_lock(&pool->push_sets_lock);
+      if (!list_is_empty(&pool->push_sets)) {
+         push_set = list_first_entry(&pool->push_sets, struct panvk_push_set,
+                                     base.node);
+         list_del(&push_set->base.node);
+      }
+      simple_mtx_unlock(&pool->push_sets_lock);
+   }
 
    if (likely(desc_state->push_sets[set_idx])) {
       push_set = container_of(desc_state->push_sets[set_idx],
                               struct panvk_push_set, set);
-   } else if (!list_is_empty(&pool->push_sets)) {
-      push_set =
-         list_first_entry(&pool->push_sets, struct panvk_push_set, base.node);
-      list_del(&push_set->base.node);
+   } else if (push_set) {
       list_addtail(&push_set->base.node, &cmdbuf->push_sets);
       memset(push_set->descs, 0, sizeof(push_set->descs));
    } else {

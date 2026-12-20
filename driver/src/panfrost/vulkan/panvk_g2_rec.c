@@ -177,7 +177,7 @@ rec_full(struct vk_command_buffer *cmd)
    rec_push(container_of(cmd->base.device, struct panvk_device, vk)->g2_rec, cmd, false);
 }
 
-/* Waits until the worker has nothing left to do, or nothing of one command buffer. */
+/* Waits until the worker has done all it has been given, or all of one command buffer. */
 static void
 rec_wait(struct panvk_g2_rec *rec, const struct vk_command_buffer *cmd, uint64_t *waited_ns)
 {
@@ -196,7 +196,7 @@ rec_wait(struct panvk_g2_rec *rec, const struct vk_command_buffer *cmd, uint64_t
 }
 
 static void
-rec_before(struct panvk_g2_rec *rec, enum rec_call call)
+rec_before(struct panvk_g2_rec *rec, const struct vk_command_buffer *cmd, enum rec_call call)
 {
    rec->stats.calls[call]++;
    if (!p_atomic_read(&rec->outstanding))
@@ -205,7 +205,7 @@ rec_before(struct panvk_g2_rec *rec, enum rec_call call)
    if (rec->running && thrd_equal(thrd_current(), rec->thread))
       return;
    rec->stats.calls_waited[call]++;
-   rec_wait(rec, NULL, &rec->stats.call_wait_ns);
+   rec_wait(rec, cmd, &rec->stats.call_wait_ns);
 }
 
 static void
@@ -236,8 +236,8 @@ rec_BeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBegin
    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
    struct panvk_g2_rec *rec = container_of(cmd->base.device, struct panvk_device, vk)->g2_rec;
 
-   /* Beginning resets, and gives memory back to a pool other command buffers take theirs from. */
-   rec_before(rec, REC_CALL_BEGIN);
+   /* What its command pool shares between command buffers has locks of its own. */
+   rec_before(rec, cmd, REC_CALL_BEGIN);
    cmd->deferred.active = false;
    const VkResult result = rec->real.BeginCommandBuffer(commandBuffer, info);
    if (result != VK_SUCCESS || cmd->level != VK_COMMAND_BUFFER_LEVEL_PRIMARY || !cmd->cmd_queue.ctx)
@@ -303,7 +303,7 @@ rec_ResetCommandBuffer(VkCommandBuffer commandBuffer, VkCommandBufferResetFlags 
    VK_FROM_HANDLE(vk_command_buffer, cmd, commandBuffer);
    struct panvk_g2_rec *rec = container_of(cmd->base.device, struct panvk_device, vk)->g2_rec;
 
-   rec_before(rec, REC_CALL_RESET);
+   rec_before(rec, cmd, REC_CALL_RESET);
    cmd->deferred.active = false;
    return rec->real.ResetCommandBuffer(commandBuffer, flags);
 }
@@ -354,7 +354,7 @@ rec_UpdateDescriptorSets(VkDevice device, uint32_t write_count, const VkWriteDes
    static VKAPI_ATTR ret VKAPI_CALL rec_##name params                                              \
    {                                                                                               \
       struct panvk_g2_rec *rec = rec_of(device);                                                   \
-      rec_before(rec, REC_CALL_##kind);                                                            \
+      rec_before(rec, NULL, REC_CALL_##kind);                                                            \
       return rec->real.name args;                                                                  \
    }
 REC_WAITING(REC_DEFINE)

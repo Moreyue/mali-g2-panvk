@@ -13,11 +13,13 @@
 void
 panvk_bo_pool_cleanup(struct panvk_bo_pool *bo_pool)
 {
+   simple_mtx_lock(&bo_pool->lock);
    list_for_each_entry_safe(struct panvk_priv_bo, bo, &bo_pool->free_bos,
                             node) {
       list_del(&bo->node);
       panvk_priv_bo_unref(bo);
    }
+   simple_mtx_unlock(&bo_pool->lock);
 }
 
 /* Knockoff u_upload_mgr. Uploads wherever we left off, allocating new entries
@@ -42,13 +44,19 @@ panvk_pool_alloc_backing(struct panvk_pool *pool, size_t sz)
    struct panvk_priv_bo *bo = NULL;
 
    /* If there's a free BO in our BO pool, let's pick it. */
-   if (pool->bo_pool && bo_sz == pool->base.slab_size &&
-       !list_is_empty(&pool->bo_pool->free_bos)) {
-      bo =
-         list_first_entry(&pool->bo_pool->free_bos, struct panvk_priv_bo, node);
-      list_del(&bo->node);
-   } else {
+   if (pool->bo_pool && bo_sz == pool->base.slab_size) {
+      simple_mtx_lock(&pool->bo_pool->lock);
+      if (!list_is_empty(&pool->bo_pool->free_bos)) {
+         bo = list_first_entry(&pool->bo_pool->free_bos, struct panvk_priv_bo,
+                               node);
+         list_del(&bo->node);
+      }
+      simple_mtx_unlock(&pool->bo_pool->lock);
+   }
+
+   if (bo == NULL) {
       if (pool->big_bo_pool) {
+         simple_mtx_lock(&pool->big_bo_pool->lock);
          list_for_each_entry_safe(struct panvk_priv_bo, pooled_bo,
                                   &pool->big_bo_pool->free_bos, node) {
             const size_t picked_bo_sz = pan_kmod_bo_size(pooled_bo->bo);
@@ -59,6 +67,7 @@ panvk_pool_alloc_backing(struct panvk_pool *pool, size_t sz)
                break;
             }
          }
+         simple_mtx_unlock(&pool->big_bo_pool->lock);
       }
 
       if (bo == NULL) {
@@ -217,7 +226,9 @@ void
 panvk_pool_reset(struct panvk_pool *pool)
 {
    if (pool->bo_pool) {
+      simple_mtx_lock(&pool->bo_pool->lock);
       list_splicetail(&pool->bos, &pool->bo_pool->free_bos);
+      simple_mtx_unlock(&pool->bo_pool->lock);
       list_inithead(&pool->bos);
    } else {
       list_for_each_entry_safe(struct panvk_priv_bo, bo, &pool->bos, node) {
@@ -227,7 +238,9 @@ panvk_pool_reset(struct panvk_pool *pool)
    }
 
    if (pool->big_bo_pool) {
+      simple_mtx_lock(&pool->big_bo_pool->lock);
       list_splicetail(&pool->big_bos, &pool->big_bo_pool->free_bos);
+      simple_mtx_unlock(&pool->big_bo_pool->lock);
       list_inithead(&pool->big_bos);
    } else {
       list_for_each_entry_safe(struct panvk_priv_bo, bo, &pool->big_bos, node) {

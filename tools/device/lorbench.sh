@@ -114,7 +114,9 @@ input keyevent KEYCODE_WAKEUP
 am force-stop $P
 sleep 2
 before=$(ls -t $LD/runtime-*.log 2>/dev/null | head -1)
-am start -n $P/.RuntimeActivity --es LO_SHADER_PACK_DOWNLOAD 0 >/dev/null
+# CLEAR_TASK: a task left over from another activity of the app (after force-stop it stays in the recents) made the
+# system drop the start without a process.
+am start -f 0x10008000 -n $P/.RuntimeActivity --es LO_SHADER_PACK_DOWNLOAD 0 >/dev/null
 t0=$(date +%s)
 F=/sys/class/devfreq/gpufreq_core/cur_freq
 FT=/sys/class/devfreq/gpufreq_top/cur_freq

@@ -44,6 +44,7 @@ panvk_CreateCommandPool(VkDevice _device,
    panvk_bo_pool_init(&pool->tls_bo_pool);
    panvk_bo_pool_init(&pool->tls_big_bo_pool);
    list_inithead(&pool->push_sets);
+   simple_mtx_init(&pool->push_sets_lock, mtx_plain);
    *pCmdPool = panvk_cmd_pool_to_handle(pool);
    return VK_SUCCESS;
 }
