@@ -9,6 +9,8 @@
 # <label>-sched.txt.gz, read with tools/analysis/lorsched.py. LORWIN_PRIME="cmd main g82": put these threads (the
 # command processor, the guest's main thread, the busiest guest thread 82beca90) on the two prime cores; prices what the
 # scheduler leaves unused.
+# vote=<valid>:<MHz>:p<policy>: what Xiaomi's scheduler service asks of the GPU clock governor; load is the governor's own
+# number, range the clock limits.
 # usage: sh lorwin.sh <label> [seconds, default 60]; writes $LORSYS_OUT/<label>-win.txt (samples) and -sys.txt (summary)
 R=/data/local/tmp/mali-g2; C=${LORSYS_OUT:-$R/sgtotk/lorsys}; l=${1:?label}; secs=${2:-60}; P=io.github.freefrank.lostodyssey
 mkdir -p $C; G=/sys/class/devfreq/gpufreq_core; DD=/sys/class/devfreq/ddr_devfreq; Q=/sys/devices/system/cpu/cpufreq
@@ -20,7 +22,7 @@ while :; do
   # present times: skip the header, zeros and the not yet presented ones
   set -- $(dumpsys SurfaceFlinger --latency "$L" | awk -v last=$last 'NR > 1 && $2 > 0 && $2 < 9e18 && $2 > last {n++; if (!f) f = $2; if (p && $2 - p > g) g = $2 - p; p = $2} END {printf "%d %.0f %.0f %.2f\n", n, p - last, p, g / 1e6}')
   if [ ${1:-0} -gt 0 ]; then
-    [ $last != 0 ] && echo "$t $1 $2 $4 cap=$(sed "s/^$P //; s/total.*//" /data/system/mcd/df | tr -d '\n') board=$(cat /sys/class/thermal/thermal_message/board_sensor_temp) gpu=$(($(cat $G/cur_freq) / 1000000)) ddr=$(($(cat $DD/cur_freq) / 1000000)) cpu=$(cat $Q/policy0/scaling_cur_freq $Q/policy4/scaling_cur_freq $Q/policy8/scaling_cur_freq | tr '\n' '/') lim=$(cat $Q/policy4/scaling_max_freq $Q/policy8/scaling_max_freq | tr '\n' '/') soc=$(cat /sys/class/thermal/thermal_zone0/temp)" >> $w
+    [ $last != 0 ] && echo "$t $1 $2 $4 cap=$(sed "s/^$P //; s/total.*//" /data/system/mcd/df | tr -d '\n') board=$(cat /sys/class/thermal/thermal_message/board_sensor_temp) gpu=$(($(cat $G/cur_freq) / 1000000)) ddr=$(($(cat $DD/cur_freq) / 1000000)) cpu=$(cat $Q/policy0/scaling_cur_freq $Q/policy4/scaling_cur_freq $Q/policy8/scaling_cur_freq | tr '\n' '/') lim=$(cat $Q/policy4/scaling_max_freq $Q/policy8/scaling_max_freq | tr '\n' '/') soc=$(cat /sys/class/thermal/thermal_zone0/temp) vote=$(cat $G/dynamic/user_valid):$(($(cat $G/dynamic/user_freq) / 1000000)):p$(cat $G/dynamic/policy_index) load=$(cat $G/dynamic/util) range=$(($(cat $G/min_freq) / 1000000))-$(($(cat $G/max_freq) / 1000000))" >> $w
     last=$3
   fi
   if [ -n "$LORWIN_TRACE" ] && [ -z "$z1" ]; then
