@@ -2,14 +2,17 @@
 # chain386: the game's own rate with several drivers and settings, taken in turns so that heat is spread evenly. No
 # frame cap, no 30 fps hold, no frame generation; system governor. Each variant is <tag>[:<record thread mode>[:<prop
 # suffix>=<value>...]], e.g. exp264:6:g2.foo=1. The first round takes a screenshot of each.
-# usage: sh chain386.sh "<variant> <variant> ..." ["<places>"] [rounds] ["regress" to run the regression on each tag first]
+# usage: sh chain386.sh "<variant> <variant> ..." ["<places>"] [rounds] ["regress" to run the regression on each tag first, else -] [GPU hz:
+# pinned, with the DDR at 9600] ; counters in <label>-cnt1..5.json
 R=/data/local/tmp/mali-g2; C=$R/sgtotk/c386; E=/storage/emulated/0/Android/data/com.totkrecompandroid/files
 FG=debug.mesa.panvk.g2.framegen; RT=debug.mesa.panvk.g2.record.thread; D=/storage/emulated/0/Download/panvk-regress
-cd $R; VARS=${1:?variants}; PLACES=${2:-base}; ROUNDS=${3:-2}
+cd $R; VARS=${1:?variants}; PLACES=${2:-base}; ROUNDS=${3:-2}; HZ=${5:-gov}; export DDR=9600000000
 if pgrep -f 'lorbench|totkab|totkbench' > /dev/null || pidof io.github.freefrank.lostodyssey com.totkrecompandroid com.miHoYo.Yuanshen.nightly > /dev/null; then echo "busy, stop"; echo CHAIN386_DONE; exit 3; fi
 T0=$(cut -d. -f1 /proc/uptime); PROPS=
 faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
+G=/sys/class/devfreq/gpufreq_core; DD=/sys/class/devfreq/ddr_devfreq; lo=$(cat $G/min_freq); hi=$(cat $G/max_freq)
 restore() {
+  pkill -f pinfreq.sh; echo $hi > $G/max_freq; echo $lo > $G/min_freq; echo 9600000000 > $DD/max_freq; echo 836000000 > $DD/min_freq
   timeout 30 am force-stop com.totkrecompandroid; setprop $FG ""; setprop $RT ""; for p in $PROPS; do setprop $p ""; done; rm -f $E/bench.ini
   echo "props $(getprop | grep -E 'debug.mesa.*\[[^]]' | tr '\n' ' ')"; echo "dmesg $(faults)"
   for p in $PLACES; do awk -v p=$p '$1==p {n[$2]++; s[$2]+=$3; l[$2]=l[$2]" "$3} END {for(v in n) printf "%s %s mean %.2f:%s\n",p,v,s[v]/n[v],l[v]}' $C/sum.txt | sort; done
@@ -29,7 +32,7 @@ w() { # place variant round
   setprop $RT ${m:-0}; pl=$1; v=$2; k=$3; shift 3; [ $# -gt 0 ] && shift; ps=
   for kv in "$@"; do p=debug.mesa.panvk.${kv%%=*}; setprop $p ${kv#*=}; ps="$ps $p"; PROPS="$PROPS $p"; done
   t=$(date '+%m-%d %H:%M:%S.000'); SHOTS=" "; [ $k = 1 ] && SHOTS=145
-  sh $R/totkworld.sh gov $l $tag $C LARECOMP_SAVE_DIR=save-out-$pl,LARECOMP_SETTINGS=bench.ini,LARECOMP_UNLOCKED_FPS=120,LARECOMP_CUTSCENE_FPS30=0 2> /dev/null | grep -E 'fps_mean|clk|render|threads|WATCHDOG|exited' | tee $C/$l-out.txt
+  sh $R/totkworld.sh $HZ $l $tag $C LARECOMP_SAVE_DIR=save-out-$pl,LARECOMP_SETTINGS=bench.ini,LARECOMP_UNLOCKED_FPS=120,LARECOMP_CUTSCENE_FPS30=0 2> /dev/null | grep -E 'fps_mean|clk|render|threads|WATCHDOG|exited' | tee $C/$l-out.txt
   f=$(grep -o 'fps_mean=[0-9.]*' $C/$l-out.txt | cut -d= -f2); echo "$pl $v ${f:-0}" >> $C/sum.txt
   logcat -d -T "$t" 2> /dev/null | grep 'panvk record' | sed 's/^.*panvk record/record/' > $C/$l-rec.txt; tail -1 $C/$l-rec.txt
   setprop $RT ""; for p in $ps; do setprop $p ""; done
