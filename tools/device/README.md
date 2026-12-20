@@ -18,6 +18,8 @@
 | `freqsample.sh`、`gpupin.sh` | GPU 频率采样，尝试锁频（锁频大约 31 秒后会被系统改回） |
 | `props.sh`、`propoff.sh` | 读出 GPU 相关属性；把诊断属性复位为关闭 |
 | `state.sh`、`loaded.sh` | Eden（`com.miHoYo.Yuanshen.nightly`）的进程、线程和已加载驱动 |
+| `eden/` | Eden 自动试跑：`edeninst.sh` 装驱动（先备份原来的），`edenrun.sh` 启动游戏并截图，`edenpad.sh` 用 `uinput` 建一个和用户手柄同型号的虚拟手柄来按键，`edenplay.sh` 测帧率、频率和 GPU 错误，`edenback.sh` 还原驱动，`touched.sh` 报告多少秒没人碰屏幕 |
+| `totkslot.sh` | 把一个驱动包装进 TOTKDroid 的驱动槽，再按应用自己的方式启动一次核对（临时存档） |
 | `sffps2.sh`、`jankprobe*.sh`、`schedprobe*.sh` | SF 帧率、界面卡顿、调度采样 |
 | `uijank.sh` | 游戏旁边拉通知栏并记 SystemUI 掉帧统计（`lorbench.sh` 的 `LOR_SAMPLE_HOOK`） |
 | `shaderdiag*.sh`、`fsdiag.sh`、`pstats.sh` | 开诊断跑一次 LOR，再把属性恢复原样 |

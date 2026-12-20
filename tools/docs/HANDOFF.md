@@ -49,7 +49,7 @@ Policy marker: biblioklept
 
 **驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78），exp209 的五项（`FINISH_NOFLUSH`、`PROMO_REUSE`、`IDVS_STORE_POS`、`UBO_PUSH=23`、`PAN_G2_ISEL=3899647`，§108、§109，每三角形 `GPU_ACTIVE` −1.5 到 −1.9%），exp221 的 varying 打包加长顶点 shader 提前着色（`PAN_G2_LINK_VARY=2`、`PANVK_G2_EARLY_VS=8192`，§125、§126，每三角形 `GPU_ACTIVE` TOTK −2.0%、LOR −4.0%），exp236 的 `PANVK_G2_VT_TRACK=2`（顶点队列只在碰到前面写过的内存时才等，§132，TOTK 238.74 MHz 每三角形 −4.1%、+7.6% fps，LOR 不变）。
 
-**平板上的驱动**：`drv/` 下每个 18 MB；当前推荐 exp252（`f7bede7d04331d9b6441fb399362e4f5`）；exp220 会让 LOR 崩，不要用。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。TOTKDroid 的驱动槽（应用外部目录 `files/drivers`，只放一个包）2026-12-20 换成 exp252（应用自己的加载方式核对过，世界里 60.0 fps），用户最早的包在 `/data/local/tmp/mali-g2/totk-driver-before`。Eden（`com.miHoYo.Yuanshen.nightly`）试过 exp252，已换回用户原来的 `test62`；exp252 的包留在它的驱动列表里。TOTK 的测试存档（`slot_00`）留底在 `/data/local/tmp/mali-g2/totk-save-1219`。
+**平板上的驱动**：`drv/` 下每个 18 MB；当前推荐 exp252（`f7bede7d04331d9b6441fb399362e4f5`）；exp220 会让 LOR 崩，不要用。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。TOTKDroid 的驱动槽（应用外部目录 `files/drivers`，只放一个包）2026-12-20 换成 exp252（应用自己的加载方式核对过，世界里 60.0 fps），exp250 的包在 `/storage/emulated/0/mali-g2-sync/drv/exp250.zip`，用 `tools/device/totkslot.sh` 换回；用户最早的包在 `/data/local/tmp/mali-g2/totk-driver-before`。Eden（`com.miHoYo.Yuanshen.nightly`）试过 exp252，已换回用户原来的 `test62`；exp252 的包留在它的驱动列表里。TOTK 的测试存档（`slot_00`）留底在 `/data/local/tmp/mali-g2/totk-save-1219`。
 
 ## 2. 下一步
 
