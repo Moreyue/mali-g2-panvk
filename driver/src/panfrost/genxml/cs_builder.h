@@ -933,6 +933,37 @@ cs_load_ip_to(struct cs_builder *b, struct cs_index dest)
    }
 }
 
+/* The registers of a load, mask being relative to base, as bits of the two words of pending_loads
+ * they can be in. Done at once: one bit after the other, each update waits for the one before. */
+static inline uint64_t
+cs_ls_reg_bits(unsigned base, unsigned mask, unsigned *word)
+{
+   static_assert(BITSET_WORDBITS == 32, "two words below");
+   *word = base / BITSET_WORDBITS;
+   return (uint64_t)mask << (base % BITSET_WORDBITS);
+}
+
+static inline void
+cs_ls_track_load(struct cs_load_store_tracker *ls_tracker, unsigned base, unsigned mask)
+{
+   unsigned word;
+   const uint64_t bits = cs_ls_reg_bits(base, mask, &word);
+
+   ls_tracker->pending_loads[word] |= (uint32_t)bits;
+   if (bits >> 32)
+      ls_tracker->pending_loads[word + 1] |= bits >> 32;
+}
+
+static inline bool
+cs_ls_load_pending(const struct cs_load_store_tracker *ls_tracker, unsigned base, unsigned mask)
+{
+   unsigned word;
+   const uint64_t bits = cs_ls_reg_bits(base, mask, &word);
+
+   return (ls_tracker->pending_loads[word] & (uint32_t)bits) ||
+          (bits >> 32 && (ls_tracker->pending_loads[word + 1] & (bits >> 32)));
+}
+
 static inline void
 cs_wait_slots(struct cs_builder *b, unsigned wait_mask)
 {
@@ -947,7 +978,7 @@ cs_wait_slots(struct cs_builder *b, unsigned wait_mask)
     * load/store will be flushed with an explicit wait on the load/store
     * scoreboard. */
    if (wait_mask & BITFIELD_BIT(b->conf.ls_sb_slot)) {
-      BITSET_CLEAR_RANGE(ls_tracker->pending_loads, 0, 255);
+      BITSET_ZERO(ls_tracker->pending_loads);
       ls_tracker->pending_stores = false;
    }
 }
@@ -969,13 +1000,8 @@ cs_flush_load_to(struct cs_builder *b, struct cs_index to, uint16_t mask)
    unsigned count = util_last_bit(mask);
    unsigned reg = cs_to_reg_tuple(to, count);
 
-   for (unsigned i = reg; i < reg + count; i++) {
-      if ((mask & BITFIELD_BIT(i - reg)) &&
-          BITSET_TEST(ls_tracker->pending_loads, i)) {
-         cs_wait_slots(b, BITFIELD_BIT(b->conf.ls_sb_slot));
-         break;
-      }
-   }
+   if (cs_ls_load_pending(ls_tracker, reg, mask))
+      cs_wait_slots(b, BITFIELD_BIT(b->conf.ls_sb_slot));
 }
 
 static inline void
@@ -2112,10 +2138,7 @@ cs_load_to(struct cs_builder *b, struct cs_index dest, struct cs_index address,
       I.offset = offset;
    }
 
-   for (unsigned i = 0; i < count; i++) {
-      if (mask & BITFIELD_BIT(i))
-         BITSET_SET(b->cur_ls_tracker->pending_loads, base_reg + i);
-   }
+   cs_ls_track_load(b->cur_ls_tracker, base_reg, mask);
 }
 
 static inline void
@@ -2146,9 +2169,7 @@ cs_store(struct cs_builder *b, struct cs_index data, struct cs_index address,
       I.offset = offset;
    }
 
-   for (unsigned i = 0; i < count; i++) {
-      b->cur_ls_tracker->pending_stores |= mask & BITFIELD_BIT(i);
-   }
+   b->cur_ls_tracker->pending_stores |= mask != 0;
 }
 
 static inline void

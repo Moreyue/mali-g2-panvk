@@ -42,9 +42,12 @@ prepare_push_uniforms(struct panvk_cmd_buffer *cmdbuf,
    uint32_t w;
 
    for (uint32_t r = 0; r < repeat_count; r++) {
-      /* Each repeat owns its own contiguous block of total_count slots. */
-      uint64_t *repeat_faus = faus + r * shader->fau.total_count;
-      uint32_t fau_idx = 0;
+      /* Put together here and copied at the end: an immediate shares its slot with another one,
+       * and reading the buffer back for it costs a miss per draw. */
+      uint64_t repeat_faus[PAN_MAX_PUSH / 2];
+      uint32_t fau_idx = 0, count;
+
+      memset(repeat_faus, 0, shader->fau.total_count * sizeof(uint64_t));
 
       common_inner.push_uniforms =
          push_uniforms->gpu + r * shader->fau.total_count * sizeof(uint64_t);
@@ -62,6 +65,7 @@ prepare_push_uniforms(struct panvk_cmd_buffer *cmdbuf,
       BITSET_FOREACH_SET(w, shader->fau.used_push_consts, MAX_PUSH_CONST_FAUS)
          repeat_faus[fau_idx++] = push_consts[w];
       assert(fau_idx <= shader->fau.total_count);
+      count = fau_idx;
 
       pan_fau_foreach_imm(fau, i) {
          bool hi = (i & 1) != 0;
@@ -71,7 +75,12 @@ prepare_push_uniforms(struct panvk_cmd_buffer *cmdbuf,
          repeat_faus[idx] =
             (repeat_faus[idx] & ((uint64_t)UINT32_MAX << (32 * !hi))) |
             ((uint64_t)fau->words[i].constant << (32 * hi));
+         count = MAX2(count, idx + 1);
       }
+
+      /* Each repeat owns its own contiguous block of total_count slots. What is behind the last
+       * immediate is filled in by the GPU or later. */
+      memcpy(faus + r * shader->fau.total_count, repeat_faus, count * sizeof(uint64_t));
    }
 
    return VK_SUCCESS;
