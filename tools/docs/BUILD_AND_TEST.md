@@ -83,6 +83,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 - 画面闪烁：平板上 `screenrecord --size 1704x1136 --bit-rate 40000000`，取回后 `python tools/flicker.py <录像> [截图目录] [条数]`，列出只在一帧里变了的块和整屏亮度突变，并存前后各两帧的小图。火焰、镜头切换、刚出现的文字也会被标出，要自己看图判断（2.69 §135）。
   - `python tools/flips.py <录像> ...`：只数“一大片只变了一帧”的次数，适合比较很多段录像。
+  - `python -I tools/stillflip.py <录像> ...`：只在镜头基本不动时找“只变了一帧”的小块，误报很少，同时报告判断了多少帧；镜头移动的部分要自己看。
   - `python -I tools/cutflip.py <录像> ...`：TOTK 第一段过场切镜头后人物火光闪一帧的专用检测（录法见 `tools/device/chains/chain367.sh`），会核对录到的是不是那次切镜头。
 - TOTKDroid 自带的诊断（经启动环境变量传入，见 `tools/device/chains/chain354.sh`、`chain356.sh`）：`LARECOMP_GPUPROF_AT=<帧>` 逐 pass 计时（每个 pass 之间等 GPU 跑空，只能比同一个 pass，不能相加当整帧），用 `python tools/totk_gpuprof.py 名字=<日志> ...` 汇总；`LARECOMP_DEBUG_FRAME=<帧>` 加 `LARECOMP_DEBUG_RT=<序号>` 把每个 pass 的渲染目标存成 PNG；`LARECOMP_SAVE_MSL=1` 存 GLSL；`LARECOMP_VK_NO_PIPELINE_CACHE=1`、`LARECOMP_VK_NO_SPIRV_CACHE=1` 模拟第一次运行，不用删缓存文件。
   - 查某个 uniform 的值：`LARECOMP_LOG_FS_CB=<片元着色器哈希>:<0 顶点/1 片元>:<cb 号>:<起始行>:<行数>` 正常速度下每帧记一行（`[fscb]`，是 CPU 看到的内容，GPU 读到的可能更旧）；`LARECOMP_DUMP_CBUF_FS=<哈希>` 在调试帧里把这些绘制的 uniform 全打出来。哈希在 `LARECOMP_DEBUG_FRAME` 的绘制列表里。
