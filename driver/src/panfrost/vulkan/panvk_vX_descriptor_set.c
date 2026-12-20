@@ -28,6 +28,7 @@
 #include "panvk_descriptor_set.h"
 #include "panvk_descriptor_set_layout.h"
 #include "panvk_device.h"
+#include "panvk_device_memory.h"
 #include "panvk_entrypoints.h"
 #include "panvk_image.h"
 #include "panvk_image_view.h"
@@ -266,6 +267,12 @@ write_buffer_desc(struct panvk_descriptor_set *set,
       cfg.address = panvk_buffer_gpu_ptr(buffer, info->offset);
       cfg.size = align(range, is_ssbo ? 4 : 16);
    }
+
+   struct panvk_device *dev = to_panvk_device(set->base.device);
+   if (unlikely(p_atomic_read(&dev->g2_host_imports)) && !is_ssbo)
+      panvk_g2_import_clean(dev, panvk_buffer_gpu_ptr(buffer, info->offset), range,
+                            PANVK_G2_IMPORT_CLEAN_STATIC);
+
    write_desc(set, binding, elem, &desc, NO_SUBDESC);
 #endif
 }

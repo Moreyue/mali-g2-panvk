@@ -4,7 +4,7 @@
 
 Policy marker: biblioklept
 
-## 1. 现状（2026-12-19）
+## 1. 现状（2026-12-20）
 
 **目标**：XRing O3 的 Mali-G2-Ultra-NX（Valhall v15）上，TOTK 达到原厂驱动的 150%–200%（用户 2026-12-19 定的；之前是追平）。主测 TOTK（TOTKDroid 重编译版 `com.totkrecompandroid`），兼顾 LOR（`io.github.freefrank.lostodyssey`）。只改驱动。
 
@@ -23,6 +23,8 @@ Policy marker: biblioklept
 **收益从哪来**：TOTK 进游戏后的瓶颈是应用的渲染线程用 CPU 在客体堆和 GPU 之间来回拷贝（约占该线程 85% 的时间），两个驱动一样慢。驱动提供 `VK_EXT_external_memory_host` 后，应用直接把 2144 MB 的客体堆导入 GPU，拷贝就没有了。原厂 r56p0 列出了这个扩展，但没有可用的内存类型，导入必定失败，所以原厂只能走拷贝。默认的 60 fps 是应用设置的上限。导入模式的画面比拷贝模式完整：拷贝模式在两个驱动上都少了环境光（§133）。
 
 **驱动自己补帧**（`PANVK_G2_FRAMEGEN=3`，默认关，§134）：驱动在 present 时用运动搜索生成中间帧，对所有用这个驱动的应用有效，屏幕要在 120 Hz。TOTK 世界里游戏保持 60.00 fps，屏幕每秒显示 120 帧；30 fps 的剧情补到 60。代价是整机多耗约 1.7 W（约 23%）和多一点延迟（没有测）。小米的系统对 LOR 限 60 帧（`/data/system/mcd/df`，游戏加速写的），生成的帧也算数，驱动发现被限就自动暂停、隔 5 到 80 秒重试一次；LOR 上开着没有好处（限制撤掉的几秒里它自己的帧还会降到约 47），不要给它开。代码：`panvk_g2_framegen.c`（接管加载器）、`panvk_g2_interp.c` 和 `framegen/*`（插帧）。
+
+**TOTK 世界里的画面 glitch**（§135）：原厂有的黑方块和光照闪烁来自应用的拷贝模式，内存导入下没有。导入模式剩两种：某个物体缺一帧，是应用跳过还没载入完的着色器，驱动不修，用户可以在应用里开“等待着色器”，代价是第一次见到的着色器会卡住；切镜头后人物火光闪一帧，是 GPU 读到 CPU 缓存还没写回的旧 uniform，exp252 的 `PANVK_G2_IMPORT_CLEAN` 针对它，代码已提交，验证还没做完。
 
 **按应用的开关**：TOTKDroid 按设备名对所有 Mali-G2-Ultra 关掉了导入，所以驱动识别到进程名是 `com.totkrecompandroid`（且 v15、内存不少于 7 GB）时，默认 `PANVK_G2_HOST_IMPORT=3`，并替应用设 `LARECOMP_VK_HOST_IMPORT=1`。要关掉：在应用的 Driver variables 里写 `PANVK_G2_HOST_IMPORT=0`。在 0.5.3-beta 上实测；0.5.8-beta 只看过代码。
 
@@ -47,10 +49,11 @@ Policy marker: biblioklept
 
 **驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78），exp209 的五项（`FINISH_NOFLUSH`、`PROMO_REUSE`、`IDVS_STORE_POS`、`UBO_PUSH=23`、`PAN_G2_ISEL=3899647`，§108、§109，每三角形 `GPU_ACTIVE` −1.5 到 −1.9%），exp221 的 varying 打包加长顶点 shader 提前着色（`PAN_G2_LINK_VARY=2`、`PANVK_G2_EARLY_VS=8192`，§125、§126，每三角形 `GPU_ACTIVE` TOTK −2.0%、LOR −4.0%），exp236 的 `PANVK_G2_VT_TRACK=2`（顶点队列只在碰到前面写过的内存时才等，§132，TOTK 238.74 MHz 每三角形 −4.1%、+7.6% fps，LOR 不变）。
 
-**平板上的驱动**：`drv/` 下每个 18 MB；当前推荐 exp250（`20f175ad52a5e39c79eff230e830790f`）；exp220 会让 LOR 崩，不要用。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。TOTKDroid 的驱动槽（应用外部目录 `files/drivers`，只放一个包）2026-12-19 换成 exp250，原来的包在 `/data/local/tmp/mali-g2/totk-driver-before`。TOTK 的测试存档（`slot_00`）留底在 `/data/local/tmp/mali-g2/totk-save-1219`。
+**平板上的驱动**：`drv/` 下每个 18 MB；当前推荐 exp250（`20f175ad52a5e39c79eff230e830790f`）；exp220 会让 LOR 崩，不要用。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。TOTKDroid 的驱动槽（应用外部目录 `files/drivers`，只放一个包）2026-12-19 换成 exp250，原来的包在 `/data/local/tmp/mali-g2/totk-driver-before`。Eden（`com.miHoYo.Yuanshen.nightly`）的驱动槽 2026-12-20 换成 exp252，原来的驱动和配置在 `/data/local/tmp/mali-g2/eden-before`。TOTK 的测试存档（`slot_00`）留底在 `/data/local/tmp/mali-g2/totk-save-1219`。
 
 ## 2. 下一步
 
+0. exp252 的验证（平板空闲时）：chain368（UBO 测试、回归、LOR），chain369（TOTK 转视角的代价），chain370（再找单帧 glitch）。都通过后 exp252 才换成推荐驱动，并装进 TOTKDroid 的槽。另有一件没有定论：用户在 Eden 对照途中报告黑屏（§136），先问清是载入时的黑底还是面板真的黑了。
 1. 目标（原厂的 150%–200%）：TOTK 世界里已超过（默认设置站着约 8.2 倍，转视角约 5.2 倍）。标题场景默认设置是 1.29 倍，卡在应用给剧情定的 30 fps；去掉这个限制是 2.67 倍，但 TOTK 剧情里有些动画按帧数走，超过 30 fps 会快放，所以驱动不要替应用关掉它。用户 2026-12-19 决定保持 30，这一条不再做。生成的帧不算在这些倍数里。补帧可以继续做的：实测延迟；系统限帧时的重试更短；快速转镜头时人物轮廓和火苗边缘的误差；装着 0.5.8-beta 时重测。
 2. 应用升级后重新确认导入仍然自动打开（日志里要有 `guest heap imported … 2144 MB`）。
 3. GPU 侧剩余差距每千三角形约 1,100 周期，同频下 3.5%–4.5%（§132），现在不影响 TOTK 的实际帧率；只有在不限帧或更重的场景受 GPU 限制时才值得做。已估价、不做的：

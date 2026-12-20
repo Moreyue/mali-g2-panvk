@@ -1,0 +1,6 @@
+#version 450
+/* vulkan_hostimport: copies a uniform buffer (55 rows) to a storage buffer, to see which bytes the GPU read. */
+layout(local_size_x = 55) in;
+layout(set = 0, binding = 0, std140) uniform U { uvec4 rows[55]; };
+layout(set = 0, binding = 1, std430) writeonly buffer O { uvec4 seen[]; };
+void main() { seen[gl_GlobalInvocationID.x] = rows[gl_GlobalInvocationID.x]; }

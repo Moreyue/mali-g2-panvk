@@ -627,6 +627,14 @@ struct panvk_cmd_buffer {
       bool deferred_timestamps;
       bool uses_poly_heap;
 
+      /* PANVK_G2_IMPORT_CLEAN: the last ranges cleaned for this command buffer, not cleaned again for its
+       * next draws. */
+      struct {
+         uint64_t addr[4];
+         uint64_t size[4];
+         uint32_t next;
+      } g2_import_cleaned;
+
       /* Diagnostics: draws and distinct fragment shaders (binary size, work
        * registers) in the current render pass, printed at its end. */
       struct {

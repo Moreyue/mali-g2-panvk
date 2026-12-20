@@ -15,6 +15,8 @@
 #include "panvk_cmd_alloc.h"
 #include "panvk_cmd_buffer.h"
 #include "panvk_cmd_desc_state.h"
+#include "panvk_device.h"
+#include "panvk_device_memory.h"
 #include "panvk_entrypoints.h"
 
 #include "pan_pool.h"
@@ -348,6 +350,47 @@ panvk_per_arch(cmd_prepare_push_descs)(struct panvk_cmd_buffer *cmdbuf,
    return VK_SUCCESS;
 }
 
+#if PAN_ARCH >= 10
+/* Uniform buffers bound in place in imported host memory (PANVK_G2_IMPORT_CLEAN). Done while recording: what the buffer
+ * holds now is what the draw is meant to read. */
+static void
+cmd_clean_imported_ubos(struct panvk_cmd_buffer *cmdbuf,
+                        const struct panvk_descriptor_state *desc_state,
+                        const VkBindDescriptorSetsInfoKHR *info)
+{
+   struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+
+   if (likely(!p_atomic_read(&dev->g2_host_imports)))
+      return;
+
+   for (unsigned i = 0; i < info->descriptorSetCount; ++i) {
+      unsigned set_idx = i + info->firstSet;
+      const struct panvk_descriptor_set *set = desc_state->sets[set_idx];
+
+      if (!set)
+         continue;
+
+      for (unsigned b = 0; b < set->layout->dyn_buf_count; b++) {
+         uint64_t addr = set->dyn_bufs[b].dev_addr + desc_state->dyn_buf_offsets[set_idx][b];
+         uint64_t size = set->dyn_bufs[b].size;
+         bool done = !size || (desc_state->dyn_ssbos[set_idx] & BITFIELD_BIT(b));
+
+         for (unsigned c = 0; c < ARRAY_SIZE(cmdbuf->state.g2_import_cleaned.addr) && !done; c++)
+            done = cmdbuf->state.g2_import_cleaned.addr[c] == addr &&
+                   cmdbuf->state.g2_import_cleaned.size[c] >= size;
+
+         if (done || !panvk_g2_import_clean(dev, addr, size, PANVK_G2_IMPORT_CLEAN_DYNAMIC))
+            continue;
+
+         uint32_t slot = cmdbuf->state.g2_import_cleaned.next++ %
+                         ARRAY_SIZE(cmdbuf->state.g2_import_cleaned.addr);
+         cmdbuf->state.g2_import_cleaned.addr[slot] = addr;
+         cmdbuf->state.g2_import_cleaned.size[slot] = size;
+      }
+   }
+}
+#endif
+
 VKAPI_ATTR void VKAPI_CALL
 panvk_per_arch(CmdBindDescriptorSets2KHR)(
    VkCommandBuffer commandBuffer,
@@ -359,6 +402,10 @@ panvk_per_arch(CmdBindDescriptorSets2KHR)(
    if (pBindDescriptorSetsInfo->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) {
       cmd_desc_state_bind_sets(&cmdbuf->state.gfx.desc_state,
                                pBindDescriptorSetsInfo);
+#if PAN_ARCH >= 10
+      cmd_clean_imported_ubos(cmdbuf, &cmdbuf->state.gfx.desc_state,
+                              pBindDescriptorSetsInfo);
+#endif
 
       gfx_state_set_dirty(cmdbuf, DESC_STATE);
    }
@@ -366,6 +413,10 @@ panvk_per_arch(CmdBindDescriptorSets2KHR)(
    if (pBindDescriptorSetsInfo->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT) {
       cmd_desc_state_bind_sets(&cmdbuf->state.compute.desc_state,
                                pBindDescriptorSetsInfo);
+#if PAN_ARCH >= 10
+      cmd_clean_imported_ubos(cmdbuf, &cmdbuf->state.compute.desc_state,
+                              pBindDescriptorSetsInfo);
+#endif
 
       compute_state_set_dirty(cmdbuf, DESC_STATE);
    }

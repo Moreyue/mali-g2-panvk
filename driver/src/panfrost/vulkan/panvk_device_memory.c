@@ -15,7 +15,9 @@
 
 #include "pan_props.h"
 
+#include "util/cache_ops.h"
 #include "util/u_atomic.h"
+#include "util/u_debug.h"
 #include "util/log.h"
 #include <inttypes.h>
 #include "vk_debug_utils.h"
@@ -50,6 +52,67 @@ panvk_memory_emit_report(struct panvk_device *device,
       &device->vk, result, is_alloc, mem->vk.import_handle_type != 0,
       mem->bo->handle, mem->bo->size, VK_OBJECT_TYPE_DEVICE_MEMORY,
       (uintptr_t)(mem), heap_index);
+}
+
+/* PANVK_G2_IMPORT_CLEAN (default 3): write the CPU cache back for uniform buffers read in place in imported host memory,
+ * bit 0 the dynamic ones when a descriptor set is bound, bit 1 the others when the descriptor is written. Imported memory
+ * is not coherent and the GPU does not look into the CPU's caches: cleaning is the application's job. TOTKDroid does it
+ * for what it knows the GPU reads, but not for a uniform buffer it binds in the guest heap because a buffer copy into it
+ * is still pending. The rows its CPU wrote then reached the GPU whenever the cache happened to be written back, up to
+ * three frames late: the characters were lit with the previous shot's light for a frame after a cut. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_import_clean, "PANVK_G2_IMPORT_CLEAN", 3)
+
+static void
+import_map_add(struct panvk_device *device, const struct panvk_device_memory *mem)
+{
+   for (unsigned i = 0; i < ARRAY_SIZE(device->g2_import_map); i++) {
+      if (p_atomic_cmpxchg(&device->g2_import_map[i].used, 0, 1))
+         continue;
+
+      device->g2_import_map[i].host = mem->vk.host_ptr;
+      device->g2_import_map[i].dev = mem->addr.dev;
+      p_atomic_set(&device->g2_import_map[i].size, pan_kmod_bo_size(mem->bo));
+      return;
+   }
+}
+
+static void
+import_map_remove(struct panvk_device *device, const struct panvk_device_memory *mem)
+{
+   for (unsigned i = 0; i < ARRAY_SIZE(device->g2_import_map); i++) {
+      if (!p_atomic_read(&device->g2_import_map[i].size) ||
+          device->g2_import_map[i].dev != mem->addr.dev)
+         continue;
+
+      p_atomic_set(&device->g2_import_map[i].size, 0);
+      p_atomic_set(&device->g2_import_map[i].used, 0);
+      return;
+   }
+}
+
+bool
+panvk_g2_import_clean(struct panvk_device *device, uint64_t addr, uint64_t size, unsigned how)
+{
+   if (!size || !(debug_get_option_g2_import_clean() & how) || !util_has_cache_ops())
+      return false;
+
+   for (unsigned i = 0; i < ARRAY_SIZE(device->g2_import_map); i++) {
+      uint64_t map_size = p_atomic_read(&device->g2_import_map[i].size);
+      uint64_t offset = addr - device->g2_import_map[i].dev;
+
+      if (!map_size || addr < device->g2_import_map[i].dev || offset >= map_size)
+         continue;
+
+      static uint32_t logged[2];
+      if (!p_atomic_xchg(&logged[how == PANVK_G2_IMPORT_CLEAN_STATIC], 1))
+         mesa_logi("panvk g2: %s uniform buffers in imported memory are cleaned for the GPU (first %" PRIu64 " bytes)",
+                   how == PANVK_G2_IMPORT_CLEAN_DYNAMIC ? "dynamic" : "static", size);
+
+      util_flush_range(device->g2_import_map[i].host + offset, MIN2(size, map_size - offset));
+      return true;
+   }
+
+   return false;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
@@ -198,6 +261,9 @@ panvk_AllocateMemory(VkDevice _device,
                                 pan_kmod_bo_size(mem->bo),
                                 VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
 
+   if (mem->vk.host_ptr)
+      import_map_add(device, mem);
+
    if (fd_info) {
       /* From the Vulkan spec:
        *
@@ -300,6 +366,7 @@ panvk_FreeMemory(VkDevice _device, VkDeviceMemory _mem,
    }
 
    if (mem->vk.host_ptr) {
+      import_map_remove(device, mem);
       p_atomic_dec(&device->g2_host_imports);
    } else if (mem->addr.host) {
       ASSERTED int ret = os_munmap(mem->addr.host, pan_kmod_bo_size(mem->bo));

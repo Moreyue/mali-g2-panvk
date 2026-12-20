@@ -152,6 +152,14 @@ struct panvk_device {
    /* Memory objects imported from host pointers alive now. Two may cover the same pages at two
     * addresses, so address comparisons do not count while there is more than one. */
    uint32_t g2_host_imports;
+   /* The first of them by GPU address, for panvk_g2_import_clean(). A slot without a size is free or
+    * not ready. */
+   struct {
+      uint32_t used;
+      uint8_t *host;
+      uint64_t dev;
+      uint64_t size;
+   } g2_import_map[4];
    uint32_t g2_promo_seen;
    /* PANVK_G2_BDA_WIDEN_TRACK: set once a buffer was created that can be bound both as a
     * uniform buffer and as a storage (texel) buffer. Until then a shader cannot write what a

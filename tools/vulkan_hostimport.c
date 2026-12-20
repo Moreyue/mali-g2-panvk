@@ -8,6 +8,10 @@
  * Then the free: the CPU writes 1 MiB of an import and the import is freed with the lines still dirty; the kernel ends its
  * DMA mapping with a cache invalidate. DIRTY counts what was lost (a failure). RACE does the same with a thread that keeps
  * writing during the free, which a driver cannot protect; it is only reported.
+ * Then uniform buffers read in place, as TOTKDroid binds its character materials: 55 rows in imported memory, the CPU
+ * writes the first 36 without cleaning them, a GPU copy in the same command buffer writes the rest, a shader copies what
+ * it reads. UBO counts the rounds with a row of the CPU's older values (a failure: PANVK_G2_IMPORT_CLEAN cleans them) and
+ * with a wrong row of the copy.
  * Run it under "strace -f -e trace=ioctl,mmap,munmap" to see what the driver asks of the kernel.
  */
 #define VK_NO_PROTOTYPES
@@ -23,6 +27,8 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "work/ubostale.h"
 
 #define CHECK(call) do { VkResult r = (call); if (r != VK_SUCCESS) { \
    fprintf(stderr, "%s failed: %d\n", #call, r); return 1; } } while (0)
@@ -69,6 +75,148 @@ race_thread(void *arg)
       }
    }
    return NULL;
+}
+
+#define UBO_ROWS 55
+#define UBO_CPU_ROWS 36
+#define UBO_SIZE (UBO_ROWS * 16)
+#define UBO_STRIDE 1024 /* the app's two buffers alternate */
+
+static int
+ubo_test(PFN_vkGetInstanceProcAddr get, VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue,
+         VkCommandBuffer cmd, PFN_vkGetMemoryHostPointerPropertiesEXT host_props,
+         const VkPhysicalDeviceMemoryProperties *mp, uint8_t *host, unsigned *bad)
+{
+   (void)physical;
+   LOAD(vkCreateBuffer); LOAD(vkGetBufferMemoryRequirements); LOAD(vkAllocateMemory); LOAD(vkBindBufferMemory);
+   LOAD(vkMapMemory); LOAD(vkFreeMemory); LOAD(vkDestroyBuffer); LOAD(vkCreateDescriptorSetLayout);
+   LOAD(vkCreatePipelineLayout); LOAD(vkCreateShaderModule); LOAD(vkCreateComputePipelines);
+   LOAD(vkCreateDescriptorPool); LOAD(vkAllocateDescriptorSets); LOAD(vkUpdateDescriptorSets);
+   LOAD(vkDestroyDescriptorSetLayout); LOAD(vkDestroyPipelineLayout); LOAD(vkDestroyShaderModule);
+   LOAD(vkDestroyPipeline); LOAD(vkDestroyDescriptorPool); LOAD(vkResetCommandBuffer); LOAD(vkBeginCommandBuffer);
+   LOAD(vkEndCommandBuffer); LOAD(vkCmdCopyBuffer); LOAD(vkCmdPipelineBarrier); LOAD(vkCmdBindPipeline);
+   LOAD(vkCmdBindDescriptorSets); LOAD(vkCmdDispatch); LOAD(vkQueueSubmit); LOAD(vkQueueWaitIdle);
+
+   /* 0: the imported pages, 1: the shader's output and the source of the copy */
+   VkBuffer buffers[2];
+   VkDeviceMemory memories[2];
+   uint32_t *out = NULL;
+   for (int b = 0; b < 2; b++) {
+      VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
+         .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT};
+      VkBufferCreateInfo bci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = b ? NULL : &eb,
+         .size = DIRTY_SIZE, .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+      CHECK(vkCreateBuffer(device, &bci, NULL, &buffers[b]));
+      VkMemoryRequirements req;
+      vkGetBufferMemoryRequirements(device, buffers[b], &req);
+      uint32_t bits = req.memoryTypeBits, type = 0;
+      VkImportMemoryHostPointerInfoEXT imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+         .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, .pHostPointer = host};
+      if (!b) {
+         VkMemoryHostPointerPropertiesEXT mhp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+         CHECK(host_props(device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host, &mhp));
+         bits &= mhp.memoryTypeBits;
+      }
+      const VkMemoryPropertyFlags want = b ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : 0;
+      while (type < mp->memoryTypeCount && (!(bits & (1u << type)) || (mp->memoryTypes[type].propertyFlags & want) != want))
+         type++;
+      if (type == mp->memoryTypeCount) { fprintf(stderr, "no memory type\n"); return 1; }
+      VkMemoryAllocateInfo mai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = b ? NULL : &imp,
+         .allocationSize = b ? req.size : DIRTY_SIZE, .memoryTypeIndex = type};
+      CHECK(vkAllocateMemory(device, &mai, NULL, &memories[b]));
+      CHECK(vkBindBufferMemory(device, buffers[b], memories[b], 0));
+      if (b) CHECK(vkMapMemory(device, memories[b], 0, VK_WHOLE_SIZE, 0, (void **)&out));
+   }
+
+   VkShaderModuleCreateInfo smi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+      .codeSize = sizeof(ubostale_spv), .pCode = ubostale_spv};
+   VkShaderModule module;
+   CHECK(vkCreateShaderModule(device, &smi, NULL, &module));
+   const unsigned rounds = 2000;
+   for (int dynamic = 1; dynamic >= 0; dynamic--) {
+      const VkDescriptorType ubo = dynamic ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+      const VkDescriptorSetLayoutBinding binds[2] = {{0, ubo, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
+      VkDescriptorSetLayoutCreateInfo dli = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+         .bindingCount = 2, .pBindings = binds};
+      VkDescriptorSetLayout dsl;
+      CHECK(vkCreateDescriptorSetLayout(device, &dli, NULL, &dsl));
+      VkPipelineLayoutCreateInfo pli = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+         .setLayoutCount = 1, .pSetLayouts = &dsl};
+      VkPipelineLayout layout;
+      CHECK(vkCreatePipelineLayout(device, &pli, NULL, &layout));
+      VkComputePipelineCreateInfo cpi = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = layout,
+         .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                   .module = module, .pName = "main"}};
+      VkPipeline pipeline;
+      CHECK(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpi, NULL, &pipeline));
+      const VkDescriptorPoolSize sizes[2] = {{ubo, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
+      VkDescriptorPoolCreateInfo dpi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1,
+         .poolSizeCount = 2, .pPoolSizes = sizes};
+      VkDescriptorPool dpool;
+      CHECK(vkCreateDescriptorPool(device, &dpi, NULL, &dpool));
+      VkDescriptorSetAllocateInfo dai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
+         .descriptorSetCount = 1, .pSetLayouts = &dsl};
+      VkDescriptorSet set;
+      CHECK(vkAllocateDescriptorSets(device, &dai, &set));
+
+      unsigned stale = 0, copied = 0;
+      for (uint32_t k = 1; k <= rounds; k++) {
+         const uint32_t at = (k & 1) * UBO_STRIDE, from = DIRTY_SIZE / 2;
+         const VkDescriptorBufferInfo bi[2] = {{buffers[0], dynamic ? 0 : at, UBO_SIZE}, {buffers[1], 0, UBO_SIZE}};
+         const VkWriteDescriptorSet w[2] = {
+            {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0, .descriptorCount = 1,
+             .descriptorType = ubo, .pBufferInfo = &bi[0]},
+            {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 1, .descriptorCount = 1,
+             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[1]}};
+         volatile uint32_t *rows = (uint32_t *)(host + at);
+         for (uint32_t i = 0; i < UBO_CPU_ROWS * 4; i++) rows[i] = k * 0x01000193u + i;
+         for (uint32_t i = UBO_CPU_ROWS * 4; i < UBO_ROWS * 4; i++) out[from / 4 + i] = k * 0x9e3779b1u + i;
+         if (!dynamic || k == 1) vkUpdateDescriptorSets(device, 2, w, 0, NULL);
+
+         VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+         CHECK(vkResetCommandBuffer(cmd, 0));
+         CHECK(vkBeginCommandBuffer(cmd, &begin));
+         const VkBufferCopy copy = {from + UBO_CPU_ROWS * 16, at + UBO_CPU_ROWS * 16, UBO_SIZE - UBO_CPU_ROWS * 16};
+         vkCmdCopyBuffer(cmd, buffers[1], buffers[0], 1, &copy);
+         VkMemoryBarrier mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT};
+         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL,
+                              0, NULL);
+         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, dynamic, &at);
+         vkCmdDispatch(cmd, 1, 1, 1);
+         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+         mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0,
+                              NULL);
+         CHECK(vkEndCommandBuffer(cmd));
+         VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd};
+         CHECK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
+         CHECK(vkQueueWaitIdle(queue));
+
+         unsigned cpu = 0, gpu = 0;
+         for (uint32_t i = 0; i < UBO_CPU_ROWS * 4; i++) cpu += out[i] != k * 0x01000193u + i;
+         for (uint32_t i = UBO_CPU_ROWS * 4; i < UBO_ROWS * 4; i++) gpu += out[i] != k * 0x9e3779b1u + i;
+         stale += cpu != 0;
+         copied += gpu != 0;
+      }
+      printf("UBO %s: %u rounds, %u with old CPU rows, %u with a wrong copied row%s\n", dynamic ? "dynamic" : "static",
+             rounds, stale, copied, stale || copied ? " BAD" : "");
+      *bad += stale || copied;
+      vkDestroyDescriptorPool(device, dpool, NULL);
+      vkDestroyPipeline(device, pipeline, NULL);
+      vkDestroyPipelineLayout(device, layout, NULL);
+      vkDestroyDescriptorSetLayout(device, dsl, NULL);
+   }
+   vkDestroyShaderModule(device, module, NULL);
+   for (int b = 0; b < 2; b++) {
+      vkDestroyBuffer(device, buffers[b], NULL);
+      vkFreeMemory(device, memories[b], NULL);
+   }
+   return 0;
 }
 
 int
@@ -297,6 +445,7 @@ main(int argc, char **argv)
          bad += lost != 0;
       }
    }
+   if (ubo_test(get, instance, physical, device, queue, cmd, host_props, &mp, host, &bad)) return 1;
    vkDestroyCommandPool(device, pool, NULL);
    vkDestroyDevice(device, NULL);
    vkDestroyInstance(instance, NULL);
