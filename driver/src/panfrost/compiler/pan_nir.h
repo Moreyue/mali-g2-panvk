@@ -244,6 +244,7 @@ unsigned pan_g2_ssa_slack(void);
 bool pan_g2_fuse_csel(void);
 bool pan_g2_reuse_tex_pair(void);
 unsigned pan_g2_isel(void);
+unsigned pan_g2_latency(void);
 unsigned pan_g2_idvs_spec(void);
 unsigned pan_g2_idvs_store_pos(void);
 bool pan_g2_preload_direct(void);

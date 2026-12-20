@@ -2387,7 +2387,7 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
       if (!g2_dump.out_of_memory &&
           (shader->info.tls_size >= 256 ||
            (vs_ls && shader->info.stats.valhall.ls >= vs_ls)) &&
-          p_atomic_inc_return(&g2_dumped) <= 64) {
+          p_atomic_inc_return(&g2_dumped) <= (vs_ls ? 2048 : 64)) {
          char path[160];
          snprintf(path, sizeof(path),
                   "/storage/emulated/0/Download/panvk-vsdump/vs-%u-tls%u-%s.nir",

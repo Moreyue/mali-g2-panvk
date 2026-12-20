@@ -1675,6 +1675,10 @@ bi_emit_intrinsic(bi_builder *b, nir_intrinsic_instr *instr)
       bi_instr *I = bi_emit_store(b, instr, BI_SEG_NONE,
                                   va_memory_access_from_nir(instr));
       I->is_psiz_write = instr->intrinsic == nir_intrinsic_store_global_psiz_pan;
+      /* Only pan_nir_lower_vs_outputs() uses these hints on plain stores */
+      I->g2_vs_out = (b->shader->g2_latency & BITFIELD_BIT(1)) &&
+                     b->shader->stage == MESA_SHADER_VERTEX &&
+                     (nir_intrinsic_access(instr) & (ACCESS_ESTREAM_PAN | ACCESS_ISTREAM_PAN));
       break;
    }
 
@@ -4864,6 +4868,25 @@ pan_g2_isel(void)
    return debug_get_option_g2_isel();
 }
 
+/* PAN_G2_LATENCY, v15: fewer memory round trips one after the other. The tiler waits for
+ * position shading, and a position shader that sends a load, waits for it, uses it and only
+ * then sends the next one takes one round trip per load (2.69 section 140).
+ *   bit 0: loads do not wait for other loads (va_insert_flow), all stages.
+ *   bit 1: vertex output stores wait for no memory access and none waits for them.
+ *   bit 2: vertex shaders are scheduled for latency before register allocation
+ *          (bi_latency_schedule): all the loads that can go out together do.
+ *   bit 3: vertex shaders: the ifs texture size queries leave are flattened into selects.
+ *   bit 4: vertex shaders: loads are not moved down to their first use, and go up past ifs
+ *          and loops to where their address is known (g2_nir_hoist_loads).
+ *   bits 8-15: registers the schedule of bit 2 may fill, 0 for the default of 44. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_latency, "PAN_G2_LATENCY", 0)
+
+unsigned
+pan_g2_latency(void)
+{
+   return debug_get_option_g2_latency();
+}
+
 DEBUG_GET_ONCE_BOOL_OPTION(g2_reuse_tex_pair, "PAN_G2_REUSE_TEX_PAIR", false)
 
 bool
@@ -4923,7 +4946,17 @@ bi_compile_variant_nir(nir_shader *nir,
 {
    bi_context *ctx = rzalloc(NULL, bi_context);
    ctx->g2_reg_cap = reg_cap;
-   ctx->g2_sched_mode = sched_mode;
+   ctx->g2_sched_mode = sched_mode & 1;
+   ctx->g2_latency = inputs->arch >= 15 ? pan_g2_latency() : 0;
+   if (nir->info.stage != MESA_SHADER_VERTEX)
+      ctx->g2_latency &= ~(BITFIELD_BIT(2) | BITFIELD_BIT(4));
+   /* What is left out of PAN_G2_LATENCY after it spilled: first bit 4, then bit 2 as well */
+   ctx->g2_lat_off = sched_mode & (G2_LAT_NO_HOIST | G2_LAT_NO_SCHED);
+   const bool sink_again = ctx->g2_lat_off && (ctx->g2_latency & BITFIELD_BIT(4));
+   if (ctx->g2_lat_off)
+      ctx->g2_latency &= ~BITFIELD_BIT(4);
+   if (ctx->g2_lat_off & G2_LAT_NO_SCHED)
+      ctx->g2_latency &= ~BITFIELD_BIT(2);
    ctx->g2_ssa_slack = ssa_slack;
    ctx->g2_lcra_cap = lcra_cap;
    struct bi_shader_info info = {
@@ -4973,6 +5006,20 @@ bi_compile_variant_nir(nir_shader *nir,
          NIR_PASS(progress, nir, nir_opt_dce);
          NIR_PASS(progress, nir, nir_opt_dead_cf);
          NIR_PASS(progress, nir, nir_opt_cse);
+      }
+   }
+
+   if ((ctx->g2_latency & BITFIELD_BIT(4)) || sink_again) {
+      /* The last IDVS variant and unified shaders are not clones, and the retry without this
+       * starts from the same NIR. */
+      if (ctx->nir == nir && ralloc_parent(nir) != ctx)
+         ctx->nir = nir = nir_shader_clone(ctx, nir);
+      if (sink_again) {
+         /* As bi_optimize_late_gcm() does without bit 4 */
+         NIR_PASS(_, nir, nir_opt_sink, nir_move_all);
+         NIR_PASS(_, nir, nir_opt_move, nir_move_all);
+      } else {
+         NIR_PASS(_, nir, g2_nir_hoist_loads);
       }
    }
 
@@ -5182,6 +5229,8 @@ bi_compile_variant_nir(nir_shader *nir,
 
    if (likely(!(bifrost_debug & BIFROST_DBG_NOPSCHED))) {
       bi_pressure_schedule(ctx);
+      if (ctx->g2_latency & BITFIELD_BIT(2))
+         bi_latency_schedule(ctx);
       bi_validate(ctx, "Pre-RA scheduling");
    }
 
@@ -5303,7 +5352,8 @@ g2_try_slack(bi_context *ctx, nir_shader *nir, const struct pan_compile_inputs *
    *info = *info_before;
    binary->size = offset;
    bi_context *other =
-      bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, 0, slack, cap, 0);
+      bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, ctx->g2_lat_off, slack,
+                             cap, 0);
 
    if (ctx->g2_lcra_gave_up ||
        (!other->g2_lcra_gave_up && other->spills + other->fills < ctx->spills + ctx->fills)) {
@@ -5354,6 +5404,23 @@ bi_compile_variant_gcm(nir_shader *nir, nir_shader *gcm_nir,
    bi_context *ctx =
       bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, 0, slack,
                              slack ? 4 : 0, 0);
+
+   /* Loads sent together need their registers together. A spill costs the round trips the
+    * schedule saves, so then compile without it. */
+   while ((ctx->g2_latency & (BITFIELD_BIT(2) | BITFIELD_BIT(4))) &&
+          (ctx->g2_lcra_gave_up || ctx->spills || ctx->fills)) {
+      const unsigned lat_off = (ctx->g2_latency & BITFIELD_BIT(4)) &&
+                                     (ctx->g2_latency & BITFIELD_BIT(2))
+                                  ? G2_LAT_NO_HOIST
+                                  : G2_LAT_NO_HOIST | G2_LAT_NO_SCHED;
+
+      ralloc_free(ctx);
+      *info = info_before;
+      binary->size = offset;
+      ctx = bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, lat_off, slack,
+                                   slack ? 4 : 0, 0);
+   }
+
    /* A few registers more for the allocator to lose to fragmentation are usually much
     * cheaper than letting it spill: what it spills is filled before every use, and each
     * round rebuilds the interference graph. Step up until it (almost) fits at once. Where
@@ -5370,10 +5437,12 @@ bi_compile_variant_gcm(nir_shader *nir, nir_shader *gcm_nir,
                          24);
    }
    if (ctx->g2_lcra_gave_up) {
+      const unsigned lat_off = ctx->g2_lat_off;
+
       ralloc_free(ctx);
       *info = info_before;
       binary->size = offset;
-      ctx = bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, 0, 0, 0, 0);
+      ctx = bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, lat_off, 0, 0, 0);
    }
 
    /* No higher register step, no more spill and fill instructions, no more TLS. */
@@ -5429,7 +5498,8 @@ bi_compile_variant_gcm(nir_shader *nir, nir_shader *gcm_nir,
          *info = info_before;
          binary->size = offset;
          bi_context *other =
-            bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, 1,
+            bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs,
+                                   1 | ctx->g2_lat_off,
                                    ctx->g2_ssa_slack, ctx->g2_ssa_slack ? 4 : 0, 0);
          if (!other->g2_lcra_gave_up &&
              other->spills + other->fills < ctx->spills + ctx->fills) {
@@ -5459,7 +5529,8 @@ bi_compile_variant_gcm(nir_shader *nir, nir_shader *gcm_nir,
          *info = info_before;
          binary->size = offset;
          bi_context *other =
-            bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, 1,
+            bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs,
+                                   1 | ctx->g2_lat_off,
                                    ctx->g2_ssa_slack, ctx->g2_ssa_slack ? 4 : 0, 0);
          if (!other->g2_lcra_gave_up &&
              other->info.work_reg_count < ctx->info.work_reg_count &&

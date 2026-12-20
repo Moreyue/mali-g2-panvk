@@ -122,6 +122,32 @@ bi_is_memory_access(const bi_instr *I)
    }
 }
 
+/* Whether a memory access needs the ones before it finished at all */
+static bool
+g2_is_tracked_access(const bi_instr *I)
+{
+   return bi_is_memory_access(I) && !I->g2_vs_out;
+}
+
+static bool
+g2_is_memory_write(const bi_instr *I)
+{
+   const enum bifrost_message_type msg = bi_get_opcode_props(I)->message;
+
+   return msg == BIFROST_MESSAGE_STORE || msg == BIFROST_MESSAGE_ATOMIC;
+}
+
+/* The slots a memory access waits for: all pending ones, or with PAN_G2_LATENCY bit 0 only the
+ * writes when it is a load. */
+static uint8_t
+g2_memory_waits(const struct bi_scoreboard_state *st, const bi_instr *I, unsigned latency)
+{
+   if (!g2_is_tracked_access(I))
+      return 0;
+
+   return ((latency & 1) && !g2_is_memory_write(I)) ? st->store : st->memory;
+}
+
 /* Update the scoreboard model to assign an instruction to a given slot */
 
 static void
@@ -130,8 +156,11 @@ bi_push_instr(struct bi_scoreboard_state *st, bi_instr *I)
    if (bi_get_opcode_props(I)->sr_write)
       st->write[I->slot] |= bi_write_mask(I);
 
-   if (bi_is_memory_access(I))
+   if (g2_is_tracked_access(I)) {
       st->memory |= BITFIELD_BIT(I->slot);
+      if (g2_is_memory_write(I))
+         st->store |= BITFIELD_BIT(I->slot);
+   }
 
    if (bi_get_opcode_props(I)->message == BIFROST_MESSAGE_VARYING)
       st->varying |= BITFIELD_BIT(I->slot);
@@ -143,6 +172,7 @@ bi_pop_slot(struct bi_scoreboard_state *st, unsigned slot)
    st->write[slot] = 0;
    st->varying &= ~BITFIELD_BIT(slot);
    st->memory &= ~BITFIELD_BIT(slot);
+   st->store &= ~BITFIELD_BIT(slot);
 
    return BITFIELD_BIT(slot);
 }
@@ -165,7 +195,7 @@ bi_depend_on_writers(struct bi_scoreboard_state *st, uint64_t regmask)
 /* Sets the dependencies for a given clause, updating the model */
 
 static void
-bi_set_dependencies(bi_block *block, bi_instr *I,
+bi_set_dependencies(bi_context *ctx, bi_block *block, bi_instr *I,
                     struct bi_scoreboard_state *st)
 {
    /* Depend on writers to handle read-after-write and write-after-write
@@ -182,11 +212,10 @@ bi_set_dependencies(bi_block *block, bi_instr *I,
          I->flow |= bi_pop_slot(st, slot);
    }
 
-   /* For now, serialize all memory access */
-   if (bi_is_memory_access(I)) {
-      u_foreach_bit(slot, st->memory)
-         I->flow |= bi_pop_slot(st, slot);
-   }
+   /* Serialize memory access, but for loads among themselves and vertex outputs
+    * (PAN_G2_LATENCY) */
+   u_foreach_bit(slot, g2_memory_waits(st, I, ctx->g2_latency))
+      I->flow |= bi_pop_slot(st, slot);
 
    /* We need to wait for all general slots before a barrier. The reason is
     * unknown. In theory, this is redundant, since the BARRIER instruction will
@@ -226,6 +255,7 @@ scoreboard_block_update(bi_context *ctx, bi_block *blk)
          blk->scoreboard_in.write[i] |= (*pred)->scoreboard_out.write[i];
          blk->scoreboard_in.varying |= (*pred)->scoreboard_out.varying;
          blk->scoreboard_in.memory |= (*pred)->scoreboard_out.memory;
+         blk->scoreboard_in.store |= (*pred)->scoreboard_out.store;
       }
    }
 
@@ -234,7 +264,7 @@ scoreboard_block_update(bi_context *ctx, bi_block *blk)
    /* Assign locally */
 
    bi_foreach_instr_in_block(blk, I) {
-      bi_set_dependencies(blk, I, &state);
+      bi_set_dependencies(ctx, blk, I, &state);
       bi_push_instr(&state, I);
    }
 
@@ -427,7 +457,7 @@ va_assign_scoreboard(bi_context *ctx)
  * Flow control on an instruction takes effect after it; on a branch it is taken to hold
  * on both ways out, as the pass above places it. */
 static void
-g2_check_block(bi_block *blk, struct bi_scoreboard_state *st, unsigned *bad)
+g2_check_block(bi_context *ctx, bi_block *blk, struct bi_scoreboard_state *st, unsigned *bad)
 {
    bi_foreach_instr_in_block(blk, I) {
       uint8_t need = 0;
@@ -441,8 +471,7 @@ g2_check_block(bi_block *blk, struct bi_scoreboard_state *st, unsigned *bad)
       if (bi_ld_vary_writes_hidden_register(I))
          need |= st->varying;
 
-      if (bi_is_memory_access(I))
-         need |= st->memory;
+      need |= g2_memory_waits(st, I, ctx->g2_latency);
 
       if (I->op == BI_OPCODE_BARRIER) {
          for (unsigned i = 0; i < VA_NUM_GENERAL_SLOTS; ++i) {
@@ -496,9 +525,10 @@ va_g2_validate_flow(bi_context *ctx)
 
             st.varying |= p->varying;
             st.memory |= p->memory;
+            st.store |= p->store;
          }
 
-         g2_check_block(blk, &st, NULL);
+         g2_check_block(ctx, blk, &st, NULL);
 
          if (memcmp(&st, &out[blk->index], sizeof(st))) {
             out[blk->index] = st;
@@ -518,9 +548,10 @@ va_g2_validate_flow(bi_context *ctx)
 
          st.varying |= p->varying;
          st.memory |= p->memory;
+         st.store |= p->store;
       }
 
-      g2_check_block(blk, &st, &bad);
+      g2_check_block(ctx, blk, &st, &bad);
    }
 
    ralloc_free(out);

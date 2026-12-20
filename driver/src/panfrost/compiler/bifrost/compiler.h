@@ -623,6 +623,11 @@ typedef struct {
     * create a variant without psiz writes */
    bool is_psiz_write;
 
+   /* PAN_G2_LATENCY bit 1: a vertex output written to the buffer the hardware hands out for
+    * it. No other access touches that memory and every output is written once, so nothing
+    * has to wait for it. */
+   bool g2_vs_out;
+
    /* Tags the two instructions va_lower_blend() appends after BLEND to call
     * a blend shader. Under fixed-function blending, they are always skipped,
     * so they are a fixed ABI cost rather than shader work and are excluded
@@ -973,9 +978,10 @@ struct bi_scoreboard_state {
    uint64_t read[BI_NUM_SLOTS];
    uint64_t write[BI_NUM_SLOTS];
 
-   /* Nonregister dependencies present by a slot */
+   /* Nonregister dependencies present by a slot. store: the part of memory that writes */
    uint8_t varying : BI_NUM_SLOTS;
    uint8_t memory : BI_NUM_SLOTS;
+   uint8_t store : BI_NUM_SLOTS;
 };
 
 typedef struct bi_block {
@@ -1289,6 +1295,8 @@ bi_preload_reg_v14_layout(enum bi_preload val, unsigned arch)
 /* PAN_G2_PRELOAD_DIRECT (bifrost_compile.c) */
 bool pan_g2_preload_direct(void);
 unsigned pan_g2_isel(void);
+unsigned pan_g2_latency(void);
+bool g2_nir_hoist_loads(nir_shader *nir);
 unsigned pan_g2_spill(void);
 unsigned pan_g2_quad_clper(void);
 
@@ -1403,6 +1411,12 @@ typedef struct {
     * top-down candidates (see bi_pressure_schedule) */
    unsigned g2_sched_mode;
 
+   /* PAN_G2_LATENCY for this compile, the parts a retry turned off (G2_LAT_NO_*), and whether
+    * bi_latency_schedule() changed anything */
+   unsigned g2_latency;
+   unsigned g2_lat_off;
+   bool g2_lat_used;
+
    /* Register allocation attempts with the whole file (spill rounds + 1) */
    unsigned g2_lcra_iters;
 
@@ -1428,6 +1442,14 @@ typedef struct {
    unsigned constant_pool_size_B;
    unsigned constant_pool_offset_B;
 } bi_context;
+
+/* In the sched_mode of a compile, next to the flag for bi_pressure_schedule() in bit 0: parts
+ * of PAN_G2_LATENCY to do without */
+#define G2_LAT_NO_HOIST BITFIELD_BIT(1)
+#define G2_LAT_NO_SCHED BITFIELD_BIT(2)
+
+/* PAN_G2_LATENCY bit 2 (bi_pressure_schedule.c) */
+void bi_latency_schedule(bi_context *ctx);
 
 static inline enum bi_round
 bi_round_mode(bi_context *ctx, unsigned bit_size)

@@ -2,7 +2,7 @@
 # chain386: the game's own rate with several drivers and settings, taken in turns so that heat is spread evenly. No
 # frame cap, no 30 fps hold, no frame generation; system governor. Each variant is <tag>[:<record thread mode>[:<prop
 # suffix>=<value>...]], e.g. exp264:6:g2.foo=1. The first round takes a screenshot of each.
-# usage: sh chain386.sh "<variant> <variant> ..." ["<places>"] [rounds] ["regress" to run the regression on each tag first, else -] [GPU hz:
+# usage: sh chain386.sh "<variant> <variant> ..." ["<places>"] [rounds] ["regress" to run the regression on each tag first, or the tags to run it on, else -] [GPU hz:
 # pinned, with the DDR at 9600] ; counters in <label>-cnt1..5.json
 R=/data/local/tmp/mali-g2; C=$R/sgtotk/c386; E=/storage/emulated/0/Android/data/com.totkrecompandroid/files
 FG=debug.mesa.panvk.g2.framegen; RT=debug.mesa.panvk.g2.record.thread; D=/storage/emulated/0/Download/panvk-regress
@@ -20,7 +20,8 @@ restore() {
 trap restore EXIT; trap 'exit 4' INT TERM HUP
 rm -rf $C; mkdir -p $C; : > $C/sum.txt
 for v in $VARS; do [ -s $R/drv/${v%%:*}/libvulkan_panfrost.so ] || { echo "no driver ${v%%:*}"; exit 2; }; done
-[ "$4" = regress ] && for t in $(for v in $VARS; do echo ${v%%:*}; done | sort -u); do
+case "$4" in regress) RT_TAGS=$(for v in $VARS; do echo ${v%%:*}; done | sort -u);; exp*) RT_TAGS=$4;; *) RT_TAGS=;; esac
+for t in $RT_TAGS; do
   REGRESS_SUITES="msaa tiles depthrb" sh regress.sh $t > /dev/null 2>&1
   echo "$t regress pass=$(grep -c PASS $D/$t.txt) fail=$(grep -c FAIL $D/$t.txt) faults $(faults)"; [ "$(faults)" = 0 ] || exit 5; done
 setprop $FG 0; GPU_PAGES=1441792; WARM=110; SAMP=40; MOVE=; export GPU_PAGES WARM SAMP SHOTS MOVE

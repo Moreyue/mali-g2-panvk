@@ -41,9 +41,19 @@ add_dep(struct sched_node *a, struct sched_node *b)
       dag_add_edge(&a->dag, &b->dag, 0);
 }
 
+static void
+add_loads(struct sched_node *node, struct util_dynarray *loads)
+{
+   util_dynarray_foreach(loads, struct sched_node *, l)
+      add_dep(node, *l);
+   util_dynarray_clear(loads);
+}
+
+/* relaxed: for bi_latency_schedule(). Loads only stay behind the stores before them, not behind
+ * each other, and vertex outputs depend on nothing but what they read. */
 static struct dag *
 create_dag(bi_context *ctx, bi_block *block, void *memctx,
-           struct sched_node ***nodes_out, unsigned *count_out)
+           struct sched_node ***nodes_out, unsigned *count_out, bool relaxed)
 {
    unsigned count = 0;
    bi_foreach_instr_in_block(block, I)
@@ -63,6 +73,10 @@ create_dag(bi_context *ctx, bi_block *block, void *memctx,
 
    /* Last memory store, to serialize loads and stores against */
    struct sched_node *memory_store = NULL;
+
+   /* relaxed: every load since that store */
+   struct util_dynarray loads;
+   util_dynarray_init(&loads, memctx);
 
    bi_foreach_instr_in_block(block, I) {
       /* Leave branches at the end */
@@ -92,7 +106,11 @@ create_dag(bi_context *ctx, bi_block *block, void *memctx,
           * other memory access. However, UBO memory is read-only
           * so it can be moved around freely.
           */
-         if (I->seg != BI_SEG_UBO) {
+         if (I->seg != BI_SEG_UBO && relaxed) {
+            add_dep(node, memory_store);
+            util_dynarray_append(&loads, node);
+            memory_load = node;
+         } else if (I->seg != BI_SEG_UBO) {
             add_dep(node, memory_store);
             /* Chain loads together so a store cannot be scheduled
              * between two loads to the same address. Without alias
@@ -120,6 +138,9 @@ create_dag(bi_context *ctx, bi_block *block, void *memctx,
 
       case BIFROST_MESSAGE_STORE:
          assert(I->seg != BI_SEG_UBO);
+         if (relaxed && I->g2_vs_out)
+            break;
+         add_loads(node, &loads);
          add_dep(node, memory_load);
          add_dep(node, memory_store);
          memory_store = node;
@@ -127,6 +148,7 @@ create_dag(bi_context *ctx, bi_block *block, void *memctx,
 
       case BIFROST_MESSAGE_ATOMIC:
       case BIFROST_MESSAGE_BARRIER:
+         add_loads(node, &loads);
          add_dep(node, memory_load);
          add_dep(node, memory_store);
          memory_load = node;
@@ -166,6 +188,7 @@ create_dag(bi_context *ctx, bi_block *block, void *memctx,
           * barrier. We need to serialize against *all* operations with
           * side-effects in that case.
           */
+         add_loads(node, &loads);
          add_dep(node, memory_load);
          add_dep(node, memory_store);
          memory_load = node;
@@ -451,7 +474,7 @@ pressure_schedule_block(bi_context *ctx, bi_block *block, BITSET_WORD *live,
 {
    struct sched_node **nodes;
    unsigned nr_nodes;
-   struct sched_ctx s = {.dag = create_dag(ctx, block, memctx, &nodes, &nr_nodes),
+   struct sched_ctx s = {.dag = create_dag(ctx, block, memctx, &nodes, &nr_nodes, false),
                          .live = live};
 
    /* off by a constant, that's ok */
@@ -490,7 +513,7 @@ pressure_schedule_block(bi_context *ctx, bi_block *block, BITSET_WORD *live,
    assert(nr == nr_nodes);
    signed greedy_max = bu_measure(block, greedy, nr, uses_left, memctx);
 
-   struct sched_ctx s2 = {.dag = create_dag(ctx, block, memctx, &nodes, &nr_nodes),
+   struct sched_ctx s2 = {.dag = create_dag(ctx, block, memctx, &nodes, &nr_nodes, false),
                           .live = live};
    struct sched_node **dfs = ralloc_array(memctx, struct sched_node *, nr_nodes);
    nr = bu_schedule(ctx, block, &s2, true, dfs, &unused);
@@ -531,6 +554,189 @@ bi_pressure_schedule(bi_context *ctx)
 
    bi_foreach_block(ctx, block)
       pressure_schedule_block(ctx, block, live, uses_left, memctx);
+
+   ralloc_free(memctx);
+}
+
+/* Latency scheduling (PAN_G2_LATENCY bit 2). What counts for a vertex shader is not how many
+ * instructions a warp issues but how many memory round trips it takes one after the other: the
+ * tiler waits for the positions in order. A top-down list schedule on a clock where a message
+ * takes LAT_MESSAGE and anything else one unit, the instruction with the longest way to the end
+ * of the block first. Addresses and loads therefore go out together, as long as the registers
+ * last, and the arithmetic fills the wait. */
+#define LAT_MESSAGE 64
+#define LAT_TEXTURE 96
+
+static unsigned
+lat_of(const bi_instr *I)
+{
+   switch (bi_get_opcode_props(I)->message) {
+   case BIFROST_MESSAGE_NONE:
+      return 1;
+   case BIFROST_MESSAGE_TEX:
+      return LAT_TEXTURE;
+   default:
+      return LAT_MESSAGE;
+   }
+}
+
+/* Length of an order on that clock */
+static unsigned
+lat_measure(struct sched_node **order, unsigned n, unsigned *finish)
+{
+   unsigned t = 0, end = 0;
+
+   for (unsigned i = 0; i < n; ++i) {
+      util_dynarray_foreach(&order[i]->dag.edges, struct dag_edge, e)
+         t = MAX2(t, finish[((struct sched_node *)e->child)->index]);
+      finish[order[i]->index] = t + lat_of(order[i]->instr);
+      end = MAX2(end, finish[order[i]->index]);
+      t++;
+   }
+   return end;
+}
+
+static void
+latency_schedule_block(bi_context *ctx, bi_block *block, const uint8_t *size,
+                       unsigned *uses_left, signed limit, void *memctx)
+{
+   struct sched_node **nodes;
+   unsigned n;
+
+   create_dag(ctx, block, memctx, &nodes, &n, true);
+   if (n < 3 || n > 4096)
+      return;
+
+   unsigned *deps = rzalloc_array(memctx, unsigned, n);
+   unsigned *nr_users = rzalloc_array(memctx, unsigned, n);
+   unsigned *fill = rzalloc_array(memctx, unsigned, n);
+   unsigned **users = ralloc_array(memctx, unsigned *, n);
+   unsigned *height = rzalloc_array(memctx, unsigned, n);
+   unsigned *earliest = rzalloc_array(memctx, unsigned, n);
+   unsigned *finish = rzalloc_array(memctx, unsigned, n);
+   bool *ready = rzalloc_array(memctx, bool, n);
+   struct sched_node **order = ralloc_array(memctx, struct sched_node *, n);
+   unsigned messages = 0;
+
+   for (unsigned i = 0; i < n; ++i) {
+      messages += bi_get_opcode_props(nodes[i]->instr)->message != BIFROST_MESSAGE_NONE;
+      util_dynarray_foreach(&nodes[i]->dag.edges, struct dag_edge, e) {
+         deps[i]++;
+         nr_users[((struct sched_node *)e->child)->index]++;
+      }
+   }
+   if (messages < 2)
+      return;
+
+   for (unsigned i = 0; i < n; ++i)
+      users[i] = ralloc_array(memctx, unsigned, MAX2(nr_users[i], 1));
+   for (unsigned i = 0; i < n; ++i) {
+      util_dynarray_foreach(&nodes[i]->dag.edges, struct dag_edge, e) {
+         unsigned c = ((struct sched_node *)e->child)->index;
+         users[c][fill[c]++] = i;
+      }
+      ready[i] = deps[i] == 0;
+   }
+
+   /* Dependences point back in program order, so the users of a node come after it */
+   for (unsigned i = n; i-- > 0;) {
+      for (unsigned u = 0; u < nr_users[i]; ++u)
+         height[i] = MAX2(height[i], height[users[i][u]]);
+      height[i] += lat_of(nodes[i]->instr);
+   }
+
+   const unsigned old_time = lat_measure(nodes, n, finish);
+   const signed old_max = td_max_pressure(block, nodes, n, uses_left);
+
+   signed live_in = 0;
+   unsigned v;
+   BITSET_FOREACH_SET(v, block->ssa_live_in, ctx->ssa_alloc)
+      live_in += size[v];
+
+   /* Never fill more than the order there is, or the limit */
+   const signed room = MAX2(limit - live_in, old_max);
+
+   td_count_uses(block, uses_left, false);
+   signed pressure = 0;
+   unsigned t = 0;
+
+   for (unsigned k = 0; k < n; ++k) {
+      unsigned best = n, stall = n, tight = n;
+      signed tight_delta = INT32_MAX;
+
+      for (unsigned i = 0; i < n; ++i) {
+         if (!ready[i])
+            continue;
+
+         const signed d = td_delta(nodes[i]->instr, uses_left, block->ssa_live_out);
+
+         if (d < tight_delta || (d == tight_delta && earliest[i] < earliest[tight])) {
+            tight = i;
+            tight_delta = d;
+         }
+         if (d > 0 && pressure + d > room)
+            continue;
+         if (earliest[i] <= t) {
+            if (best == n || height[i] > height[best])
+               best = i;
+         } else if (stall == n || earliest[i] < earliest[stall] ||
+                    (earliest[i] == earliest[stall] && height[i] > height[stall])) {
+            stall = i;
+         }
+      }
+
+      /* Nothing to do before a message comes back, or no registers left */
+      if (best == n)
+         best = stall != n ? stall : tight;
+      assert(best < n);
+
+      t = MAX2(t, earliest[best]);
+      const unsigned done = t + lat_of(nodes[best]->instr);
+      t++;
+
+      ready[best] = false;
+      order[k] = nodes[best];
+      pressure += td_delta(nodes[best]->instr, uses_left, block->ssa_live_out);
+      td_retire(nodes[best]->instr, uses_left);
+      for (unsigned u = 0; u < nr_users[best]; ++u) {
+         unsigned p = users[best][u];
+         earliest[p] = MAX2(earliest[p], done);
+         if (--deps[p] == 0)
+            ready[p] = true;
+      }
+   }
+
+   const unsigned new_time = lat_measure(order, n, finish);
+   const signed new_max = td_max_pressure(block, order, n, uses_left);
+
+   /* At least half a round trip, and no more registers than allowed */
+   if (new_time + LAT_MESSAGE / 2 > old_time || new_max > room)
+      return;
+
+   for (unsigned i = n; i-- > 0;) {
+      bi_remove_instruction(order[i]->instr);
+      list_add(&order[i]->instr->link, &block->instructions);
+   }
+   ctx->g2_lat_used = true;
+}
+
+void
+bi_latency_schedule(bi_context *ctx)
+{
+   bi_compute_liveness_ssa(ctx);
+
+   void *memctx = ralloc_context(ctx);
+   unsigned *uses_left = rzalloc_array(memctx, unsigned, ctx->ssa_alloc);
+   uint8_t *size = rzalloc_array(memctx, uint8_t, ctx->ssa_alloc);
+   const unsigned want = (ctx->g2_latency >> 8) & 0xff;
+
+   bi_foreach_instr_global(ctx, I) {
+      bi_foreach_dest(I, d)
+         size[I->dest[d].value] = bi_count_write_registers(I, d);
+   }
+
+   bi_foreach_block(ctx, block)
+      latency_schedule_block(ctx, block, size, uses_left, want ? want : 44, memctx);
 
    ralloc_free(memctx);
 }

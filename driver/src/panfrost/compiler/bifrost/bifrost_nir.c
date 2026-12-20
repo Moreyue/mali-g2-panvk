@@ -1031,6 +1031,204 @@ g2_flatten_empty_ifs(nir_shader *nir)
    return nir_opt_peephole_select(nir, &opts);
 }
 
+/* PAN_G2_LATENCY bit 4. Blocks on one level of the control flow tree all run or none does, so a
+ * load in a later one may as well go out in the first where its address is known, and wait there
+ * together with the others instead of after them. Only loads nothing can write to in between,
+ * and not inside loops, where a break can skip the rest of the body. */
+static bool
+g2_is_hoistable_load(const nir_instr *instr)
+{
+   if (instr->type == nir_instr_type_tex)
+      return true;
+   if (instr->type != nir_instr_type_intrinsic)
+      return false;
+
+   nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+
+   switch (intr->intrinsic) {
+   case nir_intrinsic_load_ubo:
+   case nir_intrinsic_load_attr_pan:
+   case nir_intrinsic_lea_attr_pan:
+   case nir_intrinsic_lea_buf_pan:
+   case nir_intrinsic_load_global_constant:
+      return true;
+   case nir_intrinsic_load_global:
+   case nir_intrinsic_load_ssbo:
+   case nir_intrinsic_load_ssbo_address:
+      return nir_intrinsic_can_reorder(intr);
+   default:
+      return false;
+   }
+}
+
+/* What an address is made of, and can move along with the load */
+static bool
+g2_is_hoistable_calc(const nir_instr *instr)
+{
+   switch (instr->type) {
+   case nir_instr_type_alu:
+   case nir_instr_type_load_const:
+   case nir_instr_type_undef:
+      return true;
+   case nir_instr_type_intrinsic:
+      return nir_intrinsic_can_reorder(nir_instr_as_intrinsic(instr));
+   default:
+      return false;
+   }
+}
+
+struct g2_hoist_state {
+   /* For the blocks of the list being handled: 1 + position in it, 0 for all others */
+   unsigned *level;
+   nir_block **blocks;
+};
+
+static bool
+g2_hoist_max_src(nir_src *src, void *data)
+{
+   unsigned **p = data;
+   unsigned *earliest = p[0], *out = p[1];
+
+   *out = MAX2(*out, earliest[src->ssa->index]);
+   return true;
+}
+
+static void g2_hoist_instr(nir_instr *instr, nir_block *to, unsigned pos,
+                           const struct g2_hoist_state *s);
+
+struct g2_hoist_move {
+   nir_block *to;
+   unsigned pos;
+   const struct g2_hoist_state *s;
+};
+
+static bool
+g2_hoist_src(nir_src *src, void *data)
+{
+   struct g2_hoist_move *m = data;
+   nir_instr *def = nir_def_instr(src->ssa);
+
+   if (m->s->level[def->block->index] > m->pos)
+      g2_hoist_instr(def, m->to, m->pos, m->s);
+   return true;
+}
+
+static void
+g2_hoist_instr(nir_instr *instr, nir_block *to, unsigned pos, const struct g2_hoist_state *s)
+{
+   struct g2_hoist_move m = {to, pos, s};
+
+   nir_foreach_src(instr, g2_hoist_src, &m);
+   nir_instr_move(nir_after_block_before_jump(to), instr);
+}
+
+struct g2_hoist_nested {
+   unsigned *earliest;
+   unsigned pos;
+};
+
+static bool
+g2_hoist_nested_def(nir_def *def, void *data)
+{
+   struct g2_hoist_nested *m = data;
+
+   m->earliest[def->index] = m->pos;
+   return true;
+}
+
+static bool
+g2_hoist_list(nir_shader *nir, struct exec_list *list, unsigned num_blocks, unsigned num_defs)
+{
+   bool progress = false;
+   unsigned n = 0;
+
+   foreach_list_typed(nir_cf_node, node, node, list) {
+      if (node->type == nir_cf_node_if) {
+         nir_if *nif = nir_cf_node_as_if(node);
+         progress |= g2_hoist_list(nir, &nif->then_list, num_blocks, num_defs);
+         progress |= g2_hoist_list(nir, &nif->else_list, num_blocks, num_defs);
+      }
+      n += node->type == nir_cf_node_block;
+   }
+   if (n < 2)
+      return progress;
+
+   struct g2_hoist_state s = {
+      .level = rzalloc_array(NULL, unsigned, num_blocks),
+      .blocks = rzalloc_array(NULL, nir_block *, n + 1),
+   };
+   /* The first block of the list (as 1 + position) each value could be computed in; 0 for what
+    * comes from outside the list */
+   unsigned *earliest = rzalloc_array(NULL, unsigned, num_defs);
+
+   n = 0;
+   foreach_list_typed(nir_cf_node, node, node, list) {
+      if (node->type == nir_cf_node_block) {
+         s.blocks[++n] = nir_cf_node_as_block(node);
+         s.level[s.blocks[n]->index] = n;
+      }
+   }
+
+   for (unsigned k = 1; k <= n; ++k) {
+      /* What the if or loop before this block computes is there from this block on. Values can
+       * be used past the end of either without a phi, when only one way leads out of it. */
+      nir_cf_node *before = nir_cf_node_prev(&s.blocks[k]->cf_node);
+
+      if (before) {
+         struct g2_hoist_nested m = {earliest, k};
+
+         nir_foreach_block_in_cf_node(block, before) {
+            nir_foreach_instr(instr, block)
+               nir_foreach_def(instr, g2_hoist_nested_def, &m);
+         }
+      }
+
+      nir_foreach_instr_safe(instr, s.blocks[k]) {
+         nir_def *def = nir_instr_def(instr);
+
+         if (!def)
+            continue;
+
+         unsigned at = k;
+         const bool load = g2_is_hoistable_load(instr);
+
+         if (load || g2_is_hoistable_calc(instr)) {
+            at = 1;
+            unsigned *p[2] = {earliest, &at};
+            nir_foreach_src(instr, g2_hoist_max_src, p);
+         }
+         earliest[def->index] = at;
+
+         if (load && at < k) {
+            g2_hoist_instr(instr, s.blocks[at], at, &s);
+            progress = true;
+         }
+      }
+   }
+
+   ralloc_free(s.level);
+   ralloc_free(s.blocks);
+   ralloc_free(earliest);
+   return progress;
+}
+
+bool
+g2_nir_hoist_loads(nir_shader *nir)
+{
+   bool any = false;
+
+   nir_foreach_function_impl(impl, nir) {
+      nir_index_blocks(impl);
+      nir_index_ssa_defs(impl);
+
+      const bool progress =
+         g2_hoist_list(nir, &impl->body, impl->num_blocks, impl->ssa_alloc);
+
+      any |= nir_progress(progress, impl, nir_metadata_control_flow);
+   }
+   return any;
+}
+
 /* The rest of the late optimizations, from global code motion on. With value_number, equal
  * values computed in sibling blocks are also merged at the nearest block that dominates them.
  * This has to run before booleans are lowered to their bit size: the loop analysis global code
@@ -1045,6 +1243,16 @@ bi_optimize_late_gcm(nir_shader *nir, unsigned arch, bool value_number)
    NIR_PASS(_, nir, nir_opt_dce);
    if (arch >= 15 && pan_g2_empty_if())
       NIR_PASS(_, nir, g2_flatten_empty_ifs);
+
+   const unsigned latency =
+      arch >= 15 && nir->info.stage == MESA_SHADER_VERTEX ? pan_g2_latency() : 0;
+   if (latency & BITFIELD_BIT(3)) {
+      const nir_opt_peephole_select_options opts = {
+         .limit = 16,
+         .expensive_alu_ok = true,
+      };
+      NIR_PASS(_, nir, nir_opt_peephole_select, &opts);
+   }
 
    NIR_PASS(_, nir, pan_nir_lower_bool_to_bitsize);
    NIR_PASS(_, nir, nir_lower_alu_width, bi_vectorize_filter, &arch);
@@ -1073,8 +1281,13 @@ bi_optimize_late_gcm(nir_shader *nir, unsigned arch, bool value_number)
 
    /* Backend scheduler is purely local, so do some global optimizations
     * to reduce register pressure. */
-   NIR_PASS(_, nir, nir_opt_sink, nir_move_all);
-   NIR_PASS(_, nir, nir_opt_move, nir_move_all);
+   const nir_move_options move =
+      (latency & BITFIELD_BIT(4))
+         ? nir_move_all & ~(nir_move_load_ubo | nir_move_load_input | nir_move_load_ssbo |
+                            nir_move_load_global)
+         : nir_move_all;
+   NIR_PASS(_, nir, nir_opt_sink, move);
+   NIR_PASS(_, nir, nir_opt_move, move);
 
    /* We might lower attribute, varying, and image indirects. Use the
     * gathered info to skip the extra analysis in the happy path. */
