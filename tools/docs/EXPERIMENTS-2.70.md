@@ -528,3 +528,13 @@ Policy marker: biblioklept
     - 结果：默认（226）28.87 fps，GPU 1582 MHz；2274 33.19 fps，GPU 平均 1347、最高 1498 MHz，走动 34.26 / 40.59；开诊断 34.04。截图画面正常（沙滩、卡比、植被）。诊断（每秒）：拷贝不等片元 25265 次，因写入范围重叠而等 182，读范围重叠 0，涉及图像或未知内存 69，信号时交给顶点队列 9010，draw 只等计算队列 10715。
     - 合成（chain427，exp306）：`vulkan_vtdep` 新加 `VTDEP_PUSH=1`（用 `vkCmdPushDescriptorSetKHR` 绑定，每个 draw 和派发前重新 push，和 Eden 一样）。两种绑定下 `def`、2274、2274/1、2274/2 单跑和 8 个进程同时跑都是 0 错，负对照 `skip6` 照常全错；回归 36 项在默认值和 2274 下都全过，dmesg 无报错。
     - 位 11 还不是默认值：要先在 TOTK 上 A/B（chain428）。
+
+48. **exp307–exp310：查清卡比计算队列上“没说明写什么”的工作，BC 转码的屏障收窄，push set 参与 UBO 提升，`vkCmdFillBuffer` 给出写入范围；合成验证全过**（chain429、chain430；exp307 md5 `d825b3f5c49486e4123a81d89ee81b6f`，exp308 `cf457c39ff386a37fe29eff0c1f33f07`，exp309 `b4bb93c56c27126d5a3bd64f0fc39764`，exp310 `362acb298e974fcac3f71ca593694f7c`，包 `panvk-mali-g2-exp310-5a1499c-cfbd34fa.zip`）。
+    - 更正 §47：诊断行 `cunk=a/b` 的第一个数是 meta 派发没给出范围（META），第二个是计算队列的命令流位置变了、却不是派发、屏障或驱动自己带范围的拷贝（OTHER）。卡比的 `cunk=0/2494` 是 OTHER，不是 BC 转码。
+    - exp307（只改诊断）：每个 meta 计算入口前记一个编号（1 `vkCmdCopyMemoryKHR`，2 BC 转码，3 内存到图像，4 图像到内存，5 `vkCmdUpdateBuffer`，6 `vkCmdCopyImage`），META 按编号分 8 格，`cftrack` 行多出 `cunk_site=`。
+    - exp308（`PANVK_G2_BC_SYNC`，默认 1）：拷贝进 BC4–BC7 图像的那次拷贝本身在计算队列上时，转码前的屏障只等计算队列（计算着色器写 → 计算着色器读写），转码后不再加屏障；转码派发给出写入范围（整张图像）。理由写在代码注释里：采样这张图像的工作要经过应用自己在拷贝之后的屏障，它的源阶段（拷贝）包含转码所在的计算队列；转码前，应用在拷贝之前的屏障已经让计算队列等过之前读 plane 1 的工作。设 0 回到前后各一个全阶段屏障。
+    - exp309：`g2_host_sets` 不再跳过 push set（§47 对地址追踪做过同样的修改），push set 里的 UBO 也能提升进 FAU、`textureSize` 也能走 FAU。Eden 的所有描述符都在 push set 0。
+    - exp310：`vkCmdFillBuffer` 包进驱动自己的计算工作标记，写入范围记进计算队列的写入表，不再算 OTHER。另给剩下的 OTHER 按来源打标签（`cunk_tag=` 8 格：2 poly heap 初始化，3 primitives-generated 查询，4 间接内存拷贝，5 precomp 派发，6 事件，7 屏障的信号）。
+    - `vulkan_vtdep` 加第五种写者 `fill`：一个慢派发，屏障，再用 `vkCmdFillBuffer` 往 X 写值；读者是 uniform、存储缓冲区和地址读（顶点缓冲、索引、间接参数这三类不适用）。
+    - chain429（exp309）：两种绑定方式（描述符集、`VTDEP_PUSH=1`）下 `def`、2274 单跑和 8 进程同时跑都是 0 错；负对照 `skip6` 7475 / 7473 错（exp306 时 7466 / 6708，push 模式多出的错来自提升进 FAU 的读）；回归 36 项全过，`astccheck.sh` `pass=120 fail=0 skip=0`，dmesg 无报错。
+    - chain430（exp310）：两种绑定方式下 `def`、2274、2274/1、2274/2 单跑和 8 进程同时跑都是 0 错；`skip6` 两种都是 8435 错，比 chain429 多 960 = 5 个 fill 读者 × 192，说明新用例在不等的时候会错；回归 36 项全过，dmesg 无报错。
