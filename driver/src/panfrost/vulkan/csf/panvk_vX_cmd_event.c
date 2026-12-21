@@ -10,6 +10,54 @@
 #include "panvk_instr.h"
 
 #include "util/bitscan.h"
+#if PAN_ARCH == 15
+#include "panvk_g2_trace.h"
+#include "util/u_debug.h"
+#endif
+
+#if PAN_ARCH == 15
+/* PANVK_G2_EVENT_LAZY (debug.mesa.panvk.g2.event.lazy), default 1. Events touch nothing but their
+ * own sync words. vkCmdSetEvent2 and vkCmdResetEvent2 first emit the waits barriers left deferred
+ * only on the subqueues of their source scope: the word of such a subqueue is written after its
+ * work, and a deferred wait can be part of the dependency chain that work starts. The other
+ * subqueues write their word right away, and vkCmdWaitEvents2 only adds waits, so their deferred
+ * waits stay deferred, and nothing of it counts as compute work that wrote memory
+ * (PANVK_G2_VT_TRACK). 0: every subqueue emits its deferred waits first, as before.
+ * Bit 1, unsafe, only the negative control of vulkan_vtdep VTDEP_EVENT=2: the source subqueues
+ * keep theirs too. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_event_lazy, "PANVK_G2_EVENT_LAZY", 1)
+
+struct g2_event_scope {
+   bool on, suppress;
+};
+
+static void
+g2_event_begin(struct panvk_cmd_buffer *cmdbuf, uint32_t src_mask, struct g2_event_scope *s)
+{
+   const unsigned mode = debug_get_option_g2_event_lazy();
+
+   s->on = mode != 0;
+   if (!s->on)
+      return;
+   if (!(mode & 2)) {
+      u_foreach_bit(i, src_mask)
+         (void)panvk_get_cs_builder(cmdbuf, i);
+   }
+   panvk_per_arch(g2_track_own_compute_ex)(cmdbuf, true, false);
+   s->suppress = cmdbuf->state.g2_lazy.suppress;
+   cmdbuf->state.g2_lazy.suppress = true;
+}
+
+static void
+g2_event_end(struct panvk_cmd_buffer *cmdbuf, struct g2_event_scope *s)
+{
+   if (!s->on)
+      return;
+   cmdbuf->state.g2_lazy.suppress = s->suppress;
+   panvk_per_arch(g2_track_own_compute_ex)(cmdbuf, false, false);
+   s->on = false;
+}
+#endif
 
 VKAPI_ATTR void VKAPI_CALL
 panvk_per_arch(CmdResetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
@@ -34,6 +82,13 @@ panvk_per_arch(CmdResetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
 
    panvk_per_arch(add_cs_deps)(cmdbuf, &info, &deps, false);
 
+#if PAN_ARCH == 15
+   const uint32_t g2_src = vk_stages_to_subqueue_mask(stageMask, SYNC_SCOPE_FIRST);
+   struct g2_event_scope g2s;
+
+   panvk_g2_rec_stat(PANVK_G2_REC_EV_SRC + g2_src);
+   g2_event_begin(cmdbuf, g2_src, &g2s);
+#endif
    for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
       struct cs_builder *b = panvk_get_cs_builder(cmdbuf, i);
       uint32_t sb_mask = deps.src[i].wait_sb_mask;
@@ -60,6 +115,9 @@ panvk_per_arch(CmdResetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
          }
       }
    }
+#if PAN_ARCH == 15
+   g2_event_end(cmdbuf, &g2s);
+#endif
 }
 
 static struct panvk_cache_flush_info
@@ -136,6 +194,14 @@ panvk_per_arch(CmdSetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
       }
    }
 
+#if PAN_ARCH == 15
+   const uint32_t g2_src = vk_stages_to_subqueue_mask(
+      vk_collect_dependency_info_src_stages(pDependencyInfo), SYNC_SCOPE_FIRST);
+   struct g2_event_scope g2s;
+
+   panvk_g2_rec_stat(PANVK_G2_REC_EV_SRC + g2_src);
+   g2_event_begin(cmdbuf, g2_src, &g2s);
+#endif
    for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
       struct cs_builder *b = panvk_get_cs_builder(cmdbuf, i);
       uint32_t sb_mask = deps.src[i].wait_sb_mask;
@@ -168,6 +234,9 @@ panvk_per_arch(CmdSetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
          }
       }
    }
+#if PAN_ARCH == 15
+   g2_event_end(cmdbuf, &g2s);
+#endif
    STACK_ARRAY_FINISH(crc_addrs);
 }
 
@@ -210,6 +279,12 @@ cmd_wait_event(struct panvk_cmd_buffer *cmdbuf, struct panvk_event *event,
       deps.dst[exec].wait_subqueue_mask |= event_src_mask;
    }
 
+#if PAN_ARCH == 15
+   struct g2_event_scope g2s;
+
+   panvk_g2_rec_stat(PANVK_G2_REC_EV_DST + dst_mask);
+   g2_event_begin(cmdbuf, 0, &g2s);
+#endif
    for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
       struct cs_builder *b = panvk_get_cs_builder(cmdbuf, i);
 
@@ -227,6 +302,11 @@ cmd_wait_event(struct panvk_cmd_buffer *cmdbuf, struct panvk_event *event,
       }
    }
 
+#if PAN_ARCH == 15
+   /* Invalidating CRC writes image memory: that is not the event's own. */
+   if (crc.count)
+      g2_event_end(cmdbuf, &g2s);
+#endif
    if (has_wait_ops) {
       struct cs_builder *b = panvk_get_cs_builder(cmdbuf, exec);
 
@@ -241,6 +321,9 @@ cmd_wait_event(struct panvk_cmd_buffer *cmdbuf, struct panvk_event *event,
 
       for (uint32_t i = 0; i < crc.count; i++)
          panvk_per_arch(cmd_invalidate_crc)(b, crc.addrs[i]);
+#if PAN_ARCH == 15
+      g2_event_end(cmdbuf, &g2s);
+#endif
 
       uint32_t other_dst = dst_mask & ~BITFIELD_BIT(exec);
 
@@ -255,6 +338,9 @@ cmd_wait_event(struct panvk_cmd_buffer *cmdbuf, struct panvk_event *event,
          panvk_per_arch(emit_barrier)(cmdbuf, post);
       }
    }
+#if PAN_ARCH == 15
+   g2_event_end(cmdbuf, &g2s);
+#endif
 
    STACK_ARRAY_FINISH(crc_addrs);
 }

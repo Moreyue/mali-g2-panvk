@@ -938,6 +938,10 @@ unsigned panvk_per_arch(g2_vt_track)(void);
 uintptr_t panvk_per_arch(g2_compute_pos)(struct panvk_cmd_buffer *cmdbuf);
 /* Around what the driver records on the compute subqueue for itself and no shader can see. */
 void panvk_per_arch(g2_track_own_compute)(struct panvk_cmd_buffer *cmdbuf, bool begin);
+/* The same; flush false: the waits barriers left deferred for the compute subqueue stay deferred
+ * (what is recorded in between depends on none of them). */
+void panvk_per_arch(g2_track_own_compute_ex)(struct panvk_cmd_buffer *cmdbuf, bool begin,
+                                             bool flush);
 void panvk_per_arch(g2_track_dispatch)(struct panvk_cmd_buffer *cmdbuf,
                                        const struct panvk_shader *shader);
 /* PANVK_G2_EMPTY_CLEAR bit 1: issue a deferred clear now (outside a render pass). */

@@ -1673,7 +1673,9 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
       }
       panvk_g2_trace("recstat cftrack per_s skip=%.0f over_w=%.0f over_r=%.0f not_buf=%.0f "
                      "handed=%.0f sig_emit=%.0f vt_compute=%.0f cunk_site=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f "
-                     "cunk_tag=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f",
+                     "cunk_tag=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f "
+                     "ev_src=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f "
+                     "ev_dst=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f",
                      rec[PANVK_G2_REC_CF_SKIP] / secs, rec[PANVK_G2_REC_CF_OVER_W] / secs,
                      rec[PANVK_G2_REC_CF_OVER_R] / secs, rec[PANVK_G2_REC_CF_NOT_BUF] / secs,
                      rec[PANVK_G2_REC_CF_HANDED] / secs, rec[PANVK_G2_REC_CF_SIG_EMIT] / secs,
@@ -1685,7 +1687,15 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      rec[PANVK_G2_REC_TRACK_CUNK_TAG] / secs, rec[PANVK_G2_REC_TRACK_CUNK_TAG + 1] / secs,
                      rec[PANVK_G2_REC_TRACK_CUNK_TAG + 2] / secs, rec[PANVK_G2_REC_TRACK_CUNK_TAG + 3] / secs,
                      rec[PANVK_G2_REC_TRACK_CUNK_TAG + 4] / secs, rec[PANVK_G2_REC_TRACK_CUNK_TAG + 5] / secs,
-                     rec[PANVK_G2_REC_TRACK_CUNK_TAG + 6] / secs, rec[PANVK_G2_REC_TRACK_CUNK_TAG + 7] / secs);
+                     rec[PANVK_G2_REC_TRACK_CUNK_TAG + 6] / secs, rec[PANVK_G2_REC_TRACK_CUNK_TAG + 7] / secs,
+                     rec[PANVK_G2_REC_EV_SRC] / secs, rec[PANVK_G2_REC_EV_SRC + 1] / secs,
+                     rec[PANVK_G2_REC_EV_SRC + 2] / secs, rec[PANVK_G2_REC_EV_SRC + 3] / secs,
+                     rec[PANVK_G2_REC_EV_SRC + 4] / secs, rec[PANVK_G2_REC_EV_SRC + 5] / secs,
+                     rec[PANVK_G2_REC_EV_SRC + 6] / secs, rec[PANVK_G2_REC_EV_SRC + 7] / secs,
+                     rec[PANVK_G2_REC_EV_DST] / secs, rec[PANVK_G2_REC_EV_DST + 1] / secs,
+                     rec[PANVK_G2_REC_EV_DST + 2] / secs, rec[PANVK_G2_REC_EV_DST + 3] / secs,
+                     rec[PANVK_G2_REC_EV_DST + 4] / secs, rec[PANVK_G2_REC_EV_DST + 5] / secs,
+                     rec[PANVK_G2_REC_EV_DST + 6] / secs, rec[PANVK_G2_REC_EV_DST + 7] / secs);
       panvk_g2_trace("bufwstat per_s widen=%.0f/%.0f dispatch=%.0f draw=%.0f draw_writes=%.0f "
                      "noatest=%.0f/a2c%.0f/late%.0f nofs=%.0f/new%.0f clrmerge=%.0f ubobufs=%u/stor%u",
                      rec[PANVK_G2_REC_WIDEN_ELIG] / secs, rec[PANVK_G2_REC_WIDEN_APPLIED] / secs,

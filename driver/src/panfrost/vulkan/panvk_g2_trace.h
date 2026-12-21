@@ -129,7 +129,11 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_CF_HANDED,
    PANVK_G2_REC_CF_SIG_EMIT,
    PANVK_G2_REC_CF_VT_COMPUTE,
-   PANVK_G2_REC_COUNT,
+   /* vkCmdSetEvent2 / vkCmdResetEvent2 by the subqueues of their source scope (mask), and
+    * vkCmdWaitEvents2 by those of its destination scope (PANVK_G2_EVENT_LAZY) */
+   PANVK_G2_REC_EV_SRC,
+   PANVK_G2_REC_EV_DST = PANVK_G2_REC_EV_SRC + 8,
+   PANVK_G2_REC_COUNT = PANVK_G2_REC_EV_DST + 8,
 };
 
 extern unsigned long panvk_g2_rec_stats[PANVK_G2_REC_COUNT];

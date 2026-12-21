@@ -27,6 +27,12 @@
  * in between.
  * VTDEP_PUSH=1 in the environment binds the descriptors with vkCmdPushDescriptorSetKHR instead of a set, and
  * pushes them again before every draw and dispatch (Eden binds everything this way).
+ * VTDEP_EVENT puts an event next to the barrier after each write (Eden sets and waits ~70 per frame):
+ * 1: the barrier, then an event from compute to compute that orders nothing of the case;
+ * 2: a barrier from everything to the compute shader only, then an event from the compute shader to
+ *   everything: only the two together order the read after the write;
+ * 3: like 2, and the command buffer resets the events at the end of the frame, after compute (2 and 1
+ *   reset them on the host).
  * Prints one line per case: "<writer>-<reader> bad=<wrong steps>/<steps>", then VTDEP_RESULT.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -63,7 +69,8 @@
    F(vkCmdDrawIndexed) F(vkCmdDrawIndirect) F(vkCmdBindVertexBuffers) F(vkCmdBindIndexBuffer) \
    F(vkCmdSetScissor) F(vkCmdSetViewport) F(vkCmdCopyImageToBuffer) F(vkCmdBindDescriptorSets) \
    F(vkCmdDispatch) F(vkCreateSampler) F(vkCmdCopyBufferToImage) F(vkCmdCopyImage) F(vkCreateFence) F(vkResetFences) F(vkWaitForFences) F(vkQueueSubmit) \
-   F(vkGetBufferDeviceAddress)
+   F(vkGetBufferDeviceAddress) F(vkCreateEvent) F(vkCmdSetEvent) F(vkCmdWaitEvents) F(vkResetEvent) \
+   F(vkCmdResetEvent)
 #define F(n) static PFN_##n n;
 DEVICE_FUNCS(F)
 #undef F
@@ -227,6 +234,28 @@ barrier(VkCommandBuffer cmd)
                         1, &b, 0, NULL, 0, NULL);
 }
 
+/* VTDEP_EVENT: in place of the barrier after a write. */
+static void
+event_step(VkCommandBuffer cmd, int mode, VkEvent ev)
+{
+   VkMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+      .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
+      .dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT};
+
+   if (mode == 1) {
+      barrier(cmd);
+      vkCmdSetEvent(cmd, ev, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+      vkCmdWaitEvents(cmd, 1, &ev, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                      1, &b, 0, NULL, 0, NULL);
+      return;
+   }
+   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                        1, &b, 0, NULL, 0, NULL);
+   vkCmdSetEvent(cmd, ev, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+   vkCmdWaitEvents(cmd, 1, &ev, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                   1, &b, 0, NULL, 0, NULL);
+}
+
 static void
 stage_barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags sa, VkPipelineStageFlags dst)
 {
@@ -268,6 +297,8 @@ main(int argc, char **argv)
    const uint32_t many = argc > 4 ? strtoul(argv[4], NULL, 10) : 0;
    const char *push_env = getenv("VTDEP_PUSH");
    const int push = push_env && atoi(push_env);
+   const char *event_env = getenv("VTDEP_EVENT");
+   const int evmode = event_env ? atoi(event_env) : 0;
 
    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
    if (!library) { fprintf(stderr, "%s\n", dlerror()); return 1; }
@@ -437,6 +468,11 @@ main(int argc, char **argv)
    VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
    VkFence fence;
    CHECK(vkCreateFence(device, &fi, NULL, &fence));
+   VkEvent evs[STEPS] = {0};
+   for (uint32_t k = 0; evmode && k < STEPS; k++) {
+      VkEventCreateInfo eci = {.sType = VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
+      CHECK(vkCreateEvent(device, &eci, NULL, &evs[k]));
+   }
 
    uint32_t serial = 100, total_bad = 0;
    struct { uint32_t value, iters, magic, step; VkDeviceAddress addr; } pc = {0, iters, 0, 0, addr[0]};
@@ -581,7 +617,10 @@ main(int argc, char **argv)
                if (cut_end) CUT();
                continue;
             }
-            barrier(cmd);
+            if (evmode)
+               event_step(cmd, evmode, evs[k]);
+            else
+               barrier(cmd);
             if (cut_mid) CUT();
             /* Something in between that needs none of it. */
             if (k & 1) {
@@ -630,6 +669,8 @@ main(int argc, char **argv)
          xcopy.dstOffset = X_SIZE + STEPS * 4;
          vkCmdCopyBuffer(cmd, y, r, 1, &xcopy);
          barrier(cmd);
+         for (uint32_t k = 0; evmode == 3 && k < STEPS; k++)
+            vkCmdResetEvent(cmd, evs[k], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
          CHECK(vkEndCommandBuffer(cmd));
          VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = cur + 1,
             .pCommandBuffers = cmds};
@@ -641,6 +682,8 @@ main(int argc, char **argv)
          }
          CHECK(vkQueueSubmit(queue, 1, &si, fence));
          CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 20ull * 1000 * 1000 * 1000));
+         for (uint32_t k = 0; evmode && evmode != 3 && k < STEPS; k++)
+            CHECK(vkResetEvent(device, evs[k]));
          if (chain) {
             if (readback[8] != start + 3 * STEPS) {
                if (!bad) { got0 = readback[8]; want0 = start + 3 * STEPS; }

@@ -1156,6 +1156,9 @@ panvk_per_arch(CmdCopyMemoryToImageKHR)(
       meta_compute_start(cmdbuf, &save);
 #if PAN_ARCH >= 10
       if (copy_buffer_to_image_touches_crc(img, pCopyMemoryInfo)) {
+#if PAN_ARCH == 15
+         G2_CUNK_TAG(cmdbuf, 1);
+#endif
          struct cs_builder *b =
             panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
 
@@ -1445,6 +1448,9 @@ panvk_per_arch(CmdCopyImage2)(VkCommandBuffer commandBuffer,
       meta_compute_start(cmdbuf, &save);
 #if PAN_ARCH >= 10
       if (copy_image_touches_crc(dst_img, pCopyImageInfo)) {
+#if PAN_ARCH == 15
+         G2_CUNK_TAG(cmdbuf, 1);
+#endif
          struct cs_builder *b =
             panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
 

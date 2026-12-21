@@ -1034,13 +1034,20 @@ g2_track_check_compute(struct panvk_cmd_buffer *cmdbuf)
 void
 panvk_per_arch(g2_track_own_compute)(struct panvk_cmd_buffer *cmdbuf, bool begin)
 {
+   panvk_per_arch(g2_track_own_compute_ex)(cmdbuf, begin, true);
+}
+
+void
+panvk_per_arch(g2_track_own_compute_ex)(struct panvk_cmd_buffer *cmdbuf, bool begin, bool flush)
+{
    struct g2_track *t = &cmdbuf->state.g2_track;
 
    if (!panvk_per_arch(g2_vt_track)())
       return;
    if (begin) {
       /* Waits left for the compute subqueue are not part of it. */
-      panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
+      if (flush)
+         panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
       g2_track_check_compute(cmdbuf);
    } else {
       t->compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
