@@ -46,6 +46,17 @@ cmp_float(const void *a, const void *b)
    return (x > y) - (x < y);
 }
 
+/* The driver's own messages (VK_EXT_debug_utils), the only place it says why a pipeline fails. */
+static VKAPI_ATTR VkBool32 VKAPI_CALL
+debug_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT type,
+              const VkDebugUtilsMessengerCallbackDataEXT *data, void *user)
+{
+   (void)user;
+   printf("DEBUG 0x%x 0x%x %s: %s\n", severity, type, data->pMessageIdName ? data->pMessageIdName : "-",
+          data->pMessage ? data->pMessage : "");
+   return VK_FALSE;
+}
+
 static uint32_t
 hash(uint32_t x, uint32_t y)
 {
@@ -88,6 +99,11 @@ main(int argc, char **argv)
    const uint32_t grid = argc > 5 ? strtoul(argv[5], NULL, 10) : 4, level = argc > 6 ? strtoul(argv[6], NULL, 10) : 3;
    const uint32_t count = argc > 7 ? strtoul(argv[7], NULL, 10) : 8;
    const int dx = argc > 9 ? atoi(argv[8]) : 12, dy = argc > 9 ? atoi(argv[9]) : -5;
+   /* Defaults follow Arm's own test (ARM-software/tracetooltests vulkan_data_graph_optical_flow.cpp): every image a
+    * storage image, no processing engine on the pipeline, an optical flow cache on the session. OF_SAMPLED=1,
+    * OF_ENGINE=1 and OF_NOCACHE=1 bring back what this test did before, one at a time. */
+   const int sampled = getenv("OF_SAMPLED") != NULL, engine_on_pipeline = getenv("OF_ENGINE") != NULL;
+   const int no_cache = getenv("OF_NOCACHE") != NULL;
 
    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
    if (!library) { fprintf(stderr, "%s\n", dlerror()); return 1; }
@@ -105,9 +121,21 @@ main(int argc, char **argv)
    if (!create) create = (PFN_vkCreateInstance)get(NULL, "vkCreateInstance");
    VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
       .pApplicationName = "g2_optflow", .apiVersion = VK_API_VERSION_1_3};
-   VkInstanceCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
+   VkDebugUtilsMessengerCreateInfoEXT dmi = {.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+      .messageSeverity = 0x1111, .messageType = 0xf, .pfnUserCallback = debug_message};
+   const char *iexts[] = {VK_EXT_DEBUG_UTILS_EXTENSION_NAME};
+   VkInstanceCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pNext = &dmi, .pApplicationInfo = &app,
+      .enabledExtensionCount = 1, .ppEnabledExtensionNames = iexts};
    VkInstance instance;
-   CHECK(create(&ici, NULL, &instance));
+   if (create(&ici, NULL, &instance) != VK_SUCCESS) {
+      printf("no VK_EXT_debug_utils\n");
+      ici.pNext = NULL; ici.enabledExtensionCount = 0;
+      CHECK(create(&ici, NULL, &instance));
+   } else {
+      PFN_vkCreateDebugUtilsMessengerEXT messenger_create = (void *)get(instance, "vkCreateDebugUtilsMessengerEXT");
+      VkDebugUtilsMessengerEXT messenger;
+      if (messenger_create) messenger_create(instance, &dmi, NULL, &messenger);
+   }
    LOAD(vkEnumeratePhysicalDevices); LOAD(vkGetPhysicalDeviceMemoryProperties);
    LOAD(vkGetPhysicalDeviceProperties2); LOAD(vkGetPhysicalDeviceFeatures2); LOAD(vkGetDeviceProcAddr);
    LOAD(vkGetPhysicalDeviceQueueFamilyProperties); LOAD(vkCreateDevice);
@@ -247,7 +275,7 @@ main(int argc, char **argv)
       VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = &fi, .imageType = VK_IMAGE_TYPE_2D,
          .format = formats[i], .extent = extents[i], .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
          .tiling = VK_IMAGE_TILING_OPTIMAL,
-         .usage = i < 2 ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+         .usage = i < 2 ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                         : VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
          .sharingMode = one ? VK_SHARING_MODE_EXCLUSIVE : VK_SHARING_MODE_CONCURRENT,
          .queueFamilyIndexCount = one ? 0 : 2, .pQueueFamilyIndices = families};
@@ -283,7 +311,7 @@ main(int argc, char **argv)
    VkDescriptorSetLayoutBinding lb[3];
    for (uint32_t i = 0; i < 3; i++)
       lb[i] = (VkDescriptorSetLayoutBinding){.binding = i,
-         .descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+         .descriptorType = i < 2 && sampled ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
          .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_ALL};
    VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
       .bindingCount = 3, .pBindings = lb};
@@ -317,11 +345,15 @@ main(int argc, char **argv)
       .nodeType = VK_DATA_GRAPH_PIPELINE_NODE_TYPE_OPTICAL_FLOW_ARM, .connectionCount = 3, .pConnections = conn};
    VkDataGraphPipelineCreateInfoARM pci = {.sType = VK_STRUCTURE_TYPE_DATA_GRAPH_PIPELINE_CREATE_INFO_ARM,
       .pNext = &sni, .layout = layout, .resourceInfoCount = 3, .pResourceInfos = ri};
-   if (engine_chain) { eci.pNext = oci.pNext; oci.pNext = &eci; }
+   if (engine_chain && engine_on_pipeline) { eci.pNext = oci.pNext; oci.pNext = &eci; }
+   printf("PIPELINE engine %d foreign %u descriptors %s engine-on-pipeline %d session-cache %d\n", engine.type,
+          engine.isForeign, sampled ? "sampled" : "storage", engine_on_pipeline, !no_cache);
    VkPipeline pipeline;
    CHECK(vkCreateDataGraphPipelinesARM(device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &pci, NULL, &pipeline));
    VkDataGraphPipelineSessionCreateInfoARM sci = {
-      .sType = VK_STRUCTURE_TYPE_DATA_GRAPH_PIPELINE_SESSION_CREATE_INFO_ARM, .dataGraphPipeline = pipeline};
+      .sType = VK_STRUCTURE_TYPE_DATA_GRAPH_PIPELINE_SESSION_CREATE_INFO_ARM,
+      .flags = no_cache ? 0 : VK_DATA_GRAPH_PIPELINE_SESSION_CREATE_OPTICAL_FLOW_CACHE_BIT_ARM,
+      .dataGraphPipeline = pipeline};
    VkDataGraphPipelineSessionARM session;
    CHECK(vkCreateDataGraphPipelineSessionARM(device, &sci, NULL, &session));
    VkDataGraphPipelineSessionBindPointRequirementsInfoARM bri = {
@@ -348,9 +380,9 @@ main(int argc, char **argv)
             .bindPoint = br[i].bindPoint, .objectIndex = o, .memory = memory};
          CHECK(vkBindDataGraphPipelineSessionMemoryARM(device, 1, &bm));
       }
-   VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
+   VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sampled ? 1 : 3}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2}};
    VkDescriptorPoolCreateInfo dpi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-      .pNext = NULL, .maxSets = 1, .poolSizeCount = 2, .pPoolSizes = ps};
+      .pNext = NULL, .maxSets = 1, .poolSizeCount = sampled ? 2 : 1, .pPoolSizes = ps};
    VkDescriptorPool dpool;
    CHECK(vkCreateDescriptorPool(device, &dpi, NULL, &dpool));
    VkDescriptorSetAllocateInfo dai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
