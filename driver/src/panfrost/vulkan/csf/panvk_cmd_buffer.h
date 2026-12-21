@@ -834,6 +834,8 @@ struct panvk_cmd_buffer {
       uint64_t g2_xfer_w[2], g2_xfer_r[2];
       struct g2_track g2_track;
       uint8_t g2_meta_compute;
+      /* The meta entry point that last opened such a bracket (G2_META_SITE()). */
+      uint8_t g2_meta_site;
 
       struct panvk_cond_render_state cond_render;
    } state;

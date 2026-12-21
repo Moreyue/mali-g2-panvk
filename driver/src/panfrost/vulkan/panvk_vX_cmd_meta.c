@@ -234,6 +234,15 @@ g2_afbc_rawcopy(struct panvk_cmd_buffer *cmdbuf, struct panvk_image *src,
 }
 #endif
 
+/* PANVK_G2_DIAGNOSTICS: which entry point opened the meta compute bracket, for the count of its
+ * dispatches that say nothing of what they write (1 memory copy, 2 BC transcode, 3 memory to image,
+ * 4 image to memory, 5 buffer update, 6 image copy). */
+#if PAN_ARCH == 15
+#define G2_META_SITE(cmdbuf, n) ((cmdbuf)->state.g2_meta_site = (n))
+#else
+#define G2_META_SITE(cmdbuf, n) ((void)0)
+#endif
+
 static void
 meta_compute_start(struct panvk_cmd_buffer *cmdbuf,
                    struct panvk_cmd_meta_compute_save_ctx *save_ctx)
@@ -742,6 +751,7 @@ panvk_per_arch(CmdCopyMemoryKHR)(VkCommandBuffer commandBuffer,
    }
 #endif
 
+   G2_META_SITE(cmdbuf, 1);
    meta_compute_start(cmdbuf, &save);
    vk_meta_copy_memory(&cmdbuf->vk, &dev->meta, pCopyMemoryInfo);
    meta_compute_end(cmdbuf, &save);
@@ -877,6 +887,7 @@ bc_emu_transcode(struct panvk_cmd_buffer *cmdbuf, struct panvk_image *img,
    bc_emu_barrier(cmdbuf);
 
    struct panvk_cmd_meta_compute_save_ctx save = {0};
+   G2_META_SITE(cmdbuf, 2);
    meta_compute_start(cmdbuf, &save);
    disp->CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
 
@@ -1102,6 +1113,7 @@ panvk_per_arch(CmdCopyMemoryToImageKHR)(
    } else {
       struct panvk_cmd_meta_compute_save_ctx save = {0};
 
+      G2_META_SITE(cmdbuf, 3);
       meta_compute_start(cmdbuf, &save);
 #if PAN_ARCH >= 10
       if (copy_buffer_to_image_touches_crc(img, pCopyMemoryInfo)) {
@@ -1149,6 +1161,7 @@ panvk_per_arch(CmdCopyImageToMemoryKHR)(
       panvk_meta_copy_get_image_properties(img, false, false);
    struct panvk_cmd_meta_compute_save_ctx save = {0};
 
+   G2_META_SITE(cmdbuf, 4);
    meta_compute_start(cmdbuf, &save);
 #if PAN_ARCH == 15
    g2_xfer_memory_image(cmdbuf, img, pCopyMemoryInfo, false);
@@ -1238,6 +1251,7 @@ panvk_per_arch(CmdUpdateBuffer)(VkCommandBuffer commandBuffer,
       g2_xfer_set(cmdbuf, w, r, true);
    }
 #endif
+   G2_META_SITE(cmdbuf, 5);
    meta_compute_start(cmdbuf, &save);
    vk_meta_update_buffer(&cmdbuf->vk, &dev->meta, dstBuffer, dstOffset,
                          dataSize, pData);
@@ -1374,6 +1388,7 @@ panvk_per_arch(CmdCopyImage2)(VkCommandBuffer commandBuffer,
    } else {
       struct panvk_cmd_meta_compute_save_ctx save = {0};
 
+      G2_META_SITE(cmdbuf, 6);
       meta_compute_start(cmdbuf, &save);
 #if PAN_ARCH >= 10
       if (copy_image_touches_crc(dst_img, pCopyImageInfo)) {

@@ -1064,6 +1064,7 @@ panvk_per_arch(g2_track_dispatch)(struct panvk_cmd_buffer *cmdbuf,
    } else {
       g2_track_unknown(t, PANVK_SUBQUEUE_COMPUTE);
       panvk_g2_rec_stat(PANVK_G2_REC_TRACK_CUNK_META);
+      panvk_g2_rec_stat(PANVK_G2_REC_TRACK_CUNK_SITE + MIN2(cmdbuf->state.g2_meta_site, 7));
    }
 }
 

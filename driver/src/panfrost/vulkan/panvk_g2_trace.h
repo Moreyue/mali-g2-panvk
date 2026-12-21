@@ -113,12 +113,14 @@ enum panvk_g2_rec_stat {
     * anything else */
    PANVK_G2_REC_TRACK_CUNK_META,
    PANVK_G2_REC_TRACK_CUNK_OTHER,
+   /* the meta ones by entry point (G2_META_SITE() in panvk_vX_cmd_meta.c) */
+   PANVK_G2_REC_TRACK_CUNK_SITE,
    /* PANVK_G2_VT_TRACK bit 11: a buffer copy on the compute subqueue left the deferred wait on the
     * fragment subqueue for later, or emitted it because the copy writes what fragment work touched,
     * reads what it wrote, or involves an image or memory not known; a barrier signal of the compute
     * subqueue handed that wait to the vertex/tiler subqueue, or emitted it; a draw waited for the
     * compute subqueue alone. */
-   PANVK_G2_REC_CF_SKIP,
+   PANVK_G2_REC_CF_SKIP = PANVK_G2_REC_TRACK_CUNK_SITE + 8,
    PANVK_G2_REC_CF_OVER_W,
    PANVK_G2_REC_CF_OVER_R,
    PANVK_G2_REC_CF_NOT_BUF,
