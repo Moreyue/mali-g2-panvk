@@ -8,7 +8,7 @@ which builds on [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk). They are licen
 folder. Each file keeps its SPDX copyright lines (Eden Emulator Project 2026, lsfg-vk 2025). The full license text is
 [COPYING](COPYING).
 
-panvk's changes:
+panvk's changes (2026-12-20):
 
 - `lsfg_host.h` is new. It stands in for TOTKDroid's header of the same name: the driver's own functions from the
   device's dispatch table, the device and queue, a memory type finder, a barrier, the log and the floating point mode

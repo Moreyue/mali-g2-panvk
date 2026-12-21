@@ -210,21 +210,21 @@ Policy marker: biblioklept
 
       | 场景 | 补帧 | 游戏 fps | 显示 fps | GPU |
       | --- | --- | --- | --- | --- |
-      | 山洞 | 关 | 46.8 | 48.1 | 约 1550 MHz |
-      | 山洞 | TOTKDroid LSFG | 29.1 | 59.6 | 979 MHz |
-      | 山洞 | 驱动补帧（模式 3） | 43.4 | 87.4 | 1593 MHz，1.93 ms / 帧 |
-      | 平原 | 关 | 53.8 | 55.8 | 1593 MHz |
-      | 平原 | TOTKDroid LSFG | 32.8 | 67.5 | 979 MHz |
-      | 平原 | 驱动补帧 | 48.1 | 100.4 | 1593 MHz，2.14 ms |
+      | 监视堡 | 关 | 46.8 | 48.1 | 约 1550 MHz |
+      | 监视堡 | TOTKDroid LSFG | 29.1 | 59.6 | 979 MHz |
+      | 监视堡 | 驱动补帧（模式 3） | 43.4 | 87.4 | 1593 MHz，1.93 ms / 帧 |
+      | 海拉鲁平原 | 关 | 53.8 | 55.8 | 1593 MHz |
+      | 海拉鲁平原 | TOTKDroid LSFG | 32.8 | 67.5 | 979 MHz |
+      | 海拉鲁平原 | 驱动补帧 | 48.1 | 100.4 | 1593 MHz，2.14 ms |
 
     - 开 LSFG 时 GPU 停在 979 MHz，游戏帧率降得多，但这里混着 TOTKDroid 自己的节奏控制（它只在帧率稳定时才生成），不能直接读成 LSFG 的代价。
-    - 锁 979.2 MHz、DDR 2750、山洞（chain399）：关 33.45 / 32.3 fps，LSFG 25.42 / 50.6，驱动补帧 29.46 / 49.4（2.20 ms）。每游戏帧 `GPU_ACTIVE` 关 29.9 ms、LSFG 36.5 ms，所以 TOTKDroid 的 LSFG 在 1080p 上**每生成一帧约 6.6 ms**（979 MHz）。
-    - 转视角、系统调频（chain399）：关 40.9 / 42.1，LSFG 29.3 / 59.4（GPU 967 MHz，渲染线程 98% CPU），驱动补帧 43.2 / 87.2（2.39 ms，90% 的帧在动）。录屏：LSFG 的帧间隔在 8 ms 和 25 ms 之间交替，不均匀；驱动补帧也混着几种间隔。
+    - 锁 979.2 MHz、DDR 2750、监视堡（chain399）：关 33.45 / 32.3 fps，LSFG 25.42 / 50.6，驱动补帧 29.46 / 49.4（2.20 ms）。每游戏帧 `GPU_ACTIVE` 关 29.9 ms、LSFG 36.5 ms，所以 TOTKDroid 的 LSFG 在 1080p 上**每生成一帧约 6.6 ms**（979 MHz）。
+    - 海拉鲁平原转视角、系统调频（chain399）：关 40.9 / 42.1，LSFG 29.3 / 59.4（GPU 967 MHz，渲染线程 98% CPU），驱动补帧 43.2 / 87.2（2.39 ms，90% 的帧在动）。录屏：LSFG 的帧间隔在 8 ms 和 25 ms 之间交替，不均匀；驱动补帧也混着几种间隔。
 17. **驱动里的 LSFG：`PANVK_G2_FRAMEGEN=5`**（exp284 拷贝进、exp285 原地读，构建要加 `-Dpanvk-g2-lsfg=true`，即 `BUILD_ENV="LSFG=1"`）。
     - 做法：把 TOTKDroid 的 `lsfg_dll.c`、`lsfg_chain.c` 放进 `src/panfrost/vulkan/lsfg/`（GPL 文件夹，带 `COPYING` 和说明），新写的 `lsfg_host.h` 用设备自己的分发表代替 TOTKDroid 的函数表。`panvk_g2_lsfg.c` 在补帧接管 present 时建链：上一帧、这一帧进 LSFG，生成的 RGBA8 图拷进备用的交换链图像，再按模式 3 的流程送显示。只支持一条链（一个交换链），`R8G8B8A8_UNORM` 以外的格式退回模式 3。
     - 原地读（exp285）：交换链是 `R8G8B8A8_UNORM` 时，给交换链图像建视图，LSFG 直接采样，不先拷贝。描述符集按图像对用到时才建。
     - 配置：`PANVK_G2_LSFG_FLOW`（运动搜索分辨率，默认 50%）、`PANVK_G2_LSFG_DLL`、`PANVK_G2_LSFG_COPY`（对照用）。驱动启动时读应用自己目录下的 `panvk.conf`（`/storage/emulated/0/Android/data/<包名>/files/panvk.conf`，每行 `NAME=value`，只认 `PANVK_` / `PAN_` 开头，环境变量和属性已设的不覆盖），伴侣 APP 就是写这个文件。DLL 默认也在这个目录找。
-    - TOTK 山洞，3408×2272，系统调频，GPU 1593.6 MHz。括号里是四段：拷进 / 共享部分 / 生成 / 拷出；模式 3 的四段是金字塔 / 块匹配 / 平滑 / 混合。
+    - TOTK 监视堡站着（转视角的在海拉鲁平原），3408×2272，系统调频，GPU 1593.6 MHz。括号里是四段：拷进 / 共享部分 / 生成 / 拷出；模式 3 的四段是金字塔 / 块匹配 / 平滑 / 混合。
 
       | 链 | 运行 | 游戏 fps | 显示 fps | 每生成一帧 GPU ms |
       | --- | --- | --- | --- | --- |
