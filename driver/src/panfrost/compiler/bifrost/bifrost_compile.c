@@ -5674,20 +5674,30 @@ find_all_dominated_predecessors(const bi_context *ctx, bi_block *b,
 
    BITSET_CLEAR_COUNT(out, 0, ctx->num_blocks);
 
-   /* If the CFG was one long chain, we would require |blocks|-1 iters to
-    * propagate the in_loop info all the way through.
+   /* Walk the predecessor edges backwards from b, only through blocks b
+    * dominates. This is the fixed point of "a dominated block with a successor
+    * that is b or already in the set", which used to be found by sweeping all
+    * blocks |blocks|-1 times: O(|blocks|^2) per loop header, seconds for a
+    * spilling shader with a few hundred blocks. Each block enters the stack at
+    * most once after b, so |blocks|+1 entries are enough.
     */
-   for (uint32_t iter = 0; iter < ctx->num_blocks - 1; ++iter) {
-      bi_foreach_block(ctx, block) {
-         bi_foreach_successor(block, succ) {
-            if ((succ == b || BITSET_TEST(out, succ->index)) &&
-                BITSET_TEST(dominators, block->index)) {
-               BITSET_SET(out, block->index);
-               break;
-            }
+   bi_block **stack = malloc((ctx->num_blocks + 1) * sizeof(*stack));
+   if (!stack)
+      return;
+   unsigned n = 0;
+   stack[n++] = b;
+   while (n) {
+      bi_block *s = stack[--n];
+      bi_foreach_predecessor(s, p) {
+         bi_block *pred = *p;
+         if (BITSET_TEST(dominators, pred->index) &&
+             !BITSET_TEST(out, pred->index)) {
+            BITSET_SET(out, pred->index);
+            stack[n++] = pred;
          }
       }
    }
+   free(stack);
 }
 
 void

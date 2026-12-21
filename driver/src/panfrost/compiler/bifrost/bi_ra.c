@@ -453,24 +453,36 @@ bi_mark_interference(bi_block *block, struct lcra_state *l, uint8_t *live,
 
          l->affinity[node] &= affinity;
 
-         for (unsigned i = 0; i < node_count; ++i) {
-            uint8_t r = live[i];
+         /* Nodes only interfere if they occupy
+          * /different values/ at the same time
+          * (Boissinot). In particular, sources of
+          * moves do not interfere with their
+          * destinations. This enables a limited form of
+          * coalescing.
+          */
+         const bool mov = ins->op == BI_OPCODE_MOV_I32 && bi_is_ssa(ins->src[0]);
+         const unsigned mov_src = mov ? ins->src[0].value : ~0u;
+         const unsigned wmask = bi_writemask(ins, d);
 
-            /* Nodes only interfere if they occupy
-             * /different values/ at the same time
-             * (Boissinot). In particular, sources of
-             * moves do not interfere with their
-             * destinations. This enables a limited form of
-             * coalescing.
-             */
-            if (ins->op == BI_OPCODE_MOV_I32 && bi_is_ssa(ins->src[0]) &&
-                i == ins->src[0].value) {
-
-               r &= ~BITFIELD_BIT(ins->src[0].offset);
+         /* Few nodes are live at a time: skip eight dead ones per load. Same
+          * order and the same calls as testing every node. */
+         for (unsigned base = 0; base < node_count; base += 8) {
+            if (base + 8 <= node_count) {
+               uint64_t word;
+               memcpy(&word, live + base, sizeof(word));
+               if (!word)
+                  continue;
             }
 
-            if (r) {
-               lcra_add_node_interference(l, node, bi_writemask(ins, d), i, r);
+            const unsigned end = MIN2(base + 8, node_count);
+            for (unsigned i = base; i < end; ++i) {
+               uint8_t r = live[i];
+
+               if (i == mov_src)
+                  r &= ~BITFIELD_BIT(ins->src[0].offset);
+
+               if (r)
+                  lcra_add_node_interference(l, node, wmask, i, r);
             }
          }
 

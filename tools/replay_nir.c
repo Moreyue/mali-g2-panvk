@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <ucontext.h>
 #include <unistd.h>
 #include "compiler/glsl_types.h"
@@ -350,6 +351,66 @@ static void *run_batch(void *data)
     return NULL;
 }
 
+/* MALI_G2_REPLAY_PROF=<file>: sample the call stack every millisecond of CPU time (SIGPROF) while one
+ * shader compiles and write one line per sample: the return addresses as offsets into the module that holds
+ * them (module path, then hex offsets, innermost first). Symbolize with tools/ctprof.py (addr2line). */
+#ifndef __ANDROID__
+#include <dlfcn.h>
+#define PROF_DEPTH 48
+#define PROF_MAX 400000
+static void **prof_buf;
+static unsigned prof_count;
+
+static void prof_tick(int signal)
+{
+    (void)signal;
+    if (prof_count >= PROF_MAX)
+        return;
+    void **slot = prof_buf + (size_t)prof_count * PROF_DEPTH;
+    int n = backtrace(slot, PROF_DEPTH);
+    if (n < PROF_DEPTH)
+        slot[n] = NULL;
+    prof_count++;
+}
+
+static void prof_start(void)
+{
+    prof_buf = calloc((size_t)PROF_MAX * PROF_DEPTH, sizeof(void *));
+    if (!prof_buf)
+        return;
+    void *warm[4];
+    backtrace(warm, 4); /* loads libgcc outside the signal handler */
+    signal(SIGPROF, prof_tick);
+    struct itimerval timer = {.it_interval = {0, 1000}, .it_value = {0, 1000}};
+    setitimer(ITIMER_PROF, &timer, NULL);
+}
+
+static void prof_stop(const char *path)
+{
+    struct itimerval off = {0};
+    setitimer(ITIMER_PROF, &off, NULL);
+    FILE *out = prof_buf ? fopen(path, "w") : NULL;
+    if (!out)
+        return;
+    for (unsigned i = 0; i < prof_count; i++) {
+        void **slot = prof_buf + (size_t)i * PROF_DEPTH;
+        /* frame 0 is prof_tick, frame 1 the signal trampoline */
+        for (unsigned f = 2; f < PROF_DEPTH && slot[f]; f++) {
+            Dl_info info;
+            if (dladdr(slot[f], &info) && info.dli_fname)
+                fprintf(out, "%s%s+%lx", f > 2 ? " " : "", info.dli_fname,
+                        (unsigned long)((char *)slot[f] - (char *)info.dli_fbase - 1));
+        }
+        fprintf(out, "\n");
+    }
+    fclose(out);
+    fprintf(stderr, "PROF samples=%u\n", prof_count);
+}
+#else
+static void prof_start(void) {}
+static void prof_stop(const char *path) { (void)path; }
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc < 2 || argc > 3)
@@ -360,8 +421,15 @@ int main(int argc, char **argv)
     sigaction(SIGABRT, &action, NULL);
     sigaction(SIGBUS, &action, NULL);
     sigaction(SIGILL, &action, NULL);
-    if (strcmp(argv[1], "--batch"))
-        return replay_one(argv[1], argc == 3 ? argv[2] : NULL);
+    if (strcmp(argv[1], "--batch")) {
+        const char *prof = getenv("MALI_G2_REPLAY_PROF");
+        if (prof)
+            prof_start();
+        int result = replay_one(argv[1], argc == 3 ? argv[2] : NULL);
+        if (prof)
+            prof_stop(prof);
+        return result;
+    }
     if (argc != 3)
         return 2;
     FILE *list = fopen(argv[2], "r");
