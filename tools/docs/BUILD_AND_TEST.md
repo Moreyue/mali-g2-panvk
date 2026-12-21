@@ -28,6 +28,17 @@ sh tools/wsl-build.sh <标签> --pkg
 - 产物在 `tools/work/builds/<标签>/`：`libvulkan_panfrost.so` 和 ZIP。标签必须是新的，否则应用不会换掉已装的驱动。实验构建按 `exp<N>` 递增编号。
 - `driver/build.sh` 构建完会检查 NEEDED 里没有 `libc++.so`（有的话应用一创建设备就闪退）。
 - 改了 `src/panfrost/compiler` 里的结构体以后，要先重编 host 的 `panfrost_compile`，再删掉 `libpan_shaders_v*` 重新生成。
+- 补帧模式 5（LSFG）要 `BUILD_ENV="LSFG=1" sh tools/wsl-build.sh <标签> --pkg`（exp284 起）。它把 `driver/src/panfrost/vulkan/lsfg/`（GPL-3.0-or-later，来自 TOTKDroid / Eden / lsfg-vk）编进驱动，这样出的驱动整体按 GPL-3.0-or-later。不带 `LSFG=1` 的构建里没有这部分。`Lossless.dll` 是用户买的软件里的文件，它和从里面读出来的着色器都不能进仓库、不能发给外部服务。
+
+## 伴侣 APP（G2 补帧）
+
+```sh
+MSYS_NO_PATHCONV=1 wsl -e bash /mnt/c/Users/freefrank/ownCloud/Git/mali-g2-project/tools/g2fg-app/build.sh
+```
+
+- 用默认 WSL 发行版里的 Android SDK（`~/Android/Sdk`，取最新的 build-tools 和 platform），不走 Gradle：aapt2、javac、d8、zipalign、apksigner。产物 `tools/work/g2fg/g2fg.apk`，签名钥匙 `tools/work/g2fg/g2fg.jks` 第一次构建时生成，只在本地；钥匙换了要先卸载旧的 APP。
+- APP 导入用户自己的 `Lossless.dll`（存在 APP 私有目录），再用 root 把它和 `panvk.conf` 复制进所选游戏的 `/data/media/0/Android/data/<包名>/files/`，属主、权限和 SELinux 标签照该目录设置。平板是 KernelSU：要在 KernelSU 管理器里给「G2 补帧」开 root，没有弹窗。
+- 改完要重启游戏；游戏里装的必须是带 LSFG 的驱动。
 
 ## 送到平板
 

@@ -99,6 +99,10 @@ float panvk_get_gpu_system_timestamp_period(
 
 /* Whether this is the process of the Android package. */
 bool panvk_process_is(const char *name);
+/* The Android application's folder on the shared storage, false when not known. */
+bool panvk_app_files(char *out, size_t size);
+/* Takes the options of the application's panvk.conf there. */
+void panvk_app_conf(void);
 
 VkResult panvk_physical_device_init(struct panvk_physical_device *device,
                                     struct panvk_instance *instance,

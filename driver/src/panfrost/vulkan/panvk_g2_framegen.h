@@ -19,6 +19,9 @@
  *   2  the previous frame is shown once more before each new one (pacing test)
  *   3  a frame is made from the motion between the two
  *   4  shows the motion vectors (test)
+ *   5  a frame made by Lossless Scaling's shaders from the user's own Lossless.dll (panvk_g2_lsfg.h; a driver
+ *      built with -Dpanvk-g2-lsfg=true), else as 3
+ * The application's panvk.conf can set it too (panvk_app_conf).
  * An application that makes more than one frame in two refreshes by itself is left alone: the
  * screen has no room for generated frames then.
  */

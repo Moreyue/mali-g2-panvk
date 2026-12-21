@@ -20,6 +20,7 @@
 #include "util/detect_os.h"
 #include "util/u_debug.h"
 #include "util/disk_cache.h"
+#include "util/log.h"
 #include "util/os_misc.h"
 #include "util/u_atomic.h"
 #include "git_sha1.h"
@@ -447,6 +448,50 @@ panvk_process_is(const char *name)
    size_t n = fread(cmd, 1, sizeof(cmd) - 1, f);
    fclose(f);
    return n && !strcmp(cmd, name);
+}
+
+bool
+panvk_app_files(char *out, size_t size)
+{
+   char cmd[128] = {0};
+   FILE *f = fopen("/proc/self/cmdline", "re");
+   if (!f)
+      return false;
+   size_t n = fread(cmd, 1, sizeof(cmd) - 1, f);
+   fclose(f);
+   cmd[strcspn(cmd, ":")] = 0;
+   if (!n || !cmd[0] || strchr(cmd, '/'))
+      return false;
+   return snprintf(out, size, "/storage/emulated/0/Android/data/%s/files", cmd) < (int)size;
+}
+
+/* The application's own panvk.conf (in its folder on the shared storage, which it can always read): NAME=value lines
+ * for PANVK_ and PAN_ options, as if set in the environment. An option already in the environment or in a debug.mesa
+ * property stays as it is. */
+void
+panvk_app_conf(void)
+{
+   static bool done;
+   char path[256], line[256];
+   if (done || !panvk_app_files(path, sizeof(path) - 16))
+      return;
+   done = true;
+   strcat(path, "/panvk.conf");
+   FILE *f = fopen(path, "re");
+   if (!f)
+      return;
+   while (fgets(line, sizeof(line), f)) {
+      line[strcspn(line, "\r\n")] = 0;
+      char *eq = strchr(line, '=');
+      if (!eq || (strncmp(line, "PANVK_", 6) && strncmp(line, "PAN_", 4)))
+         continue;
+      *eq = 0;
+      if (!os_get_option(line)) {
+         setenv(line, eq + 1, 1);
+         mesa_logi("panvk: %s=%s from %s", line, eq + 1, path);
+      }
+   }
+   fclose(f);
 }
 
 static void

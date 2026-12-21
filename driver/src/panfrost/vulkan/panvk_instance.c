@@ -306,6 +306,7 @@ panvk_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
 
    assert(pCreateInfo->sType == VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
 
+   panvk_app_conf();
    panvk_debug_init();
 #ifdef VK_USE_PLATFORM_ANDROID_KHR
    panvk_g2_framegen_hook_loader(__builtin_extract_return_addr(__builtin_return_address(0)));

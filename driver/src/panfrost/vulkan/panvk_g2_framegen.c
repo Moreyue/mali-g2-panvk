@@ -5,6 +5,9 @@
 
 #include "panvk_g2_framegen.h"
 #include "panvk_g2_interp.h"
+#ifdef PANVK_G2_LSFG
+#include "panvk_g2_lsfg.h"
+#endif
 #include "panvk_physical_device.h"
 
 #include <dlfcn.h>
@@ -38,6 +41,7 @@ enum {
    FG_REPEAT = 2,
    FG_INTERPOLATE = 3,
    FG_VECTORS = 4,
+   FG_LSFG = 5,
 };
 
 static int
@@ -98,6 +102,9 @@ struct fg_swapchain {
    VkImage images[FG_MAX_IMAGES];
    VkImageView views[FG_MAX_IMAGES]; /* with interp only */
    struct g2_interp *interp;
+#ifdef PANVK_G2_LSFG
+   struct g2_lsfg *lsfg;
+#endif
    uint32_t image_count;
    bool ready, failed;
    VkCommandPool pool;
@@ -129,6 +136,7 @@ struct fg_swapchain {
    struct {
       unsigned count, cuts;
       float gpu_ms, difference, moving;
+      float part_ms[G2_INTERP_PARTS];
    } made;
 };
 
@@ -415,7 +423,11 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
 
    VkSwapchainCreateInfoKHR ours = *info;
    ours.minImageCount += FG_EXTRA_IMAGES;
-   ours.imageUsage |= mode >= FG_INTERPOLATE
+   /* LSFG copies the frames in and out, and falls back to interpolation without its DLL. */
+   ours.imageUsage |= mode == FG_LSFG
+                         ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                      : mode >= FG_INTERPOLATE
                          ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
                          : VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
    /* Both frames of a pair are queued together: only FIFO shows each of them. */
@@ -485,6 +497,11 @@ fg_free_objects(struct fg_swapchain *sc)
    }
    t->DestroyCommandPool(sc->device, sc->pool, NULL);
    panvk_g2_interp_destroy(sc->interp);
+   sc->interp = NULL;
+#ifdef PANVK_G2_LSFG
+   panvk_g2_lsfg_destroy(sc->lsfg);
+   sc->lsfg = NULL;
+#endif
    for (unsigned i = 0; i < sc->image_count; i++)
       t->DestroyImageView(sc->device, sc->views[i], NULL);
    memset(sc->slots, 0, sizeof(sc->slots));
@@ -539,8 +556,40 @@ fg_make_interp(struct fg_swapchain *sc)
    return sc->interp != NULL;
 }
 
+#ifdef PANVK_G2_LSFG
 static bool
-fg_make_objects(struct fg_swapchain *sc, uint32_t queue_family)
+fg_make_lsfg(struct fg_swapchain *sc, VkQueue queue, uint32_t queue_family)
+{
+   VK_FROM_HANDLE(vk_device, dev, sc->device);
+   if (!panvk_g2_lsfg_format_ok(sc->format)) {
+      mesa_logw("panvk framegen: LSFG takes 8-bit RGBA frames, not format %d", sc->format);
+      return false;
+   }
+   VkPhysicalDeviceMemoryProperties2 memory = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+   };
+   dev->physical->dispatch_table.GetPhysicalDeviceMemoryProperties2(
+      vk_physical_device_to_handle(dev->physical), &memory);
+   const struct g2_lsfg_info info = {
+      .device = sc->device,
+      .queue = queue,
+      .queue_family = queue_family,
+      .table = &dev->dispatch_table,
+      .memory = &memory.memoryProperties,
+      .uniform_align = dev->physical->properties.minUniformBufferOffsetAlignment,
+      .tick_ms = dev->physical->properties.timestampPeriod / 1e6,
+      .extent = sc->extent,
+      .format = sc->format,
+      .images = sc->images,
+      .image_count = sc->image_count,
+   };
+   sc->lsfg = panvk_g2_lsfg_create(&info);
+   return sc->lsfg != NULL;
+}
+#endif
+
+static bool
+fg_make_objects(struct fg_swapchain *sc, VkQueue queue, uint32_t queue_family)
 {
    const struct vk_device_dispatch_table *t = fg_table(sc->device);
    const VkCommandPoolCreateInfo pool_info = {
@@ -568,7 +617,19 @@ fg_make_objects(struct fg_swapchain *sc, uint32_t queue_family)
           t->CreateSemaphore(sc->device, &sem_info, NULL, &slot->drawn_real) != VK_SUCCESS)
          return false;
    }
-   return fg_mode() < FG_INTERPOLATE || fg_make_interp(sc);
+   if (fg_mode() < FG_INTERPOLATE)
+      return true;
+#ifdef PANVK_G2_LSFG
+   if (fg_mode() == FG_LSFG) {
+      if (fg_make_lsfg(sc, queue, queue_family))
+         return true;
+      mesa_logw("panvk framegen: no LSFG, interpolating instead");
+   }
+#else
+   if (fg_mode() == FG_LSFG)
+      mesa_logw("panvk framegen: a driver without LSFG (-Dpanvk-g2-lsfg), interpolating instead");
+#endif
+   return fg_make_interp(sc);
 }
 
 static void
@@ -633,6 +694,14 @@ fg_record(struct fg_swapchain *sc, unsigned slot_index, uint32_t current, uint32
       result = t->BeginCommandBuffer(cmd, &begin);
    if (result != VK_SUCCESS)
       return result;
+#ifdef PANVK_G2_LSFG
+   if (sc->lsfg) {
+      /* sc->frames counts every frame the application presents, so the previous one is right before. */
+      panvk_g2_lsfg_record(sc->lsfg, cmd, slot_index, sc->previous, sc->frames - 1, current,
+                           sc->frames, sc->images[spare]);
+      return t->EndCommandBuffer(cmd);
+   }
+#endif
    if (!sc->interp) {
       fg_record_repeat(sc, cmd, frames[0], sc->images[spare]);
       return t->EndCommandBuffer(cmd);
@@ -690,11 +759,14 @@ fg_report(struct fg_swapchain *sc)
              (sc->generated - sc->last_generated) / secs, (sc->skipped - sc->last_skipped) / secs,
              sc->acquire_ns / 1e6 / MAX2(frames, 1), sc->submit_ns / 1e6 / MAX2(frames, 1),
              sc->present_ns / 1e6 / MAX2(frames, 1), sc->paced ? ", spaced evenly" : "");
-   if (sc->made.count)
-      mesa_logi("panvk framegen: GPU %.2f ms per generated frame, difference left %.4f, moving "
-                "%.0f%%, %u cuts in %u", sc->made.gpu_ms / sc->made.count,
-                sc->made.difference / sc->made.count, 100 * sc->made.moving / sc->made.count,
+   if (sc->made.count) {
+      const float n = sc->made.count;
+      mesa_logi("panvk framegen: GPU %.2f ms per generated frame (%.2f %.2f %.2f %.2f), difference "
+                "left %.4f, moving %.0f%%, %u cuts in %u", sc->made.gpu_ms / n,
+                sc->made.part_ms[0] / n, sc->made.part_ms[1] / n, sc->made.part_ms[2] / n,
+                sc->made.part_ms[3] / n, sc->made.difference / n, 100 * sc->made.moving / n,
                 sc->made.cuts, sc->made.count);
+   }
    memset(&sc->made, 0, sizeof(sc->made));
    sc->last_report_ns = now;
    sc->last_frames = sc->frames;
@@ -719,13 +791,19 @@ fg_acquire(struct fg_swapchain *sc, uint64_t timeout_ns)
          return false;
       t->ResetFences(sc->device, 1, &slot->fence);
       slot->pending = false;
-      if (sc->interp && panvk_g2_interp_stats(sc->interp, slot_index, &stats)) {
+      bool measured = sc->interp && panvk_g2_interp_stats(sc->interp, slot_index, &stats);
+#ifdef PANVK_G2_LSFG
+      measured = measured || (sc->lsfg && panvk_g2_lsfg_stats(sc->lsfg, slot_index, &stats));
+#endif
+      if (measured) {
          sc->made.count++;
          sc->made.cuts += stats.cut;
          sc->made.gpu_ms += stats.gpu_ms;
          sc->draw_ns = (sc->draw_ns * 7 + (uint64_t)(stats.gpu_ms * 1e6)) / 8;
          sc->made.difference += stats.difference;
          sc->made.moving += stats.moving;
+         for (unsigned i = 0; i < G2_INTERP_PARTS; i++)
+            sc->made.part_ms[i] += stats.part_ms[i];
       }
    }
    const int64_t t0 = os_time_get_nano();
@@ -750,7 +828,7 @@ fg_generate(struct fg_swapchain *sc, VkQueue queue, const VkPresentInfoKHR *info
        os_time_get_nano() < sc->break_end_ns || sc->fast || sc->trying)
       return false;
    if (!sc->ready) {
-      sc->ready = fg_make_objects(sc, vk_queue->queue_family_index);
+      sc->ready = fg_make_objects(sc, queue, vk_queue->queue_family_index);
       if (!sc->ready) {
          mesa_logw("panvk framegen: no objects, not generating");
          sc->failed = true;

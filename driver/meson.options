@@ -927,6 +927,13 @@ option(
 )
 
 option(
+  'panvk-g2-lsfg',
+  type : 'boolean',
+  value : false,
+  description : 'Android panvk: frame generation with Lossless Scaling\'s shaders from the user\'s Lossless.dll (src/panfrost/vulkan/lsfg, GPL-3.0-or-later: a driver built with it is GPL-3.0-or-later as a whole).'
+)
+
+option(
   'panfrost-disassemble',
   type : 'boolean',
   value : true,
