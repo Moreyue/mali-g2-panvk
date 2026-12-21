@@ -5464,7 +5464,7 @@ g2_track_diag_vs(const struct g2_ranges *w, unsigned x, const struct panvk_descr
    }
 }
 
-/* PANVK_G2_VT_TRACK bit 9: the buffers the vertex/tiler half of a draw reads, recorded while it
+/* PANVK_G2_VT_TRACK bit 10: the buffers the vertex/tiler half of a draw reads, recorded while it
  * has not waited for all earlier work yet (g2_track_early()): the same list g2_track_draw_needs()
  * goes through. Past G2_EARLY_R_DRAWS draws a command buffer counts as reading all buffers. */
 #define G2_EARLY_R_DRAWS 1024
@@ -5628,7 +5628,7 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
    if (t->open & ~(wait ? cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_VERTEX_TILER] : 0)) {
       g2_track_early(to_panvk_device(cmdbuf->vk.base.device), t, &cmdbuf->state.gfx.desc_state,
                      &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem, vs->info.reads_images);
-      if (panvk_per_arch(g2_vt_track)() & 512)
+      if (panvk_per_arch(g2_vt_track)() & 1024)
          g2_track_early_reads(cmdbuf, draw, fs);
    }
 

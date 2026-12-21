@@ -1722,7 +1722,7 @@ struct g2_carry {
       uint64_t seq;
    } q[2];
    /* Command buffers, those that waited, by reason, and those that went ahead; [12]: those
-    * that went ahead only because bit 9 listed the buffers their draws read. */
+    * that went ahead only because bit 10 listed the buffers their draws read. */
    uint32_t stat[13], early[5];
    uint64_t report_ns;
 };
@@ -1769,14 +1769,14 @@ g2_carry_report(struct g2_carry *c)
 }
 
 /* Whether what w lists may be read by the vertex/tiler work of a command buffer before it waits:
- * any buffer alive, unless bit 9 listed what its draws read (g2_track_early_reads()). Reads
+ * any buffer alive, unless bit 10 listed what its draws read (g2_track_early_reads()). Reads
  * through a device address only reach buffers that have one, with bit 7. */
 static bool
 g2_carry_reads(struct panvk_device *dev, struct g2_ranges *w, const struct g2_track *t)
 {
    const unsigned opts = panvk_per_arch(g2_vt_track)();
 
-   if (!(opts & 512) || t->early_r_all)
+   if (!(opts & 1024) || t->early_r_all)
       return true;
    if (t->early_global && g2_ranges_hit_bufs(dev, w, (opts & 128) ? 1 : 0))
       return true;
