@@ -470,8 +470,17 @@ g2_can_pipeline_zs(const struct pan_fb_layout *fb)
 #include "vk_render_pass.h"
 #include "poly/geometry.h"
 
+#if PAN_ARCH == 15
+/* PANVK_G2_IDVS_EARLY (exp320): shade varyings with positions, on the vertex/tiler subqueue, instead
+ * of when the fragment subqueue gets to the draw. Then the fragment work reads no memory of the
+ * vertex shader, and a copy that goes ahead of it (VT_TRACK bit 11) need not avoid that memory. */
+DEBUG_GET_ONCE_BOOL_OPTION(g2_idvs_early, "PANVK_G2_IDVS_EARLY", false)
+#define PANVK_IDVS_SHADING_MODE                                                 \
+   (debug_get_option_g2_idvs_early() ? MALI_IDVS_SHADING_MODE_EARLY : MALI_IDVS_SHADING_MODE_DEFERRED)
+#else
 #define PANVK_IDVS_SHADING_MODE                                                 \
    (PAN_ARCH >= 15 ? MALI_IDVS_SHADING_MODE_DEFERRED : MALI_IDVS_SHADING_MODE_EARLY)
+#endif
 
 #if PAN_ARCH == 15
 #define G2_FSPROF_SLOTS 8192
@@ -5593,7 +5602,7 @@ g2_track_draw_needs(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_inf
    /* The fragment subqueue may still shade varyings of earlier draws (g2_track_frag_vertex()),
     * whose reads a does not list: a vertex shader that writes memory waits for it. */
    if (x == PANVK_SUBQUEUE_FRAGMENT && (t->pend & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)) &&
-       g2_mem_writes(&cmdbuf->state.gfx.vs.shader->desc_info.g2_mem))
+       !debug_get_option_g2_idvs_early() && g2_mem_writes(&cmdbuf->state.gfx.vs.shader->desc_info.g2_mem))
       return PANVK_G2_TRACK_VS_WRITE;
    if (vs->info.reads_images && !(opts & 16) &&
        g2_track_image_hits(dev, w, ds, &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem))
@@ -5697,7 +5706,7 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
          g2_track_add_shader(&t->cw[1], &t->ca[1], &cmdbuf->state.gfx.desc_state,
                              &fs->desc_info.g2_mem);
    }
-   if (opts & 2048)
+   if ((opts & 2048) && !debug_get_option_g2_idvs_early())
       g2_track_frag_vertex(cmdbuf, draw);
    if (fs && cmdbuf->state.g2_merge.cand &&
        g2_track_image_hits(to_panvk_device(cmdbuf->vk.base.device), &cmdbuf->state.g2_merge.att,
@@ -7888,7 +7897,7 @@ panvk_per_arch(cmd_draw_fullscreen)(struct vk_command_buffer *cmd,
       if (fs && (panvk_per_arch(g2_vt_track)() & 2048))
          g2_track_add_shader(&t->cw[1], &t->ca[1], &cmdbuf->state.gfx.desc_state,
                              &fs_desc_info->g2_mem);
-      if (panvk_per_arch(g2_vt_track)() & 2048)
+      if ((panvk_per_arch(g2_vt_track)() & 2048) && !debug_get_option_g2_idvs_early())
          g2_track_frag_vertex(cmdbuf, &draw);
    }
 #endif
