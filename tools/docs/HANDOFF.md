@@ -57,7 +57,7 @@ Policy marker: biblioklept
 
 **驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78），exp209 的五项（`FINISH_NOFLUSH`、`PROMO_REUSE`、`IDVS_STORE_POS`、`UBO_PUSH=23`、`PAN_G2_ISEL=3899647`，§108、§109，每三角形 `GPU_ACTIVE` −1.5 到 −1.9%），exp221 的 varying 打包加长顶点 shader 提前着色（`PAN_G2_LINK_VARY=2`、`PANVK_G2_EARLY_VS=8192`，§125、§126，每三角形 `GPU_ACTIVE` TOTK −2.0%、LOR −4.0%），exp236 的 `PANVK_G2_VT_TRACK=2`（顶点队列只在碰到前面写过的内存时才等，§132，TOTK 238.74 MHz 每三角形 −4.1%、+7.6% fps，LOR 不变）。
 
-**平板上的驱动**：`drv/` 下每个 18 MB；当前推荐 exp253（`c42925942d6e2d3d12676c6e60d4716e`，比 exp252 多三个正确性修正，§137）；exp220 会让 LOR 崩，不要用。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。TOTKDroid 的驱动槽（应用外部目录 `files/drivers`，只放一个包）2026-12-20 先换成 exp253，后换成 exp259（2.69 §140，应用自己的加载方式核对过，60.0 fps）。平板 `drv/` 里有 exp282（`595e6f7d749ad6f750d35fb12a32b1e9`，2.70 的测试都用它）和 exp283（`f27ca3e28c3eee87c1bda96d19484aaa`，exp282 加 LOR 进程里 `VT_TRACK` 默认 162，还没有不加属性实测）、exp284、exp285、exp287、exp288（带 LSFG 的构建，2.70 §17、§20、§21），以及 exp289、exp290、exp291 和 exp292（浮层、限帧等，2.70 §22–§31；exp292 只修了版本号），以前的包在 `/storage/emulated/0/mali-g2-sync/drv/`（`exp252.zip`、`exp250.zip`），用 `tools/device/totkslot.sh` 换回；用户最早的包在 `/data/local/tmp/mali-g2/totk-driver-before`。Eden（`com.miHoYo.Yuanshen.nightly`）试过 exp252，已换回用户原来的 `test62`；exp252 的包留在它的驱动列表里。TOTK 的测试存档（`slot_00`）留底在 `/data/local/tmp/mali-g2/totk-save-1219`。
+**平板上的驱动**：`drv/` 下每个 18 MB；当前推荐 exp292（`5d7b25288238a7202c7406c1ffe90d49`，带 LSFG，2.70 §32 回归 44 项全过）；exp220 会让 LOR 崩，不要用。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。TOTKDroid 的驱动槽（应用外部目录 `files/drivers`，只放一个包）2026-12-20 先换成 exp253，后换成 exp259（2.69 §140），2026-12-21 换成 exp292（用户让我自己决定；应用自己的加载方式核对过，山洞 60.0 fps，2.70 §32）。exp292 在 TOTKDroid 里默认开驱动补帧（模式 3）和录制线程；用户在 G2 补帧 APP 里把补帧设成“关”就能关掉补帧。平板 `drv/` 里有 exp282（`595e6f7d749ad6f750d35fb12a32b1e9`，2.70 的测试都用它）和 exp283（`f27ca3e28c3eee87c1bda96d19484aaa`，exp282 加 LOR 进程里 `VT_TRACK` 默认 162，还没有不加属性实测）、exp284、exp285、exp287、exp288（带 LSFG 的构建，2.70 §17、§20、§21），以及 exp289、exp290、exp291 和 exp292（浮层、限帧等，2.70 §22–§31；exp292 只修了版本号），以前的包在 `/storage/emulated/0/mali-g2-sync/drv/`（`exp259.zip`、`exp253.zip`、`exp252.zip`、`exp250.zip`），用 `tools/device/totkslot.sh` 换回；用户最早的包在 `/data/local/tmp/mali-g2/totk-driver-before`。Eden（`com.miHoYo.Yuanshen.nightly`）试过 exp252，已换回用户原来的 `test62`；exp252 的包留在它的驱动列表里。TOTK 的测试存档（`slot_00`）留底在 `/data/local/tmp/mali-g2/totk-save-1219`。
 
 ## 2. 下一步
 
@@ -70,7 +70,7 @@ Policy marker: biblioklept
    - 平板现状：APP 0.3 已装，有「所有文件访问」，没有 root。DLL 在 `/storage/emulated/0/panvk/`，那里没有留 conf。`com.totkrecompandroid.status` 和 `io.github.freefrank.lostodyssey.status` 是测试留下的上次运行记录。
 
    还没做：
-   - 两个游戏的驱动槽里都不是 exp289 以后的驱动（TOTKDroid 槽是 exp259，LOR 槽是用户自己的库），APP 里补帧以外的设置也要 exp289 起才生效。推荐 exp292（`5d7b25288238a7202c7406c1ffe90d49`，带 LSFG；代码和 exp291 一样，版本号是对的），换槽前问用户。
+   - TOTKDroid 槽已是 exp292（2.70 §32）。LOR 槽仍是用户自己的库，APP 里补帧以外的设置要 exp289 起的驱动才生效；换 LOR 槽前问用户。
    - 一次生成多帧（LSFG 3 倍、4 倍）：驱动的 present 路径一次只插一帧，要改 present 和节奏，APP 里没放。
    - 浮层显示 GPU 占用：游戏进程没有 root，只能走 kbase 的性能计数器接口，树里没有现成代码。
    - 生成直接写进交换链图像，省掉拷出（约 0.6 ms，AFBC 有风险）；降低提交的 CPU 时间；LSFG 和模式 3 的画质对比（同一段转视角录屏，看物体边缘和界面）。

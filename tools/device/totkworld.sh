@@ -1,6 +1,7 @@
 #!/system/bin/sh
 # One TOTK run inside the game world: loads the newest save (the one on the tablet is there for tests), stands still or
-# plays MOVE, samples counters and clocks after the warm-up. Built on totkbench.sh.
+# plays MOVE, samples counters and clocks (with the GPU load in %, dynamic/util, from 2026-12-21) after the warm-up.
+# Built on totkbench.sh.
 # usage: su -c sh totkworld.sh <hz|gov> <label> <tag|vendor> <out dir> [LARECOMP_X=v,...]
 # Environment: WARM (default 110 s), SAMP (40 s), MOVE (more LARECOMP_INPUT, e.g. 2200:STICK_UP:600), SHOTS (seconds of
 # screenshots, default "WARM+SAMP-5"), GPU_PAGES (the watchdog's limit, 4 KiB pages; an imported heap counts), DDR (hz to hold the DDR at when the GPU is pinned, default 2750000000).
@@ -20,7 +21,7 @@ fi
 ( for s in $SHOTS; do echo $s; done | { p=0; while read s; do sleep $((s - p)); p=$s; screencap -p $C/$l-$s.png; done; } ) &
 ( sleep $WARM; dumpsys window | grep -m1 'mCurrentFocus=' > $C/$l-focus.txt
   n=$((SAMP / 2 - 1)); while [ $n -gt 0 ]; do n=$((n-1))
-    echo "$(cat $G/cur_freq) $(cat /sys/class/devfreq/gpufreq_top/cur_freq) $(cat $G/dynamic/user_freq | tr -d '\n') $(cat $DD/cur_freq) $(cat /sys/class/devfreq/l3_devfreq/cur_freq) $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq /sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq /sys/devices/system/cpu/cpufreq/policy8/scaling_cur_freq | tr '\n' ' ') $(cat /sys/class/thermal/thermal_zone0/temp)"
+    echo "$(cat $G/cur_freq) $(cat /sys/class/devfreq/gpufreq_top/cur_freq) $(cat $G/dynamic/user_freq | tr -d '\n') $(cat $DD/cur_freq) $(cat /sys/class/devfreq/l3_devfreq/cur_freq) $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq /sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq /sys/devices/system/cpu/cpufreq/policy8/scaling_cur_freq | tr '\n' ' ') $(cat /sys/class/thermal/thermal_zone0/temp) $(cat $G/dynamic/util)"
     sleep 2; done > $C/$l-clk.txt ) &
 # The busiest thread (TOTKDroid's render thread) every 0.5 s: its cpu, that cpu's clock and the cluster's clock limit (kHz)
 ( sleep $WARM; p=$(pidof com.totkrecompandroid); th=$(for d in /proc/$p/task/*; do echo "$(sed 's/.*) //' $d/stat | cut -d' ' -f12) ${d##*/}"; done | sort -rn | head -1 | cut -d' ' -f2)
@@ -36,6 +37,6 @@ fi
 TOTK_GPU_LIMIT_PAGES=${GPU_PAGES:-786432} sh $R/totkbench.sh $tag $WARM $SAMP "$env" 2>&1 | grep -E "fps_mean|WATCHDOG|exited" | sed "s/^/$l /"
 wait
 lf=$(ls -t $T/*-*.log | head -1); cp $lf $C/$l.log
-awk -v l=$l '{for(i=1;i<=NF;i++)s[i]+=$i;n++} END{if(n)printf "%s clk gpu=%d top=%d user=%d ddr=%d l3=%d cpu=%d/%d/%d t=%d\n",l,s[1]/n/1e6,s[2]/n/1e6,s[3]/n/1e6,s[4]/n/1e6,s[5]/n/1e6,s[6]/n/1e3,s[7]/n/1e3,s[8]/n/1e3,s[9]/n/1e3}' $C/$l-clk.txt
+awk -v l=$l '{for(i=1;i<=NF;i++)s[i]+=$i;n++} END{if(n)printf "%s clk gpu=%d top=%d user=%d ddr=%d l3=%d cpu=%d/%d/%d t=%d util=%d\n",l,s[1]/n/1e6,s[2]/n/1e6,s[3]/n/1e6,s[4]/n/1e6,s[5]/n/1e6,s[6]/n/1e3,s[7]/n/1e3,s[8]/n/1e3,s[9]/n/1e3,s[10]/n}' $C/$l-clk.txt
 awk -v l=$l '{n++; c[$1<4?0:$1<8?4:8]++; f+=$2; a+=$4; b+=$5} END{if(n) printf "%s render thread: cpu0-3 %d%% cpu4-7 %d%% cpu8-9 %d%%, clock %d MHz, limits cpu4 %d cpu8 %d MHz\n",l,100*c[0]/n,100*c[4]/n,100*c[8]/n,f/n/1e3,a/n/1e3,b/n/1e3}' $C/$l-render.txt
 echo "$l threads $(head -9 $C/$l-threads.txt | tr '\n' ';')"

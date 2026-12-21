@@ -381,3 +381,13 @@ Policy marker: biblioklept
       - “启动游戏”按钮在。
     - APP 用 root 跑脚本的那几条路径（`su -c`、带锁启动游戏、显示负载）没有在 APP 里跑过，只在 adb 的 shell 里用同样的 `su -c` 命令跑过（§30）。
     - exp292（`5d7b25288238a7202c7406c1ffe90d49`，带 LSFG）是在 HEAD 281aada 上重编的，代码和 exp291 一样，版本号是对的；exp291 显示的是 1ad6cfa。
+
+### 2.70 2026-12-21 TOTKDroid 的驱动槽换成 exp292；监视堡现在卡在哪
+
+用户让我自己决定要不要换槽，然后继续优化性能。
+
+32. **TOTKDroid 的驱动槽换成 exp292**（`5d7b25288238a7202c7406c1ffe90d49`，带 LSFG）。
+    - 换槽：`totkslot.sh` 把包放进应用的 `files/drivers`，用应用自己的方式启动。日志 `loaded through adrenotools`，库的 md5 对得上，版本 `git-281aadaa1f`，客体堆照样导入（2144 MB）。山洞 20 次采样平均 59.995 fps（应用上限 60，最低 59.9），dmesg 无报错。
+    - exp259 进槽前跑过回归，exp289 以后的驱动都没跑过，所以补跑 chain409（chain371 的合成部分）：`vulkan_order` 全过；丢组用例按预期在第 17 次提交报 device lost；`hostimport` 0 错；`vtdep` 0 错；回归 44 项全过（含深度 / 模板读回 8 项）；dmesg 无报错。
+    - exp292 在 TOTKDroid 里默认开驱动补帧（模式 3，exp260 起）和录制线程（exp269 起）。不想要补帧时，在 G2 补帧 APP 里把补帧设成“关”。
+    - exp259 的包在 `/storage/emulated/0/mali-g2-sync/drv/exp259.zip`（md5 `b4a0b2e150757e67946f24a7912e0cbe`，和原来槽里的一样），用 `totkslot.sh` 能换回。
