@@ -39,7 +39,7 @@ MSYS_NO_PATHCONV=1 wsl -e bash /mnt/c/Users/freefrank/ownCloud/Git/mali-g2-proje
 - 用默认 WSL 发行版里的 Android SDK（`~/Android/Sdk`，取最新的 build-tools 和 platform），不走 Gradle：aapt2、javac、d8、zipalign、apksigner。产物 `tools/work/g2fg/g2fg.apk`，签名钥匙 `tools/work/g2fg/g2fg.jks` 第一次构建时生成，只在本地；钥匙换了要先卸载旧的 APP。
 - 不用 root（exp287 起）。APP 要「所有文件访问」（APP 里有按钮跳到系统设置），把用户导入的 `Lossless.dll`、每个游戏的 `<包名>.conf` 和对所有游戏的 `all.conf` 写进 `/storage/emulated/0/panvk/`，驱动在游戏进程里直接读。游戏自己也要有「所有文件访问」才读得到（TOTKDroid、LOR 有，Eden 没有），没有时 APP 在那一行提示并给出设置按钮。
 - APP 0.2（exp289 起的驱动）：每个游戏和“所有游戏”各有一个“设置…”对话框，里面是补帧、LSFG 运动搜索、补帧时的刷新率、限帧、浮层档位 / 位置 / 大小、各向异性。“默认”就是不写这一项，“全部恢复默认”删掉文件。每个游戏一行显示驱动写回的 `<包名>.status`（上次运行的帧率、驱动版本、读到的设置）。
-- APP 0.3：可选的 GPU 锁频和 GPU 负载显示，要 root（在 KernelSU 管理器里允许「G2 补帧」，用户自己决定）。APP 把 `assets/gpulock.sh` 复制到自己的目录，用 `su -c` 运行。锁只在从 APP 点“启动游戏”时开，游戏退出后放开，状态在 `/data/local/tmp/g2fg-gpulock.state`。手动测脚本：`su -c sh gpulock.sh status`（`start <包名> <频率>`、`stop`、`check`，用法见脚本开头）。锁开着时 chain405 不跑。
+- APP 0.3：可选的 GPU 锁频和 GPU 负载显示，要 root（在 KernelSU 管理器里允许「G2 补帧」，用户自己决定）。APP 把 `assets/gpulock.sh` 复制到自己的目录，用 `su -c` 运行。锁只在从 APP 点“启动游戏”时开，游戏退出后放开，状态在 `/data/local/tmp/g2fg-gpulock.state`。手动测脚本：`su -c sh gpulock.sh status`（`start <包名> <频率>`、`stop`、`check`，用法见脚本开头）。过热分支用 [gpulocktest.sh](../device/gpulocktest.sh) 测：它把脚本复制一份，板温改读一个文件。锁开着时 chain405 不跑。
 - 改完要重启游戏。exp287 起驱动才读这个文件夹，exp289 起这里认 8 个开关（KNOBS 的 `panvk.conf` 一行）；LSFG 还要带 LSFG 的构建。
 - 在平板上用 `uiautomator dump` 找按钮坐标再 `input tap`。下拉框（Spinner）先点它，再 dump 一次，点 `CheckedTextView` 里对应的文字；系统文件选择器会把 Eden 的文件入口进程拉起来，跑链之前用 `am kill com.miHoYo.Yuanshen.nightly` 结束它（链脚本看到它会当作有人在玩）。
 

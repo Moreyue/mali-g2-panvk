@@ -329,7 +329,8 @@ Policy marker: biblioklept
     - 用法：`start <包名> <频率> [温度阈值]`、`stop`、`check`、`status`。
     - 只锁 GPU 核心的时钟（`gpufreq_core`），频率只能选 `available_frequencies` 里的值。
     - 开锁前先记下系统原来的 min / max。游戏在跑时，每秒把 max、min、max 依次写成目标频率，因为系统会把自己的限制写回来。
-    - 板温（`thermal_message/board_sensor_temp`）到 42 °C 时放开，降到 39 °C 再锁。小米从 43.5 °C 起限帧。
+    - 板温（`thermal_message/board_sensor_temp`）到 42 °C 时把下限还给系统，上限不超过锁的频率（锁低是为了省电，过热时不该反而放高）；降到 39 °C 再锁。小米从 43.5 °C 起限帧。
+    - 写上下限的顺序是先下限、再上限、再下限，新上限低于当前下限时也写得进去。
     - 写回原来的 min / max 的时机：游戏退出、`stop`、锁的进程被杀之后下一次 `check`。
     - 状态文件：`/data/local/tmp/g2fg-gpulock.state` 和 `.phase`。
     - 在 adb 的 root shell 里测，目标是 Settings，锁 412.8 MHz：
@@ -344,6 +345,12 @@ Policy marker: biblioklept
       - 游戏 27.49 fps（最低 27.10），屏幕 55.2，生成一帧 3.51 ms。另一条链 chain400 的同一场景，系统调频、模式 3 是 43.4 fps、1.89 ms。
       - 没开限帧，present 间隔不匀：8 ms 821 帧，25 ms 348 帧，33 ms 538 帧，其余散在别的间隔；掉帧 265。
       - 游戏退出后锁的状态是 none，min / max 回到 119.37 / 1593.6，状态文件已删，dmesg 无报错。
+    - 假板温测试（`tools/device/gpulocktest.sh`：把脚本复制一份，板温改读一个文件，依次是游戏单独跑、保持、过热、降温、退出）：
+      - LOR，锁 1593.6 MHz，用的是修改前的脚本。LOR 单独跑的 12 秒里 max_freq 一直是 1593.6，系统没改。979.2 MHz 的上限是 SchedGenius 在调频器里加的档位过滤（§2），不在 min / max 里，脚本不碰它。
+      - 同一次测试里，保持时 min = max = 1593.6；过热时回到 119.37 / 1593.6，和 LOR 单独跑时一样；降温后再锁；退出后还原。过热放开后调频器的过滤是不是照样把 LOR 限在 979.2，没有在负载下看：标题画面的 GPU 只在 119–576 MHz。
+      - 修改前的脚本过热时写回开游戏前的上限，锁低频时反而把上限放高。改成上面的做法：只放开下限，上限取锁的频率和原来上限里小的那个。
+      - Settings，锁 412.8 MHz，用的是修改后的脚本。保持时 412.8 / 412.8。过热时 min 119.37、max 412.8，10 秒里系统没有改回。没降到 39 °C 时一直放开，降下来后再锁。退出后回到 119.37 / 1593.6，状态文件已删。
+    - 按 APP 的写法从 adb 的 `su -c` 跑：`setsid sh …/files/gpulock.sh start … > 日志 2>&1 < /dev/null &` 22 ms 就返回。紧接着启动 Settings，记下的 omin 是 119.37，没有被启动加速抬高；锁保持在 412.8，退出后还原，日志是空的。APP 解出来的那份脚本（`/data/user/0/io.github.freefrank.g2fg/files/gpulock.sh`）在 root shell 里跑 `status` 正常。
     - chain405 加了 `LOCK=<标签>:<频率>`，那一轮用这个脚本锁频。APP 的锁开着时链脚本不跑。
 31. **APP 0.3**（`tools/g2fg-app`）。
     - 新增一栏“GPU 频率（要 root）”，有两个按钮：“检查 root / 刷新”和“解除锁频”。有 root 时显示：
@@ -366,5 +373,5 @@ Policy marker: biblioklept
       - 点“检查 root”后显示“没有 root：在 KernelSU 管理器里允许「G2 补帧」使用 root 后再点「检查 root」”，没有卡住，也没有崩。
       - TOTKDroid 的设置里，GPU 锁频只有“不锁”和提示。
       - “启动游戏”按钮在。
-    - APP 用 root 跑脚本的那几条路径（`su -c`、带锁启动游戏、显示负载）没有在 APP 里跑过，只在 adb 的 root shell 里跑过脚本本身。
+    - APP 用 root 跑脚本的那几条路径（`su -c`、带锁启动游戏、显示负载）没有在 APP 里跑过，只在 adb 的 shell 里用同样的 `su -c` 命令跑过（§30）。
     - exp292（`5d7b25288238a7202c7406c1ffe90d49`，带 LSFG）是在 HEAD 281aada 上重编的，代码和 exp291 一样，版本号是对的；exp291 显示的是 1ad6cfa。

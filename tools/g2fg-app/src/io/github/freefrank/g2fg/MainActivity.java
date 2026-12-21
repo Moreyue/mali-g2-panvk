@@ -171,8 +171,8 @@ public class MainActivity extends Activity {
         }).start());
         gpuButtons.addView(unlock);
         root.addView(gpuButtons);
-        root.addView(text("锁频只在从这里点「启动游戏」时生效：游戏一退出就放开；板温到 " + HOT / 1000 + " °C 时也放开，降到 "
-                + (HOT - 3000) / 1000 + " °C 再锁。锁在比系统给的更高的频率上会更热，小米到 43.5 °C 会把游戏限到 60 帧。"
+        root.addView(text("锁频只在从这里点「启动游戏」时生效：游戏一退出就放开；板温到 " + HOT / 1000 + " °C 时放开下限"
+                + "（上限不会超过锁的频率，锁低时照样省电），降到 " + (HOT - 3000) / 1000 + " °C 再锁。锁在比系统给的更高的频率上会更热，小米到 43.5 °C 会把游戏限到 60 帧。"
                 + "LOR 被系统限在 979 MHz，锁 1593 MHz 时大约 33 秒后就会被限到 60。TOTK 在系统调频下已经跑到 1593 MHz，"
                 + "锁高没有用；锁低可以省电。", 13, false));
 

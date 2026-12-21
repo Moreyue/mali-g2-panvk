@@ -1,7 +1,9 @@
 #!/system/bin/sh
 # G2 补帧's GPU clock lock, run as root (KernelSU) by the app. Holds gpufreq_core at one frequency while a game runs,
-# lets go while the board is hot (Xiaomi caps the frame rate from 43.5 C on) and puts the system's limits back when
-# the game exits, on stop, or on the next check after the lock's process was killed. Only the GPU core clock.
+# gives the floor back while the board is hot (Xiaomi caps the frame rate from 43.5 C on; a lock below the system's
+# ceiling keeps that lower ceiling then) and puts the system's limits back when the game exits, on stop, or on the next
+# check after the lock's process was killed. Only the GPU core clock's min and max: the system's own frequency filter
+# for games in Game Turbo (SchedGenius, LOR's 979.2 MHz) is not in them and is left alone.
 # usage: sh gpulock.sh start <package> <hz> [hot, millidegrees on the board sensor, default 42000]
 #          waits up to 90 s for the game to start; run it detached (setsid) before starting the game
 #        sh gpulock.sh stop      stop a lock now and put the limits back
@@ -10,10 +12,12 @@
 D=/sys/class/devfreq/gpufreq_core; T=/sys/class/thermal/thermal_message/board_sensor_temp
 S=/data/local/tmp/g2fg-gpulock.state; P=/data/local/tmp/g2fg-gpulock.phase
 
+# Writes a floor and a ceiling whichever way they move: the kernel may refuse a max below the min or a min above the max.
+limits() { echo $1 > $D/min_freq; echo $2 > $D/max_freq; echo $1 > $D/min_freq; }
 put_back() {
   [ -s $S ] || return 0
   omin=; omax=; . $S
-  [ -n "$omax" ] && echo $omax > $D/max_freq; [ -n "$omin" ] && echo $omin > $D/min_freq
+  [ -n "$omin" ] && [ -n "$omax" ] && limits $omin $omax
   rm -f $S $P
 }
 # The lock's process is still there (and is a lock, not a pid used again).
@@ -50,7 +54,11 @@ start)
   while pidof $want_pkg > /dev/null; do
     t=$(cat $T 2> /dev/null); t=${t:-0}
     if [ $t -ge $hot ]; then
-      if [ $held = 1 ]; then echo $omax > $D/max_freq; echo $omin > $D/min_freq; fi
+      # Too hot: the system's floor again, and never a ceiling above the lock (a low lock is there to save power).
+      if [ $held = 1 ]; then
+        cap=$omax; [ $want_hz -lt $cap ] && cap=$want_hz; flo=$omin; [ $cap -lt $flo ] && flo=$cap
+        limits $flo $cap
+      fi
       held=0; cooling=1; echo "hot $t" > $P
     elif [ $cooling = 1 ] && [ $t -ge $((hot - 3000)) ]; then
       :
