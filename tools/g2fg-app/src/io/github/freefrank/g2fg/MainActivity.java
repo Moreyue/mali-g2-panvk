@@ -61,9 +61,9 @@ public class MainActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
 
         root.addView(text("G2 补帧", 22, true));
-        root.addView(text("把 Lossless Scaling 的补帧（LSFG）交给 mali-g2 panvk 驱动去做。游戏要装着带 LSFG 的驱动"
-                + "（exp284 起，编译时开 -Dpanvk-g2-lsfg）。Lossless.dll 用你自己买的 Lossless Scaling 里的那份，"
-                + "这个 APP 不带、也不上传。复制文件要 root。", 14, false));
+        root.addView(text("把 Lossless Scaling 的补帧（LSFG）交给 mali-g2 panvk 驱动去做。这里的设置只有 exp284 起的驱动会读；"
+                + "选 LSFG 还要驱动编译时开了 -Dpanvk-g2-lsfg，否则驱动改用自己的补帧。Lossless.dll 用你自己买的 "
+                + "Lossless Scaling 里的那份，这个 APP 不带、也不上传。读写游戏目录要 root。", 14, false));
         rootState = text("", 14, false);
         dllState = text("", 14, false);
         root.addView(rootState);
@@ -207,7 +207,9 @@ public class MainActivity extends Activity {
                     msg = "当前：" + describe(mode, f) + (hasDll ? "；目录里有 Lossless.dll" : "；目录里没有 Lossless.dll");
                 }
             } catch (Exception e) {
-                msg = "读不到游戏目录（root？）：" + e.getMessage();
+                String why = String.valueOf(e.getMessage());
+                msg = why.contains("\"su\"") ? "读不到游戏目录：要先允许 root（见上面）"
+                                             : "读不到游戏目录：" + why;
             }
             final String text = msg;
             final int m = mode, fv = f;

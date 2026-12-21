@@ -247,3 +247,5 @@ Policy marker: biblioklept
     - 用户在 APP 里选 `Lossless.dll`（系统文件选择器，检查 MZ/PE 头和大小，显示 SHA-256 前缀），APP 存到自己的私有目录。每个游戏一行：默认 / 关 / 驱动补帧（3）/ LSFG（5），LSFG 的运动搜索 25–100%，点“应用”后用 root 把 `panvk.conf` 写进游戏自己的 `Android/data/<包名>/files/`，选 LSFG 时把 DLL 也拷过去（内容相同不重拷），属主、权限和 SELinux 标签照目录设。默认列出 TOTKDroid 和 LOR，其他应用用“添加应用…”加。重启游戏生效。
     - 构建：`sh tools/g2fg-app/build.sh`（用默认 WSL 发行版里的 Android SDK，aapt2 → javac → d8 → apksigner），输出 `tools/work/g2fg/g2fg.apk`（约 20 KB），签名的 keystore 在本地生成、不进仓库。
     - 前提：平板是 KernelSU，用户要在 KernelSU 管理器里允许「G2 补帧」用 root；游戏的驱动槽里要是带 LSFG 构建的驱动（exp285 起），现在两个游戏的槽里都不是。
+    - 平板上：APP 装上能打开，界面正常；没有 root 时提示去 KernelSU 允许，游戏行显示“要先允许 root”。导入 DLL 和“应用”按钮没有点过（要 root 授权）。
+    - 端到端（chain402，exp285）：照 APP 的写法用 root 把 `PANVK_G2_FRAMEGEN=5`、`PANVK_G2_LSFG_FLOW=25` 写进 TOTKDroid 的 `panvk.conf`（属主 `u0_a252:ext_data_rw`、660、目录的 SELinux 标签），不设任何 `debug.mesa` 属性。驱动日志有 `panvk: PANVK_G2_FRAMEGEN=5 from …/panvk.conf`，载入 25 个着色器、原地读建链 14.7 ms。监视堡站着、系统调频、GPU 1593 MHz：游戏 41.2 fps，显示 82.9 fps，每生成一帧 3.48 ms（0 / 0.68 / 2.07 / 0.73），提交 1.07 ms，dmesg 无报错。跑完删掉了 `panvk.conf`（之前没有）。
