@@ -3,7 +3,8 @@
 # gives the floor back while the board is hot (Xiaomi caps the frame rate from 43.5 C on; a lock below the system's
 # ceiling keeps that lower ceiling then) and puts the system's limits back when the game exits, on stop, or on the next
 # check after the lock's process was killed. Only the GPU core clock's min and max: the system's own frequency filter
-# for games in Game Turbo (SchedGenius, LOR's 979.2 MHz) is not in them and is left alone.
+# for games in Game Turbo (SchedGenius, LOR's 979.2 MHz) is not in them: a lock above it still holds while held (LOR ran
+# at 1593.6), and the filter is not written.
 # usage: sh gpulock.sh start <package> <hz> [hot, millidegrees on the board sensor, default 42000]
 #          waits up to 90 s for the game to start; run it detached (setsid) before starting the game
 #        sh gpulock.sh stop      stop a lock now and put the limits back
@@ -41,6 +42,10 @@ status)
 start)
   want_pkg=${2:?package}; want_hz=${3:?hz}; hot=${4:-42000}
   case " $(cat $D/available_frequencies) " in *" $want_hz "*) ;; *) echo "no such frequency $want_hz"; exit 2 ;; esac
+  # Out of the app's cgroup first (KernelSU's su stays in the app's process tree): Android freezes a cached app's
+  # cgroup and kills everything in it when the app is stopped, which would leave the clock held. No lock otherwise.
+  echo $$ > /sys/fs/cgroup/cgroup.procs 2> /dev/null
+  grep -q '^0::/$' /proc/$$/cgroup || { echo "could not leave the app's cgroup: $(grep '^0::' /proc/$$/cgroup)"; exit 3; }
   # One lock at a time: a new one replaces the old, after the old one has put its limits back.
   if alive; then
     kill $pid; n=0; while kill -0 $pid 2> /dev/null && [ $n -lt 25 ]; do sleep 0.2; n=$((n + 1)); done
@@ -51,17 +56,15 @@ start)
   echo waiting > $P
   n=0; while ! pidof $want_pkg > /dev/null; do n=$((n + 1)); [ $n -gt 90 ] && exit 0; sleep 1; done
   . $S; held=0; cooling=0
+  # While hot: the system's floor, and a ceiling never above the lock (a low lock is there to save power).
+  cap=$omax; [ $want_hz -lt $cap ] && cap=$want_hz; flo=$omin; [ $cap -lt $flo ] && flo=$cap
   while pidof $want_pkg > /dev/null; do
     t=$(cat $T 2> /dev/null); t=${t:-0}
-    if [ $t -ge $hot ]; then
-      # Too hot: the system's floor again, and never a ceiling above the lock (a low lock is there to save power).
-      if [ $held = 1 ]; then
-        cap=$omax; [ $want_hz -lt $cap ] && cap=$want_hz; flo=$omin; [ $cap -lt $flo ] && flo=$cap
-        limits $flo $cap
-      fi
+    if [ $t -ge $hot ] || { [ $cooling = 1 ] && [ $t -ge $((hot - 3000)) ]; }; then
+      if [ $held = 1 ]; then limits $flo $cap; fi
+      # The system may put a higher ceiling back later: keep it down (a lower one the system sets stays).
+      [ $(cat $D/max_freq) -gt $cap ] && echo $cap > $D/max_freq
       held=0; cooling=1; echo "hot $t" > $P
-    elif [ $cooling = 1 ] && [ $t -ge $((hot - 3000)) ]; then
-      :
     else
       # The system puts its own limits back now and then: set them again every second.
       echo $want_hz > $D/max_freq; echo $want_hz > $D/min_freq; echo $want_hz > $D/max_freq
