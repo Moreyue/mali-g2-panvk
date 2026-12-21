@@ -84,6 +84,9 @@ find_dll(char *path, size_t size)
       snprintf(path, size, "%s", knob);
       return !access(path, R_OK);
    }
+   snprintf(path, size, PANVK_SHARED_DIR "/Lossless.dll");
+   if (!access(path, R_OK))
+      return true;
    if (panvk_app_files(path, size - 16)) {
       strcat(path, "/Lossless.dll");
       if (!access(path, R_OK))
@@ -110,7 +113,8 @@ load_modules(void)
    modules_state = -1;
    char path[320];
    if (!find_dll(path, sizeof(path))) {
-      mesa_logw("panvk lsfg: no Lossless.dll (PANVK_G2_LSFG_DLL, the application's folder or next to the driver)");
+      mesa_logw("panvk lsfg: no Lossless.dll (PANVK_G2_LSFG_DLL, " PANVK_SHARED_DIR
+                ", the application's folder or next to the driver)");
       return false;
    }
    const int r = lsfg_dll_load(path, &modules);

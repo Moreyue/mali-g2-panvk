@@ -6,6 +6,7 @@
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <application android:label="G2 补帧" android:allowBackup="false">
         <activity android:name=".MainActivity" android:exported="true"

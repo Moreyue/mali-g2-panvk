@@ -450,8 +450,8 @@ panvk_process_is(const char *name)
    return n && !strcmp(cmd, name);
 }
 
-bool
-panvk_app_files(char *out, size_t size)
+static bool
+panvk_app_package(char *out, size_t size)
 {
    char cmd[128] = {0};
    FILE *f = fopen("/proc/self/cmdline", "re");
@@ -462,21 +462,21 @@ panvk_app_files(char *out, size_t size)
    cmd[strcspn(cmd, ":")] = 0;
    if (!n || !cmd[0] || strchr(cmd, '/'))
       return false;
-   return snprintf(out, size, "/storage/emulated/0/Android/data/%s/files", cmd) < (int)size;
+   return snprintf(out, size, "%s", cmd) < (int)size;
 }
 
-/* The application's own panvk.conf (in its folder on the shared storage, which it can always read): NAME=value lines
- * for PANVK_ and PAN_ options, as if set in the environment. An option already in the environment or in a debug.mesa
- * property stays as it is. */
-void
-panvk_app_conf(void)
+bool
+panvk_app_files(char *out, size_t size)
 {
-   static bool done;
-   char path[256], line[256];
-   if (done || !panvk_app_files(path, sizeof(path) - 16))
-      return;
-   done = true;
-   strcat(path, "/panvk.conf");
+   char pkg[128];
+   return panvk_app_package(pkg, sizeof(pkg)) &&
+          snprintf(out, size, "/storage/emulated/0/Android/data/%s/files", pkg) < (int)size;
+}
+
+static void
+panvk_conf_file(const char *path)
+{
+   char line[256];
    FILE *f = fopen(path, "re");
    if (!f)
       return;
@@ -492,6 +492,26 @@ panvk_app_conf(void)
       }
    }
    fclose(f);
+}
+
+/* NAME=value lines for PANVK_ and PAN_ options, as if set in the environment, from <package>.conf in the shared folder
+ * (PANVK_SHARED_DIR, which applications with all files access can read, written by the G2 补帧 app without root) and
+ * then from panvk.conf in the application's own folder on the shared storage. The first one to set an option wins; an
+ * option already in the environment or in a debug.mesa property stays as it is. */
+void
+panvk_app_conf(void)
+{
+   static bool done;
+   char pkg[128], path[256];
+   if (done || !panvk_app_package(pkg, sizeof(pkg)))
+      return;
+   done = true;
+   if (snprintf(path, sizeof(path), PANVK_SHARED_DIR "/%s.conf", pkg) < (int)sizeof(path))
+      panvk_conf_file(path);
+   if (panvk_app_files(path, sizeof(path) - 16)) {
+      strcat(path, "/panvk.conf");
+      panvk_conf_file(path);
+   }
 }
 
 static void

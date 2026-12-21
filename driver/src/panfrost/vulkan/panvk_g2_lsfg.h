@@ -5,7 +5,8 @@
  * Frame generation's LSFG mode: the frame between two frames made by Lossless Scaling's shaders, read from the user's
  * own Lossless.dll (lsfg/, GPL-3.0-or-later, built with -Dpanvk-g2-lsfg=true). Same use as panvk_g2_interp.h.
  *
- * The DLL: PANVK_G2_LSFG_DLL, else Lossless.dll in the application's folder on the shared storage
+ * The DLL: PANVK_G2_LSFG_DLL, else Lossless.dll in PANVK_SHARED_DIR (/storage/emulated/0/panvk, for applications with
+ * all files access), else in the application's folder on the shared storage
  * (/storage/emulated/0/Android/data/<package>/files), else next to the driver. PANVK_G2_LSFG_FLOW (25..100, default 50):
  * the resolution of the motion search in percent of the frame's. R8G8B8A8_UNORM frames are read where they are, others
  * are copied into the chain first; PANVK_G2_LSFG_COPY=1 copies them always.

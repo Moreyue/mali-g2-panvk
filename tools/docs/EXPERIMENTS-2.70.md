@@ -249,3 +249,9 @@ Policy marker: biblioklept
     - 前提：平板是 KernelSU，用户要在 KernelSU 管理器里允许「G2 补帧」用 root；游戏的驱动槽里要是带 LSFG 构建的驱动（exp285 起），现在两个游戏的槽里都不是。
     - 平板上：APP 装上能打开，界面正常；没有 root 时提示去 KernelSU 允许，游戏行显示“要先允许 root”。导入 DLL 和“应用”按钮没有点过（要 root 授权）。
     - 端到端（chain402，exp285）：照 APP 的写法用 root 把 `PANVK_G2_FRAMEGEN=5`、`PANVK_G2_LSFG_FLOW=25` 写进 TOTKDroid 的 `panvk.conf`（属主 `u0_a252:ext_data_rw`、660、目录的 SELinux 标签），不设任何 `debug.mesa` 属性。驱动日志有 `panvk: PANVK_G2_FRAMEGEN=5 from …/panvk.conf`，载入 25 个着色器、原地读建链 14.7 ms。监视堡站着、系统调频、GPU 1593 MHz：游戏 41.2 fps，显示 82.9 fps，每生成一帧 3.48 ms（0 / 0.68 / 2.07 / 0.73），提交 1.07 ms，dmesg 无报错。跑完删掉了 `panvk.conf`（之前没有）。
+20. **不用 root：驱动读共享文件夹**（exp287，`524890c770c2a10ab0550c07d32ca61b`，chain403）。用户问为什么要 root。驱动在游戏进程里，权限和游戏一样，本来就能直接读 DLL；要 root 只是因为 Android 11 起别的应用写不进 `Android/data/<游戏包名>`。TOTKDroid 和 LOR 都开着「所有文件访问」（`appops` 里 `MANAGE_EXTERNAL_STORAGE: allow`；Eden 没有），能读整个共享存储。
+    - 改法：驱动先读 `/storage/emulated/0/panvk/<包名>.conf`，再读游戏自己目录的 `panvk.conf`，先读到的生效；DLL 先找 `/storage/emulated/0/panvk/Lossless.dll`（`PANVK_SHARED_DIR`）。APP 去掉 root，改要「所有文件访问」（按钮跳到系统设置），导入的 DLL 和每个游戏的 conf 都写进这个文件夹；游戏没有这个权限时那一行会提示。
+    - 平板上从头点了一遍（`uiautomator dump` 找坐标，`input tap`）：在系统设置里给 APP 打开「所有文件访问」，返回后状态变成“已允许”；导入：DLL 临时复制到“下载”，在系统文件选择器里搜到并选中，APP 写出 `/storage/emulated/0/panvk/Lossless.dll`（7345 KB，SHA-256 前缀 `626b196d7996`），测完删掉了“下载”里的副本；TOTKDroid 选 LSFG、运动搜索 25%、点“应用”，写出 `com.totkrecompandroid.conf`。
+    - chain403：游戏自己目录里没有 `panvk.conf`，不设任何属性。日志有 `PANVK_G2_FRAMEGEN=5` 和 `PANVK_G2_LSFG_FLOW=25 from /storage/emulated/0/panvk/com.totkrecompandroid.conf`、`25 shaders from /storage/emulated/0/panvk/Lossless.dll`。监视堡站着、系统调频、GPU 1593 MHz：游戏 41.9 fps，显示 82.8 fps，每生成一帧 3.43–3.49 ms（0 / 0.68 / 2.00 / 0.74），和 chain402 一样，dmesg 无报错。
+    - 测完在 APP 里把 TOTKDroid 改回“默认”，APP 删掉了 conf；`Lossless.dll` 留在 `/storage/emulated/0/panvk/`（用户自己的那份，只在平板上）。
+    - 系统文件选择器会把 Eden 的文件入口进程拉起来，链脚本看到 Eden 的进程会当作有人在玩而停下，跑链前用 `am kill` 结束它。

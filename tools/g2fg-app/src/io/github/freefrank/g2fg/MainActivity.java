@@ -2,14 +2,15 @@
  * Copyright 2026 mali-g2-project
  * SPDX-License-Identifier: MIT
  *
- * G2 补帧: puts the user's own Lossless.dll and a panvk.conf into a game's folder on the shared storage
- * (Android/data/<package>/files), where the mali-g2 panvk driver reads them (panvk_app_conf, panvk_g2_lsfg.h). Root
- * does the copying: Android keeps other apps out of those folders. Nothing of Lossless Scaling is in this app.
+ * G2 补帧: puts the user's own Lossless.dll and a <package>.conf per game into /storage/emulated/0/panvk, where the
+ * mali-g2 panvk driver reads them inside the game (PANVK_SHARED_DIR in panvk_physical_device.h). No root: this app needs
+ * all files access to write there, and the game needs it to read there. Nothing of Lossless Scaling is in this app.
  */
 package io.github.freefrank.g2fg;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.AppOpsManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
@@ -17,6 +18,8 @@ import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -49,7 +52,8 @@ public class MainActivity extends Activity {
 
     private SharedPreferences prefs;
     private LinearLayout games;
-    private TextView rootState, dllState;
+    private TextView accessState, dllState;
+    private Button grant;
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -61,16 +65,25 @@ public class MainActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
 
         root.addView(text("G2 补帧", 22, true));
-        root.addView(text("把 Lossless Scaling 的补帧（LSFG）交给 mali-g2 panvk 驱动去做。这里的设置只有 exp284 起的驱动会读；"
-                + "选 LSFG 还要驱动编译时开了 -Dpanvk-g2-lsfg，否则驱动改用自己的补帧。Lossless.dll 用你自己买的 "
-                + "Lossless Scaling 里的那份，这个 APP 不带、也不上传。读写游戏目录要 root。", 14, false));
-        rootState = text("", 14, false);
+        root.addView(text("把 Lossless Scaling 的补帧（LSFG）交给 mali-g2 panvk 驱动去做，不需要 root。设置和 Lossless.dll 放在 "
+                + shared() + "，驱动在游戏里直接读。这里的设置只有 exp287 起的驱动会读；选 LSFG 还要驱动编译时开了 "
+                + "-Dpanvk-g2-lsfg，否则驱动改用自己的补帧。Lossless.dll 用你自己买的 Lossless Scaling 里的那份，"
+                + "这个 APP 不带、也不上传。", 14, false));
+        accessState = text("", 14, false);
+        root.addView(accessState);
+        grant = new Button(this);
+        grant.setText("允许「所有文件访问」");
+        grant.setOnClickListener(v -> allFilesSettings(getPackageName()));
+        root.addView(grant);
         dllState = text("", 14, false);
-        root.addView(rootState);
         root.addView(dllState);
         Button pick = new Button(this);
         pick.setText("导入 Lossless.dll");
         pick.setOnClickListener(v -> {
+            if (!Environment.isExternalStorageManager()) {
+                toast("先允许「所有文件访问」");
+                return;
+            }
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
@@ -87,7 +100,7 @@ public class MainActivity extends Activity {
         add.setOnClickListener(v -> chooseApp());
         root.addView(add);
         root.addView(text("改完要重新启动游戏才生效。设成「默认」时驱动按自己的默认值：TOTKDroid 用驱动补帧，其他应用不补帧。"
-                + "调试属性 debug.mesa.panvk.g2.* 设了值时优先于这里。", 13, false));
+                + "游戏自己目录里的 panvk.conf 和调试属性 debug.mesa.panvk.g2.* 也能设，调试属性优先，其次是这里。", 13, false));
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(root);
@@ -101,21 +114,12 @@ public class MainActivity extends Activity {
     }
 
     private void refresh() {
+        boolean ok = Environment.isExternalStorageManager();
+        accessState.setText(ok ? "所有文件访问：已允许" : "所有文件访问：还没允许。点下面的按钮，在系统设置里打开「G2 补帧」");
+        grant.setVisibility(ok ? View.GONE : View.VISIBLE);
         File dll = dll();
-        dllState.setText(dll.exists() ? "Lossless.dll：已导入，" + dll.length() / 1024 + " KB，SHA-256 " + sha256(dll)
-                                      : "Lossless.dll：还没导入");
-        rootState.setText("root：检查中…");
-        new Thread(() -> {
-            String id;
-            try {
-                id = su("id -u").trim();
-            } catch (Exception e) {
-                id = null;
-            }
-            final boolean ok = "0".equals(id);
-            runOnUiThread(() -> rootState.setText(ok ? "root：可用"
-                    : "root：不可用。在 KernelSU 或 Magisk 管理器里允许「G2 补帧」使用 root，再回到这里"));
-        }).start();
+        dllState.setText(!ok ? "Lossless.dll：允许后才能看" : dll.isFile() ? "Lossless.dll：已导入，" + dll.length() / 1024
+                + " KB，SHA-256 " + sha256(dll) : "Lossless.dll：还没导入");
         games.removeAllViews();
         for (String pkg : packages())
             games.addView(row(pkg));
@@ -142,8 +146,15 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(0, dp(12), 0, dp(12));
         box.addView(text(label(pkg) + "  " + pkg, 16, true));
-        TextView state = text("读取中…", 14, false);
+        TextView state = text("", 14, false);
         box.addView(state);
+        if (gameAccess(pkg) == Boolean.FALSE) {
+            box.addView(text("这个游戏没有「所有文件访问」，驱动在它里面读不到 " + shared() + "。", 14, false));
+            Button g = new Button(this);
+            g.setText("给这个游戏打开「所有文件访问」");
+            g.setOnClickListener(v -> allFilesSettings(pkg));
+            box.addView(g);
+        }
 
         RadioGroup modes = new RadioGroup(this);
         modes.setOrientation(RadioGroup.HORIZONTAL);
@@ -169,7 +180,6 @@ public class MainActivity extends Activity {
             public void onStopTrackingTouch(SeekBar s) {}
         });
         flow.setProgress(5);
-        flowLabel.setText("LSFG 运动搜索分辨率：50%（越低越省 GPU，画面越糊）");
         box.addView(flowLabel);
         box.addView(flow);
 
@@ -185,93 +195,107 @@ public class MainActivity extends Activity {
         return box;
     }
 
-    private static String dir(String pkg) {
-        return "/data/media/0/Android/data/" + pkg + "/files";
+    /* Whether the game has all files access, null when the system does not say. */
+    private Boolean gameAccess(String pkg) {
+        try {
+            ApplicationInfo a = getPackageManager().getApplicationInfo(pkg, 0);
+            AppOpsManager ops = getSystemService(AppOpsManager.class);
+            int m = ops.unsafeCheckOpNoThrow("android:manage_external_storage", a.uid, pkg);
+            if (m == AppOpsManager.MODE_ALLOWED) return true;
+            if (m == AppOpsManager.MODE_DEFAULT)
+                return getPackageManager().checkPermission("android.permission.MANAGE_EXTERNAL_STORAGE", pkg)
+                        == PackageManager.PERMISSION_GRANTED;
+            return false;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
-    /* What the game's folder holds now. */
+    private void allFilesSettings(String pkg) {
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + pkg)));
+        } catch (Exception e) {
+            startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+        }
+    }
+
+    private static File shared() {
+        return new File(Environment.getExternalStorageDirectory(), "panvk");
+    }
+
+    private static File conf(String pkg) {
+        return new File(shared(), pkg + ".conf");
+    }
+
+    private static String read(File f) {
+        if (!f.isFile()) return "";
+        try (FileInputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toString("UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /* What the game's conf holds now. */
     private void load(String pkg, TextView state, RadioGroup modes, SeekBar flow) {
-        new Thread(() -> {
-            String conf = "", msg;
-            int mode = MODE_DEFAULT, f = 50;
-            try {
-                String d = dir(pkg);
-                if (!"yes".equals(su("[ -d " + d + " ] && echo yes || echo no").trim())) {
-                    msg = "游戏目录还不存在：先运行一次游戏";
-                } else {
-                    conf = su("cat " + d + "/panvk.conf 2>/dev/null; true");
-                    boolean hasDll = "yes".equals(su("[ -s " + d + "/Lossless.dll ] && echo yes || echo no").trim());
-                    String m = value(conf, KEY_MODE), fl = value(conf, KEY_FLOW);
-                    if (m != null) mode = parse(m, MODE_DEFAULT);
-                    if (fl != null) f = parse(fl, 50);
-                    msg = "当前：" + describe(mode, f) + (hasDll ? "；目录里有 Lossless.dll" : "；目录里没有 Lossless.dll");
-                }
-            } catch (Exception e) {
-                String why = String.valueOf(e.getMessage());
-                msg = why.contains("\"su\"") ? "读不到游戏目录：要先允许 root（见上面）"
-                                             : "读不到游戏目录：" + why;
-            }
-            final String text = msg;
-            final int m = mode, fv = f;
-            runOnUiThread(() -> {
-                state.setText(text);
-                for (int i = 0; i < modes.getChildCount(); i++) {
-                    View b = modes.getChildAt(i);
-                    if ((Integer) b.getTag() == m) modes.check(b.getId());
-                }
-                flow.setProgress(Math.max(0, Math.min(15, (fv - 25) / 5)));
-            });
-        }).start();
+        int mode = MODE_DEFAULT, f = 50;
+        String msg;
+        if (!Environment.isExternalStorageManager()) {
+            msg = "允许「所有文件访问」后才能读写设置";
+        } else {
+            String c = read(conf(pkg)), m = value(c, KEY_MODE), fl = value(c, KEY_FLOW);
+            if (m != null) mode = parse(m, MODE_DEFAULT);
+            if (fl != null) f = parse(fl, 50);
+            msg = "当前：" + describe(mode, f);
+        }
+        state.setText(msg);
+        for (int i = 0; i < modes.getChildCount(); i++) {
+            View b = modes.getChildAt(i);
+            if ((Integer) b.getTag() == mode) modes.check(b.getId());
+        }
+        flow.setProgress(Math.max(0, Math.min(15, (f - 25) / 5)));
     }
 
     private void apply(String pkg, int mode, int flow, TextView state, RadioGroup modes, SeekBar bar) {
-        if (mode == MODE_LSFG && !dll().exists()) {
+        if (!Environment.isExternalStorageManager()) {
+            toast("先允许「所有文件访问」");
+            return;
+        }
+        if (mode == MODE_LSFG && !dll().isFile()) {
             toast("先导入 Lossless.dll");
             return;
         }
-        new Thread(() -> {
-            String msg;
-            try {
-                String d = dir(pkg);
-                if (!"yes".equals(su("[ -d " + d + " ] && echo yes || echo no").trim()))
-                    throw new Exception("游戏目录还不存在：先运行一次游戏");
-                StringBuilder conf = new StringBuilder();
-                for (String line : su("cat " + d + "/panvk.conf 2>/dev/null; true").split("\n")) {
-                    String l = line.trim();
-                    if (l.isEmpty() || l.startsWith(KEY_MODE + "=") || l.startsWith(KEY_FLOW + "=")) continue;
-                    conf.append(l).append('\n');
-                }
-                if (mode != MODE_DEFAULT) conf.append(KEY_MODE).append('=').append(mode).append('\n');
-                if (mode == MODE_LSFG) conf.append(KEY_FLOW).append('=').append(flow).append('\n');
-                File tmp = new File(getCacheDir(), "panvk.conf");
-                try (OutputStream o = new FileOutputStream(tmp)) {
-                    o.write(conf.toString().getBytes("UTF-8"));
-                }
-                String own = "chown $(stat -c %u:%g " + d + ") @@; chmod 660 @@; chcon $(stat -c %C " + d + ") @@";
-                StringBuilder cmd = new StringBuilder("set -e; ");
-                if (conf.length() == 0) {
-                    cmd.append("rm -f ").append(d).append("/panvk.conf; ");
-                } else {
-                    cmd.append("cp ").append(tmp.getAbsolutePath()).append(' ').append(d).append("/panvk.conf; ")
-                       .append(own.replace("@@", d + "/panvk.conf")).append("; ");
-                }
-                if (mode == MODE_LSFG) {
-                    String src = dll().getAbsolutePath(), dst = d + "/Lossless.dll";
-                    cmd.append("cmp -s ").append(src).append(' ').append(dst).append(" || { cp ").append(src).append(' ')
-                       .append(dst).append("; ").append(own.replace("@@", dst)).append("; }; ");
-                }
-                cmd.append("echo done");
-                su(cmd.toString());
-                msg = label(pkg) + "：已设为" + describe(mode, flow) + "，重新启动游戏生效";
-            } catch (Exception e) {
-                msg = label(pkg) + "：失败，" + e.getMessage();
+        String msg;
+        try {
+            File f = conf(pkg);
+            StringBuilder c = new StringBuilder();
+            for (String line : read(f).split("\n")) {
+                String l = line.trim();
+                if (l.isEmpty() || l.startsWith(KEY_MODE + "=") || l.startsWith(KEY_FLOW + "=")) continue;
+                c.append(l).append('\n');
             }
-            final String text = msg;
-            runOnUiThread(() -> {
-                toast(text);
-                load(pkg, state, modes, bar);
-            });
-        }).start();
+            if (mode != MODE_DEFAULT) c.append(KEY_MODE).append('=').append(mode).append('\n');
+            if (mode == MODE_LSFG) c.append(KEY_FLOW).append('=').append(flow).append('\n');
+            if (c.length() == 0) {
+                if (f.exists() && !f.delete()) throw new Exception("删不掉 " + f);
+            } else {
+                if (!shared().isDirectory() && !shared().mkdirs()) throw new Exception("建不了 " + shared());
+                File tmp = new File(shared(), pkg + ".conf.tmp");
+                try (OutputStream o = new FileOutputStream(tmp)) {
+                    o.write(c.toString().getBytes("UTF-8"));
+                }
+                if (!tmp.renameTo(f)) throw new Exception("写不了 " + f);
+            }
+            msg = label(pkg) + "：已设为" + describe(mode, flow) + "，重新启动游戏生效";
+        } catch (Exception e) {
+            msg = label(pkg) + "：失败，" + e.getMessage();
+        }
+        toast(msg);
+        load(pkg, state, modes, bar);
     }
 
     private static String describe(int mode, int flow) {
@@ -321,7 +345,11 @@ public class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request != PICK_DLL || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        File tmp = new File(getFilesDir(), "Lossless.dll.tmp");
+        if (!shared().isDirectory() && !shared().mkdirs()) {
+            toast("建不了 " + shared());
+            return;
+        }
+        File tmp = new File(shared(), "Lossless.dll.tmp");
         try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(tmp)) {
             byte[] buf = new byte[1 << 16];
             int n;
@@ -342,7 +370,7 @@ public class MainActivity extends Activity {
             tmp.delete();
             return;
         }
-        toast("已导入 Lossless.dll，再给每个游戏点「应用」");
+        toast("已导入 Lossless.dll");
         refresh();
     }
 
@@ -362,8 +390,8 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    private File dll() {
-        return new File(getFilesDir(), "Lossless.dll");
+    private static File dll() {
+        return new File(shared(), "Lossless.dll");
     }
 
     private static String sha256(File f) {
@@ -379,20 +407,6 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return "?";
         }
-    }
-
-    private static String su(String cmd) throws Exception {
-        Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try (InputStream in = p.getInputStream()) {
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-        }
-        int rc = p.waitFor();
-        String s = out.toString("UTF-8");
-        if (rc != 0) throw new Exception(s.trim().isEmpty() ? "exit " + rc : s.trim());
-        return s;
     }
 
     private String label(String pkg) {

@@ -101,7 +101,10 @@ float panvk_get_gpu_system_timestamp_period(
 bool panvk_process_is(const char *name);
 /* The Android application's folder on the shared storage, false when not known. */
 bool panvk_app_files(char *out, size_t size);
-/* Takes the options of the application's panvk.conf there. */
+/* A folder on the shared storage for every application: <package>.conf and Lossless.dll, from the G2 补帧 app. Only
+ * applications with all files access can read it. */
+#define PANVK_SHARED_DIR "/storage/emulated/0/panvk"
+/* Takes the options of the application's <package>.conf in PANVK_SHARED_DIR and of its own panvk.conf. */
 void panvk_app_conf(void);
 
 VkResult panvk_physical_device_init(struct panvk_physical_device *device,
