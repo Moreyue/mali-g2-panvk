@@ -104,6 +104,20 @@ main(int argc, char **argv)
     * OF_ENGINE=1 and OF_NOCACHE=1 bring back what this test did before, one at a time. */
    const int sampled = getenv("OF_SAMPLED") != NULL, engine_on_pipeline = getenv("OF_ENGINE") != NULL;
    const int no_cache = getenv("OF_NOCACHE") != NULL;
+   /* The driver (r56p0) fails with VK_ERROR_INITIALIZATION_FAILED unless costFormat and hintGridSize are filled in,
+    * even with hint and cost off (2.70 §13). OF_NG=1 builds the pipeline the way Arm's Neural Graphics SDK does (ffx_vk.cpp CreateOpticalFlowPipelineVK): the
+    * optical flow create info first in the chain, sampled inputs in SHADER_READ_ONLY_OPTIMAL, a cost format and hint
+    * grid filled in. OF_HC=1 adds the hint and cost images. OF_EXTS=min enables only the two data graph extensions,
+    * OF_EXTS=all every data graph and tensor extension with every feature the device reports. */
+   const int ng = getenv("OF_NG") != NULL, hc = getenv("OF_HC") != NULL;
+   const char *exts_mode = getenv("OF_EXTS") ? getenv("OF_EXTS") : "";
+   /* OF_FILL=cost|hint|both fills in only those create info fields, nothing else changed. */
+   const char *fill = getenv("OF_FILL") ? getenv("OF_FILL") : "";
+   const int fill_cost = hc || ng || !strcmp(fill, "cost") || !strcmp(fill, "both");
+   const int fill_hint = hc || ng || !strcmp(fill, "hint") || !strcmp(fill, "both");
+   const uint32_t nimg = hc ? 5 : 3;
+   const int sampled_in = sampled || ng;
+   const VkImageLayout in_layout = ng ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
 
    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
    if (!library) { fprintf(stderr, "%s\n", dlerror()); return 1; }
@@ -224,10 +238,38 @@ main(int argc, char **argv)
       .dataGraphOpticalFlow = VK_TRUE};
    fg = (VkPhysicalDeviceDataGraphFeaturesARM){.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DATA_GRAPH_FEATURES_ARM,
       .pNext = &fo, .dataGraph = VK_TRUE};
-   const char *exts[] = {VK_ARM_TENSORS_EXTENSION_NAME, VK_ARM_DATA_GRAPH_EXTENSION_NAME,
-                         VK_ARM_DATA_GRAPH_OPTICAL_FLOW_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+   const char *exts_base[] = {VK_ARM_TENSORS_EXTENSION_NAME, VK_ARM_DATA_GRAPH_EXTENSION_NAME,
+                              VK_ARM_DATA_GRAPH_OPTICAL_FLOW_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+   const char *exts[64];
+   uint32_t n_exts = 0;
+   VkExtensionProperties ep[512];
+   if (!strcmp(exts_mode, "min")) {
+      exts[n_exts++] = VK_ARM_DATA_GRAPH_EXTENSION_NAME;
+      exts[n_exts++] = VK_ARM_DATA_GRAPH_OPTICAL_FLOW_EXTENSION_NAME;
+      fo.pNext = &f13;
+   } else if (!strcmp(exts_mode, "all")) {
+      PFN_vkEnumerateDeviceExtensionProperties enum_exts = (void *)get(instance, "vkEnumerateDeviceExtensionProperties");
+      uint32_t n_ep = ARRAY(ep);
+      if (!enum_exts || enum_exts(physical, NULL, &n_ep, ep) < 0) { fprintf(stderr, "no device extension list\n"); return 1; }
+      for (uint32_t i = 0; i < n_ep && n_exts < ARRAY(exts); i++)
+         if (strstr(ep[i].extensionName, "data_graph") || strstr(ep[i].extensionName, "tensor") ||
+             !strcmp(ep[i].extensionName, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME))
+            exts[n_exts++] = ep[i].extensionName;
+      /* Every feature the device reports in these structures, as reported. */
+      fg.pNext = &fo; fo.pNext = &ft; ft.pNext = &f13; f13.pNext = NULL;
+      VkPhysicalDeviceFeatures2 all = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &fg};
+      vkGetPhysicalDeviceFeatures2(physical, &all);
+      printf("FEATURES dataGraph %u updateAfterBind %u specConst %u descBuffer %u shaderModule %u tensors %u "
+             "shaderTensorAccess %u\n", fg.dataGraph, fg.dataGraphUpdateAfterBind, fg.dataGraphSpecializationConstants,
+             fg.dataGraphDescriptorBuffer, fg.dataGraphShaderModule, ft.tensors, ft.shaderTensorAccess);
+   } else {
+      for (uint32_t i = 0; i < ARRAY(exts_base); i++) exts[n_exts++] = exts_base[i];
+   }
+   printf("EXTENSIONS");
+   for (uint32_t i = 0; i < n_exts; i++) printf(" %s", exts[i]);
+   printf("\n");
    VkDeviceCreateInfo dci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &fg,
-      .queueCreateInfoCount = one ? 1 : 2, .pQueueCreateInfos = qci, .enabledExtensionCount = ARRAY(exts),
+      .queueCreateInfoCount = one ? 1 : 2, .pQueueCreateInfos = qci, .enabledExtensionCount = n_exts,
       .ppEnabledExtensionNames = exts};
    VkDevice device;
    CHECK(vkCreateDevice(physical, &dci, NULL, &device));
@@ -260,18 +302,22 @@ main(int argc, char **argv)
          .memoryTypeIndex = t_}; \
       CHECK(vkAllocateMemory(device, &mai_, NULL, out)); } while (0)
 
-   /* Images: input, reference, flow. */
+   /* Images: input, reference, flow, and with OF_HC hint and cost. */
    const uint32_t fw = (w + grid - 1) / grid, fh = (h + grid - 1) / grid, families[2] = {flow_family, copy_family};
-   const VkFormat formats[3] = {format, format, VK_FORMAT_R16G16_SFLOAT};
-   const VkExtent3D extents[3] = {{w, h, 1}, {w, h, 1}, {fw, fh, 1}};
-   VkImage image[3];
-   VkImageView view[3];
+   const VkFormat formats[5] = {format, format, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R16_UINT};
+   const VkExtent3D extents[5] = {{w, h, 1}, {w, h, 1}, {fw, fh, 1}, {fw, fh, 1}, {fw, fh, 1}};
+   static const VkDataGraphOpticalFlowImageUsageFlagsARM of_usage[5] = {
+      VK_DATA_GRAPH_OPTICAL_FLOW_IMAGE_USAGE_INPUT_BIT_ARM, VK_DATA_GRAPH_OPTICAL_FLOW_IMAGE_USAGE_INPUT_BIT_ARM,
+      VK_DATA_GRAPH_OPTICAL_FLOW_IMAGE_USAGE_OUTPUT_BIT_ARM, VK_DATA_GRAPH_OPTICAL_FLOW_IMAGE_USAGE_HINT_BIT_ARM,
+      VK_DATA_GRAPH_OPTICAL_FLOW_IMAGE_USAGE_COST_BIT_ARM};
+   /* Inputs and the hint are read, the flow and the cost written. */
+#define READ_IMAGE(i) ((i) < 2 || (i) == 3)
+   VkImage image[5];
+   VkImageView view[5];
    VkDeviceMemory memory;
-   for (int i = 0; i < 3; i++) {
+   for (uint32_t i = 0; i < nimg; i++) {
       VkDataGraphOpticalFlowImageFormatInfoARM fi = {
-         .sType = VK_STRUCTURE_TYPE_DATA_GRAPH_OPTICAL_FLOW_IMAGE_FORMAT_INFO_ARM,
-         .usage = i < 2 ? VK_DATA_GRAPH_OPTICAL_FLOW_IMAGE_USAGE_INPUT_BIT_ARM
-                        : VK_DATA_GRAPH_OPTICAL_FLOW_IMAGE_USAGE_OUTPUT_BIT_ARM};
+         .sType = VK_STRUCTURE_TYPE_DATA_GRAPH_OPTICAL_FLOW_IMAGE_FORMAT_INFO_ARM, .usage = of_usage[i]};
       VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = &fi, .imageType = VK_IMAGE_TYPE_2D,
          .format = formats[i], .extent = extents[i], .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
          .tiling = VK_IMAGE_TILING_OPTIMAL,
@@ -308,46 +354,57 @@ main(int argc, char **argv)
       }
 
    /* The pipeline: a single optical flow node. */
-   VkDescriptorSetLayoutBinding lb[3];
-   for (uint32_t i = 0; i < 3; i++)
+   VkDescriptorSetLayoutBinding lb[5];
+   uint32_t n_sampled = 0;
+   for (uint32_t i = 0; i < nimg; i++) {
+      const int s_ = READ_IMAGE(i) && sampled_in;
+      n_sampled += s_;
       lb[i] = (VkDescriptorSetLayoutBinding){.binding = i,
-         .descriptorType = i < 2 && sampled ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+         .descriptorType = s_ ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
          .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_ALL};
+   }
    VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-      .bindingCount = 3, .pBindings = lb};
+      .bindingCount = nimg, .pBindings = lb};
    VkDescriptorSetLayout set_layout;
    CHECK(vkCreateDescriptorSetLayout(device, &li, NULL, &set_layout));
    VkPipelineLayoutCreateInfo pli = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
       .pSetLayouts = &set_layout};
    VkPipelineLayout layout;
    CHECK(vkCreatePipelineLayout(device, &pli, NULL, &layout));
-   static const VkDataGraphPipelineNodeConnectionTypeARM type[3] = {
+   static const VkDataGraphPipelineNodeConnectionTypeARM type[5] = {
       VK_DATA_GRAPH_PIPELINE_NODE_CONNECTION_TYPE_OPTICAL_FLOW_INPUT_ARM,
       VK_DATA_GRAPH_PIPELINE_NODE_CONNECTION_TYPE_OPTICAL_FLOW_REFERENCE_ARM,
-      VK_DATA_GRAPH_PIPELINE_NODE_CONNECTION_TYPE_OPTICAL_FLOW_FLOW_VECTOR_ARM};
-   VkDataGraphPipelineSingleNodeConnectionARM conn[3];
-   VkDataGraphPipelineResourceInfoImageLayoutARM rl[3];
-   VkDataGraphPipelineResourceInfoARM ri[3];
-   for (uint32_t i = 0; i < 3; i++) {
+      VK_DATA_GRAPH_PIPELINE_NODE_CONNECTION_TYPE_OPTICAL_FLOW_FLOW_VECTOR_ARM,
+      VK_DATA_GRAPH_PIPELINE_NODE_CONNECTION_TYPE_OPTICAL_FLOW_HINT_ARM,
+      VK_DATA_GRAPH_PIPELINE_NODE_CONNECTION_TYPE_OPTICAL_FLOW_COST_ARM};
+   VkDataGraphPipelineSingleNodeConnectionARM conn[5];
+   VkDataGraphPipelineResourceInfoImageLayoutARM rl[5];
+   VkDataGraphPipelineResourceInfoARM ri[5];
+   for (uint32_t i = 0; i < nimg; i++) {
       conn[i] = (VkDataGraphPipelineSingleNodeConnectionARM){
          .sType = VK_STRUCTURE_TYPE_DATA_GRAPH_PIPELINE_SINGLE_NODE_CONNECTION_ARM, .binding = i, .connection = type[i]};
       rl[i] = (VkDataGraphPipelineResourceInfoImageLayoutARM){
-         .sType = VK_STRUCTURE_TYPE_DATA_GRAPH_PIPELINE_RESOURCE_INFO_IMAGE_LAYOUT_ARM, .layout = VK_IMAGE_LAYOUT_GENERAL};
+         .sType = VK_STRUCTURE_TYPE_DATA_GRAPH_PIPELINE_RESOURCE_INFO_IMAGE_LAYOUT_ARM,
+         .layout = READ_IMAGE(i) ? in_layout : VK_IMAGE_LAYOUT_GENERAL};
       ri[i] = (VkDataGraphPipelineResourceInfoARM){
          .sType = VK_STRUCTURE_TYPE_DATA_GRAPH_PIPELINE_RESOURCE_INFO_ARM, .pNext = &rl[i], .binding = i};
    }
    VkDataGraphPipelineOpticalFlowCreateInfoARM oci = {
       .sType = VK_STRUCTURE_TYPE_DATA_GRAPH_PIPELINE_OPTICAL_FLOW_CREATE_INFO_ARM, .width = w, .height = h,
-      .imageFormat = format, .flowVectorFormat = VK_FORMAT_R16G16_SFLOAT, .costFormat = VK_FORMAT_UNDEFINED,
-      .outputGridSize = grid, .performanceLevel = level};
+      .imageFormat = format, .flowVectorFormat = VK_FORMAT_R16G16_SFLOAT,
+      .costFormat = fill_cost ? VK_FORMAT_R16_UINT : VK_FORMAT_UNDEFINED, .outputGridSize = grid,
+      .hintGridSize = fill_hint ? grid : 0, .performanceLevel = level,
+      .flags = hc ? VK_DATA_GRAPH_OPTICAL_FLOW_CREATE_ENABLE_HINT_BIT_ARM | VK_DATA_GRAPH_OPTICAL_FLOW_CREATE_ENABLE_COST_BIT_ARM
+                  : 0};
    VkDataGraphPipelineSingleNodeCreateInfoARM sni = {
       .sType = VK_STRUCTURE_TYPE_DATA_GRAPH_PIPELINE_SINGLE_NODE_CREATE_INFO_ARM, .pNext = &oci,
-      .nodeType = VK_DATA_GRAPH_PIPELINE_NODE_TYPE_OPTICAL_FLOW_ARM, .connectionCount = 3, .pConnections = conn};
+      .nodeType = VK_DATA_GRAPH_PIPELINE_NODE_TYPE_OPTICAL_FLOW_ARM, .connectionCount = nimg, .pConnections = conn};
    VkDataGraphPipelineCreateInfoARM pci = {.sType = VK_STRUCTURE_TYPE_DATA_GRAPH_PIPELINE_CREATE_INFO_ARM,
-      .pNext = &sni, .layout = layout, .resourceInfoCount = 3, .pResourceInfos = ri};
+      .pNext = &sni, .layout = layout, .resourceInfoCount = nimg, .pResourceInfos = ri};
+   if (ng) { pci.pNext = &oci; oci.pNext = &sni; sni.pNext = NULL; }
    if (engine_chain && engine_on_pipeline) { eci.pNext = oci.pNext; oci.pNext = &eci; }
-   printf("PIPELINE engine %d foreign %u descriptors %s engine-on-pipeline %d session-cache %d\n", engine.type,
-          engine.isForeign, sampled ? "sampled" : "storage", engine_on_pipeline, !no_cache);
+   printf("PIPELINE engine %d foreign %u descriptors %s engine-on-pipeline %d session-cache %d ng %d hint+cost %d\n",
+          engine.type, engine.isForeign, sampled_in ? "sampled" : "storage", engine_on_pipeline, !no_cache, ng, hc);
    VkPipeline pipeline;
    CHECK(vkCreateDataGraphPipelinesARM(device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &pci, NULL, &pipeline));
    VkDataGraphPipelineSessionCreateInfoARM sci = {
@@ -380,23 +437,24 @@ main(int argc, char **argv)
             .bindPoint = br[i].bindPoint, .objectIndex = o, .memory = memory};
          CHECK(vkBindDataGraphPipelineSessionMemoryARM(device, 1, &bm));
       }
-   VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, sampled ? 1 : 3}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2}};
+   VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, nimg - n_sampled},
+                                 {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, n_sampled}};
    VkDescriptorPoolCreateInfo dpi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-      .pNext = NULL, .maxSets = 1, .poolSizeCount = sampled ? 2 : 1, .pPoolSizes = ps};
+      .pNext = NULL, .maxSets = 1, .poolSizeCount = n_sampled ? 2 : 1, .pPoolSizes = ps};
    VkDescriptorPool dpool;
    CHECK(vkCreateDescriptorPool(device, &dpi, NULL, &dpool));
    VkDescriptorSetAllocateInfo dai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dpool,
       .descriptorSetCount = 1, .pSetLayouts = &set_layout};
    VkDescriptorSet set;
    CHECK(vkAllocateDescriptorSets(device, &dai, &set));
-   VkDescriptorImageInfo di[3];
-   VkWriteDescriptorSet wr[3];
-   for (uint32_t i = 0; i < 3; i++) {
-      di[i] = (VkDescriptorImageInfo){.imageView = view[i], .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
+   VkDescriptorImageInfo di[5];
+   VkWriteDescriptorSet wr[5];
+   for (uint32_t i = 0; i < nimg; i++) {
+      di[i] = (VkDescriptorImageInfo){.imageView = view[i], .imageLayout = READ_IMAGE(i) ? in_layout : VK_IMAGE_LAYOUT_GENERAL};
       wr[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i,
          .descriptorCount = 1, .descriptorType = lb[i].descriptorType, .pImageInfo = &di[i]};
    }
-   vkUpdateDescriptorSets(device, 3, wr, 0, NULL);
+   vkUpdateDescriptorSets(device, nimg, wr, 0, NULL);
 
    /* Three command buffers: upload, flow, read back. */
    VkCommandPool pool[2];
@@ -417,13 +475,13 @@ main(int argc, char **argv)
    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = all, .srcAccessMask = rw,
       .dstStageMask = all, .dstAccessMask = rw};
    VkDependencyInfo full = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
-   VkImageMemoryBarrier2 ib[3];
-   for (int i = 0; i < 3; i++)
+   VkImageMemoryBarrier2 ib[5];
+   for (uint32_t i = 0; i < nimg; i++)
       ib[i] = (VkImageMemoryBarrier2){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, .srcStageMask = all,
          .dstStageMask = all, .dstAccessMask = rw, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
          .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
          .image = image[i], .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-   VkDependencyInfo start = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 3,
+   VkDependencyInfo start = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = nimg,
       .pImageMemoryBarriers = ib};
    CHECK(vkBeginCommandBuffer(cb[0], &begin));
    vkCmdPipelineBarrier2(cb[0], &start);
@@ -433,6 +491,20 @@ main(int argc, char **argv)
       vkCmdCopyBufferToImage(cb[0], buffer, image[i], VK_IMAGE_LAYOUT_GENERAL, 1, &c);
    }
    vkCmdPipelineBarrier2(cb[0], &full);
+   if (in_layout != VK_IMAGE_LAYOUT_GENERAL) {
+      /* The read images move to the layout the pipeline was built for. */
+      VkImageMemoryBarrier2 rb[3];
+      uint32_t n_rb = 0;
+      for (uint32_t i = 0; i < nimg; i++)
+         if (READ_IMAGE(i)) {
+            rb[n_rb] = ib[i];
+            rb[n_rb].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+            rb[n_rb++].newLayout = in_layout;
+         }
+      VkDependencyInfo read = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = n_rb,
+         .pImageMemoryBarriers = rb};
+      vkCmdPipelineBarrier2(cb[0], &read);
+   }
    CHECK(vkEndCommandBuffer(cb[0]));
    const int stamps = qf[flow_family].timestampValidBits != 0;
    VkQueryPool queries = VK_NULL_HANDLE;
