@@ -538,3 +538,6 @@ Policy marker: biblioklept
     - `vulkan_vtdep` 加第五种写者 `fill`：一个慢派发，屏障，再用 `vkCmdFillBuffer` 往 X 写值；读者是 uniform、存储缓冲区和地址读（顶点缓冲、索引、间接参数这三类不适用）。
     - chain429（exp309）：两种绑定方式（描述符集、`VTDEP_PUSH=1`）下 `def`、2274 单跑和 8 进程同时跑都是 0 错；负对照 `skip6` 7475 / 7473 错（exp306 时 7466 / 6708，push 模式多出的错来自提升进 FAU 的读）；回归 36 项全过，`astccheck.sh` `pass=120 fail=0 skip=0`，dmesg 无报错。
     - chain430（exp310）：两种绑定方式下 `def`、2274、2274/1、2274/2 单跑和 8 进程同时跑都是 0 错；`skip6` 两种都是 8435 错，比 chain429 多 960 = 5 个 fill 读者 × 192，说明新用例在不等的时候会错；回归 36 项全过，dmesg 无报错。
+    - k310（卡比，同一会话 ABCCBA，站立 `averageFPS`）：exp306 28.64 / 28.01（平均 28.33），exp309 29.24 / 29.42（29.33），exp310 29.09 / 29.46（29.28），GPU 1551–1553 MHz。push set 参与 UBO 提升（exp309）约 +3.5%，exp310 与 exp309 持平。exp310 加 2274：34.54 fps，GPU 平均 1368、最高 1498 MHz。
+    - 同一会话的定价（不安全，只测量）：226 下 `barrier.skip=2`（片元队列屏障处不自排空）29.31，录制线程 `record.thread=2` 29.44，都在噪声内；2274 下 `skip.pairs=130` 34.42 fps，GPU 平均只有 1026 MHz：去掉剩下的片元等待后帧率不变、GPU 频率掉下来，说明 2274 之后卡在 CPU 一侧；2274 加 `barrier.skip=2` 36.14（+4.6%）。
+    - 诊断（exp310，226，每秒）：计算队列“未知写入” 2242–2263 次，其中事件（标签 6）2069–2083 次、没打标签的 492–495 次；bufwstat 派发 9041、draw 32880。Eden 每帧约 70 次 `vkCmdSetEvent` / `vkCmdWaitEvents` / `vkCmdResetEvent`。panvk 的事件命令在三个子队列上都取 builder，冲掉所有推迟的等待（旧日志里 `vtf bld≈2026/s` 就是它），还让计算队列被记成写了未知内存。exp311 改这里（§49）。

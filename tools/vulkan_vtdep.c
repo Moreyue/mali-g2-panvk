@@ -30,9 +30,11 @@
  * VTDEP_EVENT puts an event next to the barrier after each write (Eden sets and waits ~70 per frame):
  * 1: the barrier, then an event from compute to compute that orders nothing of the case;
  * 2: a barrier from everything to the compute shader only, then an event from the compute shader to
- *   everything: only the two together order the read after the write;
- * 3: like 2, and the command buffer resets the events at the end of the frame, after compute (2 and 1
- *   reset them on the host).
+ *   everything (vkCmdSetEvent2 / vkCmdWaitEvents2): only the two together order the read after the write;
+ * 3: like 2, and the command buffer resets the events at the end of the frame, after compute (the other
+ *   modes reset them on the host);
+ * 4: like 2 with vkCmdSetEvent / vkCmdWaitEvents, which the runtime turns into a wait on the event for the
+ *   source stages and a pipeline barrier from there to the destination stages.
  * Prints one line per case: "<writer>-<reader> bad=<wrong steps>/<steps>", then VTDEP_RESULT.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -69,8 +71,7 @@
    F(vkCmdDrawIndexed) F(vkCmdDrawIndirect) F(vkCmdBindVertexBuffers) F(vkCmdBindIndexBuffer) \
    F(vkCmdSetScissor) F(vkCmdSetViewport) F(vkCmdCopyImageToBuffer) F(vkCmdBindDescriptorSets) \
    F(vkCmdDispatch) F(vkCreateSampler) F(vkCmdCopyBufferToImage) F(vkCmdCopyImage) F(vkCreateFence) F(vkResetFences) F(vkWaitForFences) F(vkQueueSubmit) \
-   F(vkGetBufferDeviceAddress) F(vkCreateEvent) F(vkCmdSetEvent) F(vkCmdWaitEvents) F(vkResetEvent) \
-   F(vkCmdResetEvent)
+   F(vkGetBufferDeviceAddress) F(vkCreateEvent) F(vkCmdSetEvent) F(vkCmdWaitEvents) F(vkResetEvent)
 #define F(n) static PFN_##n n;
 DEVICE_FUNCS(F)
 #undef F
@@ -235,6 +236,10 @@ barrier(VkCommandBuffer cmd)
 }
 
 /* VTDEP_EVENT: in place of the barrier after a write. */
+static PFN_vkCmdSetEvent2KHR set_event2;
+static PFN_vkCmdWaitEvents2KHR wait_events2;
+static PFN_vkCmdResetEvent2KHR reset_event2;
+
 static void
 event_step(VkCommandBuffer cmd, int mode, VkEvent ev)
 {
@@ -251,9 +256,21 @@ event_step(VkCommandBuffer cmd, int mode, VkEvent ev)
    }
    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
                         1, &b, 0, NULL, 0, NULL);
-   vkCmdSetEvent(cmd, ev, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-   vkCmdWaitEvents(cmd, 1, &ev, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                   1, &b, 0, NULL, 0, NULL);
+   if (mode == 4) {
+      vkCmdSetEvent(cmd, ev, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+      vkCmdWaitEvents(cmd, 1, &ev, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                      1, &b, 0, NULL, 0, NULL);
+      return;
+   }
+   VkMemoryBarrier2 b2 = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+      .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+      .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT,
+      .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+      .dstAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT};
+   VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
+      .pMemoryBarriers = &b2};
+   set_event2(cmd, ev, &di);
+   wait_events2(cmd, 1, &ev, &di);
 }
 
 static void
@@ -340,10 +357,20 @@ main(int argc, char **argv)
       .pQueuePriorities = &prio};
    VkPhysicalDeviceBufferDeviceAddressFeatures bda = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, .bufferDeviceAddress = VK_TRUE};
-   const char *push_ext = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+   const int sync2 = evmode == 2 || evmode == 3;
+   VkPhysicalDeviceSynchronization2FeaturesKHR s2f = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR, .synchronization2 = VK_TRUE};
+   const char *exts[2];
+   uint32_t ext_count = 0;
+   if (push)
+      exts[ext_count++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+   if (sync2) {
+      exts[ext_count++] = VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME;
+      bda.pNext = &s2f;
+   }
    VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &bda, .queueCreateInfoCount = 1,
-      .pQueueCreateInfos = &qi, .pEnabledFeatures = &want, .enabledExtensionCount = push ? 1 : 0,
-      .ppEnabledExtensionNames = &push_ext};
+      .pQueueCreateInfos = &qi, .pEnabledFeatures = &want, .enabledExtensionCount = ext_count,
+      .ppEnabledExtensionNames = exts};
    CHECK(vkCreateDevice(physical, &di, NULL, &device));
 #define F(n) n = (PFN_##n)vkGetDeviceProcAddr(device, #n); if (!n) { fprintf(stderr, "%s missing\n", #n); return 1; }
    DEVICE_FUNCS(F)
@@ -352,6 +379,12 @@ main(int argc, char **argv)
    if (push && !(vkCmdPushDescriptorSetKHR =
                     (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(device, "vkCmdPushDescriptorSetKHR"))) {
       fprintf(stderr, "vkCmdPushDescriptorSetKHR missing\n");
+      return 1;
+   }
+   if (sync2 && (!(set_event2 = (PFN_vkCmdSetEvent2KHR)vkGetDeviceProcAddr(device, "vkCmdSetEvent2KHR")) ||
+                 !(wait_events2 = (PFN_vkCmdWaitEvents2KHR)vkGetDeviceProcAddr(device, "vkCmdWaitEvents2KHR")) ||
+                 !(reset_event2 = (PFN_vkCmdResetEvent2KHR)vkGetDeviceProcAddr(device, "vkCmdResetEvent2KHR")))) {
+      fprintf(stderr, "synchronization2 missing\n");
       return 1;
    }
    VkQueue queue;
@@ -670,7 +703,7 @@ main(int argc, char **argv)
          vkCmdCopyBuffer(cmd, y, r, 1, &xcopy);
          barrier(cmd);
          for (uint32_t k = 0; evmode == 3 && k < STEPS; k++)
-            vkCmdResetEvent(cmd, evs[k], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            reset_event2(cmd, evs[k], VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
          CHECK(vkEndCommandBuffer(cmd));
          VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = cur + 1,
             .pCommandBuffers = cmds};
