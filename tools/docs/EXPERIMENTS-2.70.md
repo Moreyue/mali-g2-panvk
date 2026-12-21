@@ -501,3 +501,9 @@ Policy marker: biblioklept
     - 降得最多的（9600 / 5472）：`L2_EXT_AR_STALL` 0.21（2.55 / 2.95 → 0.64 / 0.52 M），`L2_EXT_W_STALL` 0.26（7.94 / 7.79 → 2.10 / 1.96 M），`L2_RD_MSG_IN_STALL` 0.26，`L2_WR_MSG_IN_STALL` 0.28，`TEX_TFCH_CLK_STALLED` 0.34。读响应延迟的分布从 320–383 周期那档移到 128–255。`L2_EXT_READ_BEATS` 6.3 M、`L2_EXT_WRITE_BEATS` 3.8 M，两种 DDR 一样，所以不是流量变了，是同样的流量在 5472 时排队。`L2_ANY_LOOKUP` 也降到 0.57（重试算在里面）。
     - 写的来源（每帧 beat）：着色器 LSC 写 6.8 M，渲染目标回写（`BEATS_WR_TIB`）4.9 M；读：纹理 17.3 M（其中外部 9.6 M）、LSC 5.2 M、其他 4.4 M。
     - 对得上的度量就是这组外部总线阻塞：位置着色器的等待、片元的纹理等数据、`EXEC_STARVE_ICACHE` 都和它一起变。DDR 频率由系统调频决定，驱动不改厂商配置；驱动能做的是减少写到 DDR 的量，最大的一块是着色器的 LSC 写（IDVS 写出的 varying、位置，以及片元着色器写客体堆）。
+45. **exp301：`PANVK_G2_VT_TRACK` 不再按包名取默认值，所有应用都是 226**（chain423、chain424；exp301 md5 `3394dada3e593781c13411445de924b9`，包 `panvk-mali-g2-exp301-719dea0-66c4e739.zip`）。
+    - 之前：LOR 162、TOTKDroid 226、其他应用 2。226 是位 1、5、6、7，全是按地址判断的安全位：TOTK 每帧周期 −5.8%（§34），LOR 226 对 162 +0.7%、在噪声内（§7），162 对 2 是 −5.6%（§11）。其他应用（Eden 等）原来只有位 1。驱动第一次取值时在 logcat 打一行 `panvk g2: vt.track=226 (default)`（设了属性是 `(set)`）；录制线程也打一行 `panvk g2: record.thread=N`。录制线程的默认值没动，仍只在 TOTKDroid 里开。
+    - 合成（chain423，不设任何属性）：`vulkan_vtdep` 单跑、8 个同时跑、两种切分（`def`、`def/1`、`def/2`）都是 0 错，27 个进程读回都是 `vt.track=226 (default)`；负对照 `skip6` 照常全错。回归（msaa、tiles、depthrb）44 项、`astccheck.sh` 120 项全过，dmesg 无报错。
+    - 读回：TOTK 不设属性进监视堡，`vt.track=226 (default)`、`record.thread=2`。Eden（Metal Dogs，chain424 第一轮）`vt.track=226 (default)`、`record.thread=0`，日志确认用的是我们的驱动，dmesg 0。
+    - Eden 的 A/B 没测完：chain424 跑完默认值一轮后，用户碰了屏幕，链按设计停下并还原（配置和用户的 test62 驱动都已核对还原）。仅有的一轮：Eden 限速关、GPU 锁 979.2 MHz，站着 62.5 fps、走动 76.3 fps。Metal Dogs 太轻，用户建议换《星之卡比 探索发现》加 60 帧金手指来测（见下一条）。
+    - LOR 没有跑：LOR 现在选的是系统驱动（`gpu_driver.xml` 的 `selected` 为空，12-21 14:44 用户自己用 LOR 时改的），chain391 发现驱动槽对不上就停下了，没有改用户的选择。LOR 的 226 已在 §7 测过。

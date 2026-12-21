@@ -78,6 +78,14 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 结果：先 `su` 把 `sgtotk/cN` 复制到 `/data/local/tmp/` 下的临时目录并 `chmod`，再 `adb pull`（计数器 JSON 很小），用完删掉临时目录；截图要裁掉右侧约 15% 再看，原图看完删掉。
 
+### Eden（Switch 模拟器）
+
+- 脚本在 [../device/eden/](../device/eden/)，链的写法见 [chain424.sh](../device/chains/chain424.sh)。Eden 没有「所有文件访问」，驱动开关只能用属性。
+- 换驱动：`edeninst.sh <包> <名字>` 只改现用配置里的 `driver_path` 一行；第一次运行时把用户当前的配置和驱动槽备份到 `eden-before`，所以旧备份要先挪走。链开头另存一份现用的 `config.ini`，结束时整份写回，再用 `edenback.sh` 还原驱动槽，核对库的 md5。不要用旧备份覆盖用户的配置。
+- 限速开关是 `config.ini` 的 `use_speed_limit` 和 `use_speed_limit\default` 两行。Eden 的按键只认用户 GameSir 手柄的 vid/pid，用 `edenpad.sh start` 建同样的虚拟手柄。`edenplay.sh`、链里的 `touched.sh` 发现 60 秒内有人碰过屏幕就停。
+- ROM 只用 Syncthing 传：复制进 PC 的 `mali-g2-sync/rom/`，等平板上出现完整文件（不再是 `.syncthing.*.tmp`）并核对 md5，再在平板上移到 `/storage/emulated/0/SwitchDroid/rom/`。平板不在家里的局域网时走 Tailscale，约 0.5–1 MB/s，连接会断，Syncthing 会续传。
+- 金手指放 `Android/data/com.miHoYo.Yuanshen.nightly/files/load/<TitleID>/<名字>/cheats/<build ID 前 16 位>.txt`，同一文件里的段会一起加载（按目录开关，没有逐段开关），只放要用的那段。build ID 和版本的对应查 switch-cheats-db 的 `versions/<TitleID>.json`。
+
 ## 回归和单项测试
 
 - `tools/device/regress.sh <标签>...`：合成回归（MSAA 的清屏、采样、解析，3 种格式 × 2–16 采样 × 单层 / 数组；`vulkan_tiles` 的颜色、深度、模板；默认 36 例，`REGRESS_SUITES="msaa tiles depthrb"` 再加 8 例深度 / 模板读回，这 8 例每例约 40 秒），`vendor` 表示原厂驱动，结果在 `Download/panvk-regress/<标签>.txt`。每个新驱动先过这一步。改到压缩纹理布局或拷贝时再跑 `tools/device/astccheck.sh <标签>`：BC1 / BC3 / BC7 和 ASTC 4×4 到 12×12 的上传、分段上传、图像拷贝、mip 2 / 第 2 层，两种尺寸共 120 例，最后打印每种 ASTC 选中的 modifier（2.70 §43）。
