@@ -1622,11 +1622,14 @@ glsl_type_size(const struct glsl_type *type, bool bindless)
 }
 
 #if PAN_ARCH == 15
+/* Whether the descriptors a draw uses can be read from the host copy of the set when the draw is
+ * recorded. Push sets can: vkCmdPushDescriptorSet writes that copy in recording order, and the
+ * GPU copy is made from it at the next draw (exp305; Eden binds everything through a push set,
+ * so before this every Eden shader read unknown memory). */
 static bool
 g2_set_is_host_readable(const struct panvk_descriptor_set_layout *l)
 {
-   if (l->flags & (VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT |
-                   VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT |
+   if (l->flags & (VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT |
                    VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT))
       return false;
    for (uint32_t i = 0; i < l->binding_count; i++) {
