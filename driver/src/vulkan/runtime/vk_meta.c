@@ -34,6 +34,8 @@
 #include "nir.h"
 
 #include "util/hash_table.h"
+#include "util/u_atomic.h"
+#include "util/u_debug.h"
 
 #include <string.h>
 
@@ -79,11 +81,39 @@ cache_key_equal(const void *_a, const void *_b)
    return memcmp(a->key_data, b->key_data, a->key_size) == 0;
 }
 
+/* Per-thread cache in front of the shared object table. The table needs
+ * cache_mtx and that lock was ~4% of the recording thread on Mali-G2 (panvk
+ * looks up blend and frame shaders this way while recording). Objects stay in
+ * the table until vk_meta_device_finish(), so an entry is good while its device
+ * lives; tls_gen keeps a later device at the same address from matching it.
+ * MESA_VK_META_TLS_CACHE=0 turns it off. */
+#define VK_META_TLS_ENTRIES 32
+#define VK_META_TLS_KEY_MAX 104
+
+struct vk_meta_tls_entry {
+   uint64_t gen;
+   uint64_t obj;
+   uint32_t hash;
+   uint32_t obj_type;
+   uint32_t key_size;
+   uint8_t key[VK_META_TLS_KEY_MAX];
+};
+
+static thread_local struct vk_meta_tls_entry
+   vk_meta_tls[VK_META_TLS_ENTRIES];
+static uint64_t vk_meta_tls_gen_counter;
+
+DEBUG_GET_ONCE_BOOL_OPTION(vk_meta_tls_cache, "MESA_VK_META_TLS_CACHE", true)
+
 VkResult
 vk_meta_device_init(struct vk_device *device,
                     struct vk_meta_device *meta)
 {
    memset(meta, 0, sizeof(*meta));
+
+   meta->tls_gen = debug_get_option_vk_meta_tls_cache()
+                      ? p_atomic_inc_return(&vk_meta_tls_gen_counter)
+                      : 0;
 
    meta->cache = _mesa_hash_table_create(NULL, cache_key_hash,
                                                cache_key_equal);
@@ -124,6 +154,15 @@ vk_meta_lookup_object(struct vk_meta_device *meta,
 
    uint32_t hash = cache_key_hash(&key);
 
+   struct vk_meta_tls_entry *tls = NULL;
+   if (meta->tls_gen != 0 && key_size <= VK_META_TLS_KEY_MAX) {
+      tls = &vk_meta_tls[hash % VK_META_TLS_ENTRIES];
+      if (tls->gen == meta->tls_gen && tls->hash == hash &&
+          tls->obj_type == (uint32_t)obj_type && tls->key_size == key_size &&
+          memcmp(tls->key, key_data, key_size) == 0)
+         return tls->obj;
+   }
+
    simple_mtx_lock(&meta->cache_mtx);
    struct hash_entry *entry =
       _mesa_hash_table_search_pre_hashed(meta->cache, hash, &key);
@@ -134,6 +173,15 @@ vk_meta_lookup_object(struct vk_meta_device *meta,
 
    struct vk_object_base *obj = entry->data;
    assert(obj->type == obj_type);
+
+   if (tls != NULL) {
+      tls->gen = meta->tls_gen;
+      tls->obj = (uint64_t)(uintptr_t)obj;
+      tls->hash = hash;
+      tls->obj_type = obj_type;
+      tls->key_size = key_size;
+      memcpy(tls->key, key_data, key_size);
+   }
 
    return (uint64_t)(uintptr_t)obj;
 }

@@ -87,6 +87,11 @@ struct panvk_pool {
 
    /* Within the topmost transient BO, how much has been used? */
    unsigned transient_offset;
+
+   /* Allocated from since the last panvk_pool_flush_maps(). That flush only
+    * cleans the used part of the transient BO, so a pool reset with this set
+    * (recording abandoned) cleans all BOs before they are reused. */
+   bool maps_dirty;
 };
 
 static inline struct panvk_pool *

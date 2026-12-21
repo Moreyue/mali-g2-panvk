@@ -107,6 +107,10 @@ struct vk_meta_device {
    struct hash_table *cache;
    simple_mtx_t cache_mtx;
 
+   /* Tells this device's entries in the per-thread lookup cache apart from
+    * those of an earlier device at the same address (vk_meta.c). */
+   uint64_t tls_gen;
+
    VkPipelineCache pipeline_cache;
 
    uint32_t max_bind_map_buffer_size_B;

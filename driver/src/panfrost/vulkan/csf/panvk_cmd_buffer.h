@@ -587,6 +587,8 @@ struct g2_ranges {
    bool buf_hit[2];
    uint32_t buf_gen[2];
    uint32_t count;
+   /* Entry the last add landed in; the same buffers come back draw after draw. */
+   uint32_t hint;
    struct {
       uint64_t lo, hi;
    } r[G2_TRACK_RANGES];

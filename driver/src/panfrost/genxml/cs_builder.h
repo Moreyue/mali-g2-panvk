@@ -515,13 +515,9 @@ cs_cur_block(struct cs_builder *b)
 
 #define JUMP_SEQ_INSTR_COUNT 4
 
-static inline bool
-cs_reserve_instrs(struct cs_builder *b, uint32_t num_instrs)
+static inline ATTRIBUTE_NOINLINE bool
+cs_reserve_instrs_slow(struct cs_builder *b, uint32_t num_instrs)
 {
-   /* Don't call this function with num_instrs=0. */
-   assert(num_instrs > 0);
-   assert(cs_cur_block(b) == NULL);
-
    /* If an allocation failure happened before, we just discard all following
     * instructions.
     */
@@ -604,6 +600,25 @@ cs_reserve_instrs(struct cs_builder *b, uint32_t num_instrs)
    }
 
    return true;
+}
+
+/* Every instruction goes through here; the compiler kept the whole function
+ * out of line, a call per instruction. Inline what almost always happens: the
+ * chunk has room (with space for the jump sequence) and nothing failed. */
+static ALWAYS_INLINE bool
+cs_reserve_instrs(struct cs_builder *b, uint32_t num_instrs)
+{
+   /* Don't call this function with num_instrs=0. */
+   assert(num_instrs > 0);
+   assert(cs_cur_block(b) == NULL);
+
+   if (likely(!b->invalid && b->conf.alloc_buffer != NULL &&
+              b->root_chunk.buffer.cpu != NULL &&
+              b->cur_chunk.pos + num_instrs + JUMP_SEQ_INSTR_COUNT <=
+                 b->cur_chunk.buffer.capacity))
+      return true;
+
+   return cs_reserve_instrs_slow(b, num_instrs);
 }
 
 static inline void *

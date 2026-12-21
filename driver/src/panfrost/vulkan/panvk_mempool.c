@@ -10,6 +10,10 @@
 
 #include "kmod/pan_kmod.h"
 
+#include "util/u_debug.h"
+
+DEBUG_GET_ONCE_BOOL_OPTION(panvk_pool_flush_used, "PANVK_POOL_FLUSH_USED", true)
+
 void
 panvk_bo_pool_cleanup(struct panvk_bo_pool *bo_pool)
 {
@@ -156,6 +160,8 @@ panvk_pool_alloc_mem(struct panvk_pool *pool, struct panvk_pool_alloc_info info)
       offset = 0;
    }
 
+   pool->maps_dirty = true;
+
    if (bo != NULL && pool->transient_bo == bo) {
       pool->transient_offset = offset + info.size;
       if (!pool->props.owns_bos)
@@ -222,9 +228,26 @@ panvk_pool_init(struct panvk_pool *pool, struct panvk_device *dev,
       panvk_pool_alloc_backing(pool, pool->base.slab_size);
 }
 
+static void
+panvk_pool_flush_all_maps(struct panvk_pool *pool)
+{
+   list_for_each_entry(struct panvk_priv_bo, bo, &pool->bos, node)
+      panvk_priv_bo_flush(bo, 0, bo->bo->size);
+
+   list_for_each_entry(struct panvk_priv_bo, bo, &pool->big_bos, node)
+      panvk_priv_bo_flush(bo, 0, bo->bo->size);
+}
+
 void
 panvk_pool_reset(struct panvk_pool *pool)
 {
+   /* Dirty lines left by an abandoned recording would be written back over
+    * whatever the BO holds next time, past what that recording flushes. */
+   if (pool->maps_dirty &&
+       (pool->props.create_flags & PAN_KMOD_BO_FLAG_WB_MMAP))
+      panvk_pool_flush_all_maps(pool);
+   pool->maps_dirty = false;
+
    if (pool->bo_pool) {
       simple_mtx_lock(&pool->bo_pool->lock);
       list_splicetail(&pool->bos, &pool->bo_pool->free_bos);
@@ -281,11 +304,23 @@ panvk_pool_flush_maps(struct panvk_pool *pool)
    if (!(pool->props.create_flags & PAN_KMOD_BO_FLAG_WB_MMAP))
       return;
 
-   list_for_each_entry(struct panvk_priv_bo, bo, &pool->bos, node)
-      panvk_priv_bo_flush(bo, 0, bo->bo->size);
+   /* Only [0, transient_offset) of the transient BO was written; the rest of
+    * the 64 KB slab is clean (a reset flushes it all when it isn't), so don't
+    * walk it line by line. PANVK_POOL_FLUSH_USED=0 flushes whole BOs. */
+   const bool used_only = debug_get_option_panvk_pool_flush_used();
+
+   list_for_each_entry(struct panvk_priv_bo, bo, &pool->bos, node) {
+      size_t size = bo->bo->size;
+      if (used_only && bo == pool->transient_bo)
+         size = MIN2(size, pool->transient_offset);
+      if (size)
+         panvk_priv_bo_flush(bo, 0, size);
+   }
 
    list_for_each_entry(struct panvk_priv_bo, bo, &pool->big_bos, node)
       panvk_priv_bo_flush(bo, 0, bo->bo->size);
+
+   pool->maps_dirty = false;
 }
 
 void

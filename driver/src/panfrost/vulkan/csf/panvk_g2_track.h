@@ -32,9 +32,13 @@ g2_ranges_add(struct g2_ranges *r, uint64_t lo, uint64_t hi)
    if (r->all || hi <= lo)
       return;
 
+   if (r->hint < r->count && lo >= r->r[r->hint].lo && hi <= r->r[r->hint].hi)
+      return;
    for (uint32_t k = r->count; k-- > 0;) {
-      if (lo >= r->r[k].lo && hi <= r->r[k].hi)
+      if (lo >= r->r[k].lo && hi <= r->r[k].hi) {
+         r->hint = k;
          return;
+      }
    }
    r->buf_gen[0] = r->buf_gen[1] = 0;
 
@@ -48,6 +52,7 @@ g2_ranges_add(struct g2_ranges *r, uint64_t lo, uint64_t hi)
       if (lo <= r->r[k].hi && hi >= r->r[k].lo) {
          r->r[k].lo = l;
          r->r[k].hi = h;
+         r->hint = k;
          return;
       }
       if (h - l - size < best_growth) {
@@ -56,6 +61,7 @@ g2_ranges_add(struct g2_ranges *r, uint64_t lo, uint64_t hi)
       }
    }
    if (r->count < G2_TRACK_RANGES) {
+      r->hint = r->count;
       r->r[r->count].lo = lo;
       r->r[r->count++].hi = hi;
       return;
@@ -63,6 +69,7 @@ g2_ranges_add(struct g2_ranges *r, uint64_t lo, uint64_t hi)
    /* Full: cover the gap to the nearest one as well. */
    r->r[best].lo = MIN2(r->r[best].lo, lo);
    r->r[best].hi = MAX2(r->r[best].hi, hi);
+   r->hint = best;
 }
 
 static inline bool
