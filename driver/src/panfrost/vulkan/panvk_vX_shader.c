@@ -9,6 +9,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <unistd.h>
+
 #include "genxml/gen_macros.h"
 
 #include "panvk_cmd_buffer.h"
@@ -2384,7 +2386,15 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
    struct util_dynarray binary = UTIL_DYNARRAY_INIT;
    const unsigned scratch_B = nir->scratch_size;
    struct blob g2_dump = {0};
-   if (PAN_ARCH == 15 && panvk_g2_diagnostics &&
+   /* PANVK_G2_DUMP_PRE=1: each compiling thread writes the NIR it is about to compile to
+    * /data/data/<package>/cache/g2pre-<tid>.nir and deletes it when the compile returns, so
+    * after a crash in the compiler the files left are the shaders that were in flight.
+    * 2: keep every one, as g2pre-h<hash>.nir. tools/replay_nir reads them. Independent of
+    * PANVK_G2_DIAGNOSTICS. */
+   static int g2_dump_pre = -1;
+   if (g2_dump_pre < 0)
+      g2_dump_pre = debug_get_num_option("PANVK_G2_DUMP_PRE", 0);
+   if (PAN_ARCH == 15 && (panvk_g2_diagnostics || g2_dump_pre) &&
        (nir->info.stage == MESA_SHADER_VERTEX ||
         nir->info.stage == MESA_SHADER_FRAGMENT)) {
       struct pan_compile_inputs saved_inputs = input;
@@ -2406,7 +2416,39 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
    /* Before the backend lowers UBO loads it promotes. */
    const bool g2_global = g2_nir_uses_global(nir);
    const bool g2_wbuf = g2_nir_writes_buffers(nir);
+   char g2_pre_path[192] = "";
+#ifdef __ANDROID__
+   if (g2_dump_pre && g2_dump.data && !g2_dump.out_of_memory) {
+      char pkg[128] = "";
+      FILE *c = fopen("/proc/self/cmdline", "rb");
+      if (c) {
+         size_t n = fread(pkg, 1, sizeof(pkg) - 1, c);
+         pkg[n] = 0;
+         fclose(c);
+      }
+      char *colon = strchr(pkg, ':');
+      if (colon)
+         *colon = 0;
+      if (pkg[0] && !strchr(pkg, '/')) {
+         if (g2_dump_pre == 2)
+            snprintf(g2_pre_path, sizeof(g2_pre_path), "/data/data/%s/cache/g2pre-h%08x.nir",
+                     pkg, _mesa_hash_data(g2_dump.data, g2_dump.size));
+         else
+            snprintf(g2_pre_path, sizeof(g2_pre_path), "/data/data/%s/cache/g2pre-%d.nir", pkg,
+                     (int)gettid());
+         FILE *f = fopen(g2_pre_path, "wb");
+         if (f) {
+            fwrite(g2_dump.data, 1, g2_dump.size, f);
+            fclose(f);
+         } else {
+            g2_pre_path[0] = 0;
+         }
+      }
+   }
+#endif
    pan_shader_compile(nir, &input, &binary, &shader->info);
+   if (g2_pre_path[0] && g2_dump_pre != 2)
+      unlink(g2_pre_path);
    shader->info.reads_images = g2_nir_reads_images(nir);
    shader->info.uses_global = g2_global;
    shader->info.writes_buffers = g2_wbuf;
@@ -2435,7 +2477,7 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
    if (g2_dump.data && nir->info.stage == MESA_SHADER_FRAGMENT) {
       static uint32_t g2_fs_dumped;
       /* PANVK_G2_DUMP_FS_MIN / PANVK_G2_DUMP_FS_COUNT: smallest binary dumped and how many */
-      if (!g2_dump.out_of_memory &&
+      if (panvk_g2_diagnostics && !g2_dump.out_of_memory &&
           binary.size >= debug_get_num_option("PANVK_G2_DUMP_FS_MIN", 14000) &&
           p_atomic_inc_return(&g2_fs_dumped) <=
              debug_get_num_option("PANVK_G2_DUMP_FS_COUNT", 96)) {
@@ -2455,7 +2497,7 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
       /* PANVK_G2_DUMP_VS_LS: also dump vertex shaders with at least this many load/store
        * cycles (0: only the ones with a stack); the file name carries the module name. */
       const unsigned vs_ls = debug_get_num_option("PANVK_G2_DUMP_VS_LS", 0);
-      if (!g2_dump.out_of_memory &&
+      if (panvk_g2_diagnostics && !g2_dump.out_of_memory &&
           (shader->info.tls_size >= 256 ||
            (vs_ls && shader->info.stats.valhall.ls >= vs_ls)) &&
           p_atomic_inc_return(&g2_dumped) <= (vs_ls ? 2048 : 64)) {

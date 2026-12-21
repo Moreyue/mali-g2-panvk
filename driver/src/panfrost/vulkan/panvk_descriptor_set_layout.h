@@ -23,6 +23,12 @@
 #define MAX_DYNAMIC_UNIFORM_BUFFERS   16
 #define MAX_DYNAMIC_STORAGE_BUFFERS   8
 #define MAX_PUSH_DESCS                32
+/* maxPushDescriptors counts API descriptors, but a combined image sampler takes one internal
+ * descriptor per texture plane and one per sampler plane (up to 3 + 3 with YCbCr), so a push set
+ * can hold up to six times as many internal descriptors. The storage used to be MAX_PUSH_DESCS:
+ * an application pushing more than 16 combined image samplers (Eden does) wrote past the end of
+ * the push set on the heap, and the meta save copy past the end of a stack buffer. */
+#define MAX_PUSH_SET_DESCS            (MAX_PUSH_DESCS * 6)
 #define MAX_INLINE_UNIFORM_BLOCK_SIZE (1 << 16)
 #define MAX_DYNAMIC_BUFFERS                                                    \
    (MAX_DYNAMIC_UNIFORM_BUFFERS + MAX_DYNAMIC_STORAGE_BUFFERS)

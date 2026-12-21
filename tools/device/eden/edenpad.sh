@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # A virtual gamepad with the ids Eden's controls are bound to. usage: edenpad.sh start | stop | <step>...
-# steps: A B X Y PLUS L R ZR (a press of 0.12 s), U D L_ R_ (d-pad), stick:<x>:<y>:<s> (-1..1), rstick:..., hold:<btn>:<s>, wait:<s>
+# steps: A B X Y PLUS L R ZR (a press of 0.12 s), UP DOWN LEFT RIGHT (d-pad), stick:<x>:<y>:<s> (-1..1), rstick:..., hold:<btn>:<s>, wait:<s>
 R=/data/local/tmp/mali-g2; Q=$R/eden/pad.fifo; P=com.miHoYo.Yuanshen.nightly
 ab() { echo "{\"code\":$1,\"info\":{\"value\":0,\"minimum\":$2,\"maximum\":$3,\"fuzz\":0,\"flat\":0,\"resolution\":0}}"; }
 ev() { echo "{\"id\":1,\"command\":\"inject\",\"events\":[$1,0,0,0]}" > $Q; }

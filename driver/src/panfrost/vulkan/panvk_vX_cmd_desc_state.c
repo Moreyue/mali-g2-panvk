@@ -21,6 +21,7 @@
 
 #include "pan_pool.h"
 
+#include "util/log.h"
 #include "util/rounding.h"
 
 #include "vk_alloc.h"
@@ -430,6 +431,18 @@ panvk_per_arch(CmdBindDescriptorSets2KHR)(
 }
 
 static void
+push_set_note_size(const struct panvk_descriptor_set_layout *set_layout)
+{
+   /* Once per process: evidence that the old MAX_PUSH_DESCS storage would have overflowed. */
+   static uint32_t max_seen = MAX_PUSH_DESCS;
+   if (unlikely(set_layout->desc_count > max_seen)) {
+      max_seen = set_layout->desc_count;
+      mesa_logi("panvk g2: push set with %u internal descriptors (storage %u)",
+                set_layout->desc_count, (unsigned)MAX_PUSH_SET_DESCS);
+   }
+}
+
+static void
 push_desc_set_write(struct panvk_cmd_buffer *cmd,
                     struct panvk_descriptor_state *desc,
                     const VkPushDescriptorSetInfoKHR *info)
@@ -438,6 +451,12 @@ push_desc_set_write(struct panvk_cmd_buffer *cmd,
 
    const struct panvk_descriptor_set_layout *set_layout =
       to_panvk_descriptor_set_layout(playout->set_layouts[info->set]);
+
+   push_set_note_size(set_layout);
+   if (unlikely(set_layout->desc_count > MAX_PUSH_SET_DESCS)) {
+      vk_command_buffer_set_error(&cmd->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
+      return;
+   }
 
    struct panvk_descriptor_set *push_set =
       cmd_get_push_desc_set(&cmd->vk, desc, info->set);
@@ -492,6 +511,12 @@ panvk_per_arch(CmdPushDescriptorSetWithTemplate2KHR)(
       to_panvk_descriptor_set_layout(playout->set_layouts[set]);
    struct panvk_descriptor_state *desc_state =
       panvk_cmd_get_desc_state(cmdbuf, template->bind_point);
+   push_set_note_size(set_layout);
+   if (unlikely(set_layout->desc_count > MAX_PUSH_SET_DESCS)) {
+      vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
+      return;
+   }
+
    struct panvk_descriptor_set *push_set =
       cmd_get_push_desc_set(&cmdbuf->vk, desc_state, set);
    if (!push_set)
