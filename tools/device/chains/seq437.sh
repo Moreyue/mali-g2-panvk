@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# seq437: after seq434, chain434 on exp316 (synthetic, -> c437.txt) and, only when it is clean, k437 (Kirby exp314 against
-# exp316), then chain438 (TOTK exp314 against exp316).
+# seq437: after seq434 (which runs k438 now), chain434 on exp316 (synthetic, -> c437.txt) and, only when it is clean, k437 (Kirby exp314 against exp316), then
+# chain438 (TOTK exp314 against exp316).
 # usage: nohup sh seq437.sh > sgtotk/seq437.txt 2>&1 &
 R=/data/local/tmp/mali-g2; cd $R
 while pgrep -f '^sh (seq433|seq434|seq435|chain433|chain434|chain436|k433|k434|k435)' > /dev/null; do sleep 30; done

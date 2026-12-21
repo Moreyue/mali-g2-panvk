@@ -18,6 +18,8 @@
 #include "vk_android.h"
 #include "vk_render_pass.h"
 
+#include "util/u_debug.h"
+
 static enum pan_fb_load_op
 get_att_fb_load_op(const VkRenderingAttachmentInfo *att)
 {
@@ -594,6 +596,44 @@ render_state_set_zs_attachments(struct panvk_cmd_buffer *cmdbuf,
    }
 }
 
+#if PAN_ARCH == 15
+/* PANVK_G2_PRICE_ATT (debug.mesa.panvk.g2.price.att): MEASUREMENT ONLY, the images come out
+ * wrong. Prices what loading and writing back attachments costs per pass (Eden splits a
+ * G-buffer pass at every small buffer copy, ~300 passes a frame in Kirby): bit 0 colour LOAD
+ * becomes DONT_CARE (no preload, and no texture-cache barrier before the pass), bit 1 the same
+ * for depth / stencil, bit 2 colour attachments are not written back, bit 3 depth / stencil are
+ * not, bit 4 only passes with at least 4 colour attachments. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_price_att, "PANVK_G2_PRICE_ATT", 0)
+
+static void
+g2_price_att_apply(struct panvk_rendering_state *render, uint32_t color_count)
+{
+   const unsigned m = debug_get_option_g2_price_att();
+
+   if (likely(m == 0) || ((m & 16) && color_count < 4))
+      return;
+
+   for (uint32_t i = 0; i < color_count; i++) {
+      struct pan_fb_load_target *l = &render->fb.load.rts[i];
+
+      if ((m & 1) && l->in_bounds_load == PAN_FB_LOAD_IMAGE && !l->always)
+         l->in_bounds_load = PAN_FB_LOAD_NONE;
+      if (m & 4)
+         render->fb.store.rts[i].store = false;
+   }
+   if (m & 2) {
+      if (render->fb.load.z.in_bounds_load == PAN_FB_LOAD_IMAGE && !render->fb.load.z.always)
+         render->fb.load.z.in_bounds_load = PAN_FB_LOAD_NONE;
+      if (render->fb.load.s.in_bounds_load == PAN_FB_LOAD_IMAGE && !render->fb.load.s.always)
+         render->fb.load.s.in_bounds_load = PAN_FB_LOAD_NONE;
+   }
+   if (m & 8) {
+      render->fb.store.zs.store = false;
+      render->fb.store.s.store = false;
+   }
+}
+#endif
+
 void
 panvk_per_arch(cmd_init_render_state)(struct panvk_cmd_buffer *cmdbuf,
                                       const VkRenderingInfo *pRenderingInfo)
@@ -690,6 +730,10 @@ panvk_per_arch(cmd_init_render_state)(struct panvk_cmd_buffer *cmdbuf,
 
    if (z_att || s_att)
       render_state_set_zs_attachments(cmdbuf, z_att, s_att);
+
+#if PAN_ARCH == 15
+   g2_price_att_apply(render, pRenderingInfo->colorAttachmentCount);
+#endif
 
    const struct pan_fb_bbox ra_px =
       pan_fb_bbox_from_xywh(pRenderingInfo->renderArea.offset.x,
