@@ -255,3 +255,7 @@ Policy marker: biblioklept
     - chain403：游戏自己目录里没有 `panvk.conf`，不设任何属性。日志有 `PANVK_G2_FRAMEGEN=5` 和 `PANVK_G2_LSFG_FLOW=25 from /storage/emulated/0/panvk/com.totkrecompandroid.conf`、`25 shaders from /storage/emulated/0/panvk/Lossless.dll`。监视堡站着、系统调频、GPU 1593 MHz：游戏 41.9 fps，显示 82.8 fps，每生成一帧 3.43–3.49 ms（0 / 0.68 / 2.00 / 0.74），和 chain402 一样，dmesg 无报错。
     - 测完在 APP 里把 TOTKDroid 改回“默认”，APP 删掉了 conf；`Lossless.dll` 留在 `/storage/emulated/0/panvk/`（用户自己的那份，只在平板上）。
     - 系统文件选择器会把 Eden 的文件入口进程拉起来，链脚本看到 Eden 的进程会当作有人在玩而停下，跑链前用 `am kill` 结束它。
+21. **共享文件夹只认补帧开关**（exp288，`e25ed4f2ade150d251a81c1b7d2b5cbc`，chain404）。有「所有文件访问」的应用都能写 `/storage/emulated/0/panvk/`，不能让它们经这里打开会卡死平板的开关（比如 `PANVK_KBASE_FLUSH_MODE=1`）。exp288 起这里只认 `PANVK_G2_FRAMEGEN` 和 `PANVK_G2_LSFG_FLOW`，其他的记一行警告后跳过；游戏自己目录的 `panvk.conf` 照旧全认（只有游戏自己或 root 能写）。
+    - chain404：用 APP 给 TOTKDroid 设 LSFG 25%，再手动往 conf 里加 `PANVK_G2_LSFG_COPY=1`。日志：`PANVK_G2_LSFG_COPY in …/com.totkrecompandroid.conf left alone`，链照样“frames read in place”。监视堡站着、系统调频：游戏 42.2 fps，显示 83.4 fps，每生成一帧 3.15–3.50 ms，dmesg 无报错。测完删掉了 conf。
+    - APP 的“添加应用…”第一次会弹 MIUI 的“获取已安装的应用信息”授权，选了“仅在使用中允许”。加了 Eden 后它那一行提示没有「所有文件访问」并给出设置按钮（`unsafeCheckOpNoThrow` 对别的应用也能查）。Eden 留在了 APP 的列表里。
+    - DLL 是谁都能读写的位置：有「所有文件访问」的应用能换掉它，驱动会在游戏进程里解析换掉的文件（只取着色器，不执行 DLL 里的代码）。

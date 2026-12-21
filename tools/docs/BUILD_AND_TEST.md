@@ -38,7 +38,7 @@ MSYS_NO_PATHCONV=1 wsl -e bash /mnt/c/Users/freefrank/ownCloud/Git/mali-g2-proje
 
 - 用默认 WSL 发行版里的 Android SDK（`~/Android/Sdk`，取最新的 build-tools 和 platform），不走 Gradle：aapt2、javac、d8、zipalign、apksigner。产物 `tools/work/g2fg/g2fg.apk`，签名钥匙 `tools/work/g2fg/g2fg.jks` 第一次构建时生成，只在本地；钥匙换了要先卸载旧的 APP。
 - 不用 root（exp287 起）。APP 要「所有文件访问」（APP 里有按钮跳到系统设置），把用户导入的 `Lossless.dll` 和每个游戏的 `<包名>.conf` 写进 `/storage/emulated/0/panvk/`，驱动在游戏进程里直接读。游戏自己也要有「所有文件访问」才读得到（TOTKDroid、LOR 有，Eden 没有），没有时 APP 在那一行提示并给出设置按钮。
-- 改完要重启游戏；游戏里装的必须是带 LSFG 的驱动（exp287 起才读这个文件夹）。
+- 改完要重启游戏；游戏里装的必须是带 LSFG 的驱动（exp287 起才读这个文件夹，exp288 起这里只认补帧的两个开关）。
 - 在平板上用 `uiautomator dump` 找按钮坐标再 `input tap`；系统文件选择器会把 Eden 的文件入口进程拉起来，跑链之前用 `am kill com.miHoYo.Yuanshen.nightly` 结束它（链脚本看到它会当作有人在玩）。
 
 ## 送到平板

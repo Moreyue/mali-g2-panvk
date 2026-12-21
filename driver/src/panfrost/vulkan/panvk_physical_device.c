@@ -473,8 +473,20 @@ panvk_app_files(char *out, size_t size)
           snprintf(out, size, "/storage/emulated/0/Android/data/%s/files", pkg) < (int)size;
 }
 
+/* Any application with all files access can write the shared folder: from there only the frame generation options. */
+static bool
+panvk_shared_option(const char *name)
+{
+   static const char *const ok[] = {"PANVK_G2_FRAMEGEN", "PANVK_G2_LSFG_FLOW"};
+   for (unsigned i = 0; i < ARRAY_SIZE(ok); i++) {
+      if (!strcmp(name, ok[i]))
+         return true;
+   }
+   return false;
+}
+
 static void
-panvk_conf_file(const char *path)
+panvk_conf_file(const char *path, bool shared)
 {
    char line[256];
    FILE *f = fopen(path, "re");
@@ -486,6 +498,10 @@ panvk_conf_file(const char *path)
       if (!eq || (strncmp(line, "PANVK_", 6) && strncmp(line, "PAN_", 4)))
          continue;
       *eq = 0;
+      if (shared && !panvk_shared_option(line)) {
+         mesa_logw("panvk: %s in %s left alone: only frame generation options there", line, path);
+         continue;
+      }
       if (!os_get_option(line)) {
          setenv(line, eq + 1, 1);
          mesa_logi("panvk: %s=%s from %s", line, eq + 1, path);
@@ -495,9 +511,10 @@ panvk_conf_file(const char *path)
 }
 
 /* NAME=value lines for PANVK_ and PAN_ options, as if set in the environment, from <package>.conf in the shared folder
- * (PANVK_SHARED_DIR, which applications with all files access can read, written by the G2 补帧 app without root) and
- * then from panvk.conf in the application's own folder on the shared storage. The first one to set an option wins; an
- * option already in the environment or in a debug.mesa property stays as it is. */
+ * (PANVK_SHARED_DIR, which applications with all files access can read, written by the G2 补帧 app without root; only
+ * PANVK_G2_FRAMEGEN and PANVK_G2_LSFG_FLOW there) and then from panvk.conf in the application's own folder on the shared
+ * storage (any of them). The first one to set an option wins; an option already in the environment or in a debug.mesa
+ * property stays as it is. */
 void
 panvk_app_conf(void)
 {
@@ -507,10 +524,10 @@ panvk_app_conf(void)
       return;
    done = true;
    if (snprintf(path, sizeof(path), PANVK_SHARED_DIR "/%s.conf", pkg) < (int)sizeof(path))
-      panvk_conf_file(path);
+      panvk_conf_file(path, true);
    if (panvk_app_files(path, sizeof(path) - 16)) {
       strcat(path, "/panvk.conf");
-      panvk_conf_file(path);
+      panvk_conf_file(path, false);
    }
 }
 

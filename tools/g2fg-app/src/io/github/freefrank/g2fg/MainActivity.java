@@ -66,7 +66,7 @@ public class MainActivity extends Activity {
 
         root.addView(text("G2 补帧", 22, true));
         root.addView(text("把 Lossless Scaling 的补帧（LSFG）交给 mali-g2 panvk 驱动去做，不需要 root。设置和 Lossless.dll 放在 "
-                + shared() + "，驱动在游戏里直接读。这里的设置只有 exp287 起的驱动会读；选 LSFG 还要驱动编译时开了 "
+                + shared() + "，驱动在游戏里直接读。这里的设置只有 exp288 起的驱动会读；选 LSFG 还要驱动编译时开了 "
                 + "-Dpanvk-g2-lsfg，否则驱动改用自己的补帧。Lossless.dll 用你自己买的 Lossless Scaling 里的那份，"
                 + "这个 APP 不带、也不上传。", 14, false));
         accessState = text("", 14, false);
