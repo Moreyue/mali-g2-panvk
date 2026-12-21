@@ -133,7 +133,29 @@ enum panvk_g2_rec_stat {
     * vkCmdWaitEvents2 by those of its destination scope (PANVK_G2_EVENT_LAZY) */
    PANVK_G2_REC_EV_SRC,
    PANVK_G2_REC_EV_DST = PANVK_G2_REC_EV_SRC + 8,
-   PANVK_G2_REC_COUNT = PANVK_G2_REC_EV_DST + 8,
+   /* Pass merging, count only: render passes that could go on with the pass ended before them
+    * (G2_MERGE_OK) and why the others could not (enum panvk_g2_merge_why). */
+   PANVK_G2_REC_MERGE_OK = PANVK_G2_REC_EV_DST + 8,
+   PANVK_G2_REC_MERGE_WHY,
+   PANVK_G2_REC_COUNT = PANVK_G2_REC_MERGE_WHY + 12,
+};
+
+/* Why a render pass could not go on with the pass ended before it, had the end been held back
+ * (diagnostics, count only). One pass may count several. */
+enum panvk_g2_merge_why {
+   PANVK_G2_MERGE_FIRST,   /* no pass of this primary ended before it, or it was suspended */
+   PANVK_G2_MERGE_KEY,     /* other attachments, area or store, or it clears */
+   PANVK_G2_MERGE_WAIT_VT, /* in between, the vertex/tiler subqueue waited for fragment work */
+   PANVK_G2_MERGE_WAIT_CS, /* the compute subqueue did */
+   PANVK_G2_MERGE_BARRIER, /* a barrier made one of them wait for it right away */
+   PANVK_G2_MERGE_EVSET,   /* an event was set or reset */
+   PANVK_G2_MERGE_EVWAIT,  /* an event was waited for */
+   PANVK_G2_MERGE_QUERY,
+   PANVK_G2_MERGE_OTHER,   /* secondary command buffers */
+   /* in a pass that could go on with the one before */
+   PANVK_G2_MERGE_IN_WAIT, /* the vertex/tiler or compute subqueue waited for fragment work */
+   PANVK_G2_MERGE_IN_TEX,  /* a fragment shader reads a texture in its attachments, or one not known */
+   PANVK_G2_MERGE_END,     /* the command buffer ended after a pass that could have been held */
 };
 
 extern unsigned long panvk_g2_rec_stats[PANVK_G2_REC_COUNT];

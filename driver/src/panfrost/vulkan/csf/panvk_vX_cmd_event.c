@@ -66,6 +66,7 @@ panvk_per_arch(CmdResetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
 #if PAN_ARCH == 15
    G2_CUNK_TAG(cmdbuf, 6);
+   g2_merge_note(cmdbuf, PANVK_G2_MERGE_EVSET);
 #endif
    VK_FROM_HANDLE(panvk_event, event, _event);
 
@@ -154,6 +155,7 @@ panvk_per_arch(CmdSetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
 #if PAN_ARCH == 15
    G2_CUNK_TAG(cmdbuf, 6);
+   g2_merge_note(cmdbuf, PANVK_G2_MERGE_EVSET);
 #endif
    VK_FROM_HANDLE(panvk_event, event, _event);
    struct panvk_cs_deps deps = {0};
@@ -353,6 +355,7 @@ panvk_per_arch(CmdWaitEvents2)(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
 #if PAN_ARCH == 15
    G2_CUNK_TAG(cmdbuf, 6);
+   g2_merge_note(cmdbuf, PANVK_G2_MERGE_EVWAIT);
 #endif
 
 #if PAN_ARCH == 15

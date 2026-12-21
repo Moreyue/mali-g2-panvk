@@ -19,6 +19,7 @@
 #include "panvk_cmd_dispatch.h"
 #include "panvk_cmd_draw.h"
 #include "panvk_cmd_push_constant.h"
+#include "panvk_g2_trace.h"
 #include "panvk_queue.h"
 #include "panvk_device.h"
 
@@ -841,6 +842,16 @@ struct panvk_cmd_buffer {
       /* PANVK_G2_DIAGNOSTICS: the last entry point that recorded on the compute subqueue
        * without saying what it writes (G2_CUNK_TAG()), until the tracker notices. */
       uint8_t g2_cunk_tag;
+      /* Diagnostics: pass merging, count only. held: a render pass ended that the next one
+       * could go on with, key says what it was, why what came after it since; cand: the pass
+       * being recorded could go on with the one before, in_why what it met since; att: the
+       * memory of its attachments. */
+      struct {
+         bool held, cand;
+         uint32_t why, in_why;
+         uint64_t key;
+         struct g2_ranges att;
+      } g2_merge;
 
       struct panvk_cond_render_state cond_render;
    } state;
@@ -848,6 +859,20 @@ struct panvk_cmd_buffer {
 
 #if PAN_ARCH == 15
 #define G2_CUNK_TAG(cmdbuf, n) ((cmdbuf)->state.g2_cunk_tag = (n))
+
+/* Diagnostics: something recorded between two render passes, or inside one that could go on with
+ * the pass before it, that a held-back pass end would have to give way to. */
+static inline void
+g2_merge_note(struct panvk_cmd_buffer *cmdbuf, enum panvk_g2_merge_why why)
+{
+   __typeof__(cmdbuf->state.g2_merge) *m = &cmdbuf->state.g2_merge;
+
+   if (m->held)
+      m->why |= BITFIELD_BIT(why);
+   else if (m->cand && (why == PANVK_G2_MERGE_WAIT_VT || why == PANVK_G2_MERGE_WAIT_CS ||
+                        why == PANVK_G2_MERGE_BARRIER))
+      m->in_why |= BITFIELD_BIT(PANVK_G2_MERGE_IN_WAIT);
+}
 #endif
 
 VK_DEFINE_HANDLE_CASTS(panvk_cmd_buffer, vk.base, VkCommandBuffer,

@@ -14,4 +14,4 @@ sh edenpad.sh A wait:25 > /dev/null
 : > $L
 sh edenplay.sh $l-still wait:30 | grep -E 'averageFPS|clock|faults'
 cp $L $C/$l-ev.log; : > $L
-grep -E 'recstat (waitwhy|vttrack|cftrack)|irdstat|bufwstat' $C/$l-ev.log | tail -12 | cut -c1-900
+grep -E 'recstat (waitwhy|vttrack|cftrack|merge)|irdstat|bufwstat' $C/$l-ev.log | tail -12 | cut -c1-900

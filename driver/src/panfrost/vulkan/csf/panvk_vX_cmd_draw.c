@@ -5699,6 +5699,10 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
    }
    if (opts & 2048)
       g2_track_frag_vertex(cmdbuf, draw);
+   if (fs && cmdbuf->state.g2_merge.cand &&
+       g2_track_image_hits(to_panvk_device(cmdbuf->vk.base.device), &cmdbuf->state.g2_merge.att,
+                           &cmdbuf->state.gfx.desc_state, &fs->desc_info.g2_mem))
+      cmdbuf->state.g2_merge.in_why |= BITFIELD_BIT(PANVK_G2_MERGE_IN_TEX);
    if (fs && panvk_g2_diagnostics) {
       /* Every 256th buffer a fragment shader writes (trackfsw lines), with the shader and how
        * many fragment-shaded draws came before it. */
@@ -5721,6 +5725,110 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
       }
    }
    return need;
+}
+
+/* Diagnostics: pass merging, count only (2.70 §49). What a render pass has to share with the one
+ * ended before it to go on with it: attachments, area, layers, views, what is stored and
+ * resolved. clears: it clears an attachment, which going on would not do. */
+static uint64_t
+g2_merge_key(const VkRenderingInfo *info, bool *clears)
+{
+   uint64_t h = 0xcbf29ce484222325ull;
+#define G2_MIX(v) (h = (h ^ (uint64_t)(v)) * 0x100000001b3ull)
+
+   G2_MIX(info->renderArea.offset.x);
+   G2_MIX(info->renderArea.offset.y);
+   G2_MIX(info->renderArea.extent.width);
+   G2_MIX(info->renderArea.extent.height);
+   G2_MIX(info->layerCount);
+   G2_MIX(info->viewMask);
+   G2_MIX(info->colorAttachmentCount);
+   *clears = false;
+   for (uint32_t i = 0; i < info->colorAttachmentCount + 2; i++) {
+      const VkRenderingAttachmentInfo *att =
+         i < info->colorAttachmentCount ? &info->pColorAttachments[i]
+         : i == info->colorAttachmentCount ? info->pDepthAttachment
+                                           : info->pStencilAttachment;
+
+      if (!att || att->imageView == VK_NULL_HANDLE) {
+         G2_MIX(0);
+         continue;
+      }
+      G2_MIX((uintptr_t)att->imageView);
+      G2_MIX(att->storeOp);
+      G2_MIX(att->resolveMode);
+      G2_MIX((uintptr_t)att->resolveImageView);
+      *clears |= att->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR;
+   }
+#undef G2_MIX
+   return h | 1;
+}
+
+static void
+g2_merge_begin(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
+{
+   __typeof__(cmdbuf->state.g2_merge) *m = &cmdbuf->state.g2_merge;
+   const bool held = m->held;
+   bool clears;
+
+   m->held = m->cand = false;
+   m->in_why = 0;
+   if (cmdbuf->vk.level != VK_COMMAND_BUFFER_LEVEL_PRIMARY ||
+       (info->flags & (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT))) {
+      m->key = 0;
+      return;
+   }
+
+   const uint64_t key = g2_merge_key(info, &clears);
+   if (!held) {
+      panvk_g2_rec_stat(PANVK_G2_REC_MERGE_WHY + PANVK_G2_MERGE_FIRST);
+   } else if (key != m->key || clears) {
+      panvk_g2_rec_stat(PANVK_G2_REC_MERGE_WHY + PANVK_G2_MERGE_KEY);
+   } else if (m->why) {
+      u_foreach_bit(b, m->why)
+         panvk_g2_rec_stat(PANVK_G2_REC_MERGE_WHY + b);
+   } else {
+      panvk_g2_rec_stat(PANVK_G2_REC_MERGE_OK);
+      m->cand = true;
+   }
+   m->why = 0;
+   m->key = key;
+
+   g2_ranges_clear(&m->att);
+   for (uint32_t i = 0; m->cand && i < info->colorAttachmentCount + 2; i++) {
+      const VkRenderingAttachmentInfo *att =
+         i < info->colorAttachmentCount ? &info->pColorAttachments[i]
+         : i == info->colorAttachmentCount ? info->pDepthAttachment
+                                           : info->pStencilAttachment;
+      VK_FROM_HANDLE(vk_image_view, view, att ? att->imageView : VK_NULL_HANDLE);
+
+      if (!view)
+         continue;
+      const struct panvk_image *img = container_of(view->image, struct panvk_image, vk);
+      for (uint32_t p = 0; p < img->plane_count; p++) {
+         const struct pan_image_layout *layout = &img->planes[p].plane.layout;
+         const uint64_t base = img->planes[p].plane.base;
+
+         if (!base || img->sparse.device_address)
+            m->att.all = true;
+         else
+            g2_ranges_add(&m->att, base, base + layout->slices[0].offset_B + layout->data_size_B);
+      }
+   }
+}
+
+/* held: the pass really ended here, so the next one could have gone on with it. */
+static void
+g2_merge_end(struct panvk_cmd_buffer *cmdbuf, bool held)
+{
+   __typeof__(cmdbuf->state.g2_merge) *m = &cmdbuf->state.g2_merge;
+
+   u_foreach_bit(b, m->in_why)
+      panvk_g2_rec_stat(PANVK_G2_REC_MERGE_WHY + b);
+   m->in_why = 0;
+   m->cand = false;
+   m->why = 0;
+   m->held = held && m->key && cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY;
 }
 
 static void
@@ -6359,6 +6467,8 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
    bool resuming = pRenderingInfo->flags & VK_RENDERING_RESUMING_BIT;
 
 #if PAN_ARCH == 15
+   if (panvk_g2_diagnostics)
+      g2_merge_begin(cmdbuf, pRenderingInfo);
    VkClearColorValue g2_clear_color;
    if (g2_clear_rt >= 0) {
       for (unsigned c = 0; c < 4; c++)
@@ -7681,6 +7791,11 @@ panvk_per_arch(CmdEndRendering2KHR)(
     * draws. */
    cmdbuf->state.gfx.render.flags = 0;
    cmdbuf->state.gfx.render.suspended = suspending;
+
+#if PAN_ARCH == 15
+   if (panvk_g2_diagnostics)
+      g2_merge_end(cmdbuf, !suspending && !g2_drop_pass && !inherits_render_ctx(cmdbuf));
+#endif
 
    /* If we're not suspending, we need to resolve attachments. */
    if (!suspending)

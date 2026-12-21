@@ -307,6 +307,9 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
 
 #if PAN_ARCH == 15
    panvk_per_arch(g2_flush_pending_clear)(cmdbuf);
+   if (cmdbuf->state.g2_merge.held)
+      panvk_g2_rec_stat(PANVK_G2_REC_MERGE_WHY + PANVK_G2_MERGE_END);
+   cmdbuf->state.g2_merge.held = false;
 #endif
 
    /* Finishing queries requires a barrier. We don't want to do that more
@@ -1469,6 +1472,9 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
 
    if (!mask)
       return;
+   if ((mask & frag_bit) && i != PANVK_SUBQUEUE_FRAGMENT)
+      g2_merge_note(cmdbuf, i == PANVK_SUBQUEUE_VERTEX_TILER ? PANVK_G2_MERGE_WAIT_VT
+                                                             : PANVK_G2_MERGE_WAIT_CS);
    const bool track = panvk_per_arch(g2_vt_track)() && i == PANVK_SUBQUEUE_COMPUTE;
    if (track)
       g2_track_check_compute(cmdbuf);
@@ -1909,6 +1915,11 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
    }
 
 #if PAN_ARCH == 15
+   for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
+      if (i != PANVK_SUBQUEUE_FRAGMENT &&
+          (deps.dst[i].wait_subqueue_mask & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)))
+         g2_merge_note(cmdbuf, PANVK_G2_MERGE_BARRIER);
+   }
    struct g2_quiet_plan g2_plan;
    uint32_t g2_signaled = 0;
 
@@ -2802,6 +2813,7 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
 
 #if PAN_ARCH == 15
    primary->state.g2_write_gen++;
+   g2_merge_note(primary, PANVK_G2_MERGE_OTHER);
    if (!primary->state.g2_lazy.in_render)
       panvk_per_arch(g2_flush_pending_clear)(primary);
 #endif

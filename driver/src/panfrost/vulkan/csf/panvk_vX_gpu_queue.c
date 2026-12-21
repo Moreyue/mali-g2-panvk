@@ -1698,6 +1698,20 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      rec[PANVK_G2_REC_EV_DST + 2] / secs, rec[PANVK_G2_REC_EV_DST + 3] / secs,
                      rec[PANVK_G2_REC_EV_DST + 4] / secs, rec[PANVK_G2_REC_EV_DST + 5] / secs,
                      rec[PANVK_G2_REC_EV_DST + 6] / secs, rec[PANVK_G2_REC_EV_DST + 7] / secs);
+      {
+         const unsigned long *m = &rec[PANVK_G2_REC_MERGE_WHY];
+
+         panvk_g2_trace("recstat merge per_s ok=%.0f first=%.0f key=%.0f wait_vt=%.0f wait_cs=%.0f "
+                        "barrier=%.0f evset=%.0f evwait=%.0f query=%.0f other=%.0f in_wait=%.0f "
+                        "in_tex=%.0f end=%.0f",
+                        rec[PANVK_G2_REC_MERGE_OK] / secs, m[PANVK_G2_MERGE_FIRST] / secs,
+                        m[PANVK_G2_MERGE_KEY] / secs, m[PANVK_G2_MERGE_WAIT_VT] / secs,
+                        m[PANVK_G2_MERGE_WAIT_CS] / secs, m[PANVK_G2_MERGE_BARRIER] / secs,
+                        m[PANVK_G2_MERGE_EVSET] / secs, m[PANVK_G2_MERGE_EVWAIT] / secs,
+                        m[PANVK_G2_MERGE_QUERY] / secs, m[PANVK_G2_MERGE_OTHER] / secs,
+                        m[PANVK_G2_MERGE_IN_WAIT] / secs, m[PANVK_G2_MERGE_IN_TEX] / secs,
+                        m[PANVK_G2_MERGE_END] / secs);
+      }
       panvk_g2_trace("bufwstat per_s widen=%.0f/%.0f dispatch=%.0f draw=%.0f draw_writes=%.0f "
                      "noatest=%.0f/a2c%.0f/late%.0f nofs=%.0f/new%.0f clrmerge=%.0f ubobufs=%u/stor%u",
                      rec[PANVK_G2_REC_WIDEN_ELIG] / secs, rec[PANVK_G2_REC_WIDEN_APPLIED] / secs,

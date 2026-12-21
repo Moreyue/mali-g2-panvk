@@ -725,6 +725,9 @@ panvk_per_arch(CmdResetQueryPool)(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
+#if PAN_ARCH == 15
+   g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
+#endif
 
    if (queryCount == 0)
       return;
@@ -758,6 +761,9 @@ panvk_per_arch(CmdBeginQueryIndexedEXT)(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
+#if PAN_ARCH == 15
+   g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
+#endif
 
    /* TODO: transform feedback */
    assert(index == 0);
@@ -783,6 +789,9 @@ panvk_per_arch(CmdEndQueryIndexedEXT)(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
+#if PAN_ARCH == 15
+   g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
+#endif
 
    /* TODO: transform feedback */
    assert(index == 0);
@@ -808,6 +817,9 @@ panvk_per_arch(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
+#if PAN_ARCH == 15
+   g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
+#endif
 
 #if PAN_ARCH == 15
    panvk_per_arch(g2_track_own_compute)(cmd, true);
@@ -826,6 +838,9 @@ panvk_per_arch(CmdCopyQueryPoolResults)(
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
+#if PAN_ARCH == 15
+   g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
+#endif
    VK_FROM_HANDLE(panvk_buffer, dst_buffer, dstBuffer);
 
    uint64_t dst_buffer_addr = panvk_buffer_gpu_ptr(dst_buffer, dstOffset);
