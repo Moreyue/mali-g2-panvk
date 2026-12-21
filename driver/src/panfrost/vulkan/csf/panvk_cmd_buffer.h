@@ -836,10 +836,17 @@ struct panvk_cmd_buffer {
       uint8_t g2_meta_compute;
       /* The meta entry point that last opened such a bracket (G2_META_SITE()). */
       uint8_t g2_meta_site;
+      /* PANVK_G2_DIAGNOSTICS: the last entry point that recorded on the compute subqueue
+       * without saying what it writes (G2_CUNK_TAG()), until the tracker notices. */
+      uint8_t g2_cunk_tag;
 
       struct panvk_cond_render_state cond_render;
    } state;
 };
+
+#if PAN_ARCH == 15
+#define G2_CUNK_TAG(cmdbuf, n) ((cmdbuf)->state.g2_cunk_tag = (n))
+#endif
 
 VK_DEFINE_HANDLE_CASTS(panvk_cmd_buffer, vk.base, VkCommandBuffer,
                        VK_OBJECT_TYPE_COMMAND_BUFFER)

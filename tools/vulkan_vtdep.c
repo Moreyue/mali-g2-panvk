@@ -20,6 +20,8 @@
  *   copy puts it there) and the vertex shader reads that image.
  * ximg: like copy, but the copy that writes X reads an image (vkCmdCopyImageToBuffer); with tex, a copy from
  *   that image (vkCmdCopyImage) puts the value into an image that is no render target.
+ * fill: like copy, but vkCmdFillBuffer writes the value into all of X; only the readers of one word (uniform,
+ *   storage buffer, address) take part.
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
  * argument 1 cuts at every such place, 2 also submits each command buffer on its own, with no wait
  * in between.
@@ -247,9 +249,10 @@ pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, 
    vkCmdSetScissor(cmd, 0, 1, &sc);
 }
 
-enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_COUNT };
+/* W_FILL writes buffers only, and the same word everywhere: only readers of word 8 take it. */
+enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_FILL, W_COUNT, W_IMG = W_FILL };
 enum { R_VB, R_IB, R_IND, R_VSUBO, R_VSSSBO, R_FSUBO, R_BDA, R_BDAU, R_COUNT };
-static const char *wname[] = {"comp", "frag", "copy", "ximg"};
+static const char *wname[] = {"comp", "frag", "copy", "ximg", "fill"};
 static const char *rname[] = {"vb", "ib", "ind", "vsubo", "vsssbo", "fsubo", "bda", "bdau"};
 
 int
@@ -452,12 +455,14 @@ main(int argc, char **argv)
 #define CUT() do { if (cur + 1 < CMDS) { CHECK(vkEndCommandBuffer(cmd)); OPEN(++cur); } } while (0)
 
    /* Cases: writer * R_COUNT + reader, then war, chain, via, through, then the three writers of an image. */
-   for (uint32_t c = 0; c < W_COUNT * R_COUNT + 4 + W_COUNT; c++) {
+   for (uint32_t c = 0; c < W_COUNT * R_COUNT + 4 + W_IMG; c++) {
       const int img = c >= W_COUNT * R_COUNT + 4, through = c == W_COUNT * R_COUNT + 3;
       const uint32_t wr = img ? c - (W_COUNT * R_COUNT + 4) : through ? W_FRAG : c / R_COUNT, rd = c % R_COUNT;
       const int war = c == W_COUNT * R_COUNT, chain = c == W_COUNT * R_COUNT + 1,
          via = c == W_COUNT * R_COUNT + 2;
       uint32_t bad = 0, got0 = 0, want0 = 0;
+      if (!img && !war && !chain && !via && !through && wr == W_FILL && rd < R_VSUBO)
+         continue;
 
       /* ximg-tex reads the image that is no render target; nothing in flight uses the set now. */
       dii3 = (VkDescriptorImageInfo){sampler, img && wr == W_XIMG ? tex2_view : tex_view,
@@ -543,6 +548,8 @@ main(int argc, char **argv)
                   vkCmdCopyImageToBuffer(cmd, src_img, VK_IMAGE_LAYOUT_GENERAL, x, 1, &down);
                else if (img)
                   vkCmdCopyBufferToImage(cmd, s, tex_img, VK_IMAGE_LAYOUT_GENERAL, 1, &to_img);
+               else if (wr == W_FILL)
+                  vkCmdFillBuffer(cmd, x, 0, 64, v);
                else
                   vkCmdCopyBuffer(cmd, s, x, 1, &region);
             }

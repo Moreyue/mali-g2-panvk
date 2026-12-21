@@ -1874,7 +1874,9 @@ panvk_lower_nir(struct panvk_device *dev, nir_shader *nir,
 
 #if PAN_ARCH == 15
    /* PAN_G2_TEX_SIZE_FAU: see g2_tex_size_hoist(). Without the layout (independent sets,
-    * shader objects with a missing layout), nothing is read from the host. */
+    * shader objects with a missing layout), nothing is read from the host. Push sets too
+    * (exp309): what a draw reads from the host copy is what the GPU copy made at that draw
+    * holds, see g2_set_is_host_readable(). */
    desc_info->g2_host_sets = 0;
    for (uint32_t s = 0; (pan_g2_tex_size_fau() || pan_g2_ubo_push()) &&
                         s < MIN2(set_layout_count, MAX_SETS); s++) {
@@ -1882,17 +1884,7 @@ panvk_lower_nir(struct panvk_device *dev, nir_shader *nir,
          continue;
       const struct panvk_descriptor_set_layout *l =
          to_panvk_descriptor_set_layout(set_layouts[s]);
-      if (l->flags & (VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT |
-                      VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT |
-                      VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT))
-         continue;
-      bool ok = true;
-      for (uint32_t i = 0; i < l->binding_count; i++)
-         ok &= !(l->bindings[i].flags &
-                 (VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
-                  VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT |
-                  VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT));
-      if (!ok)
+      if (!g2_set_is_host_readable(l))
          continue;
       desc_info->g2_host_sets |= BITFIELD_BIT(s);
       desc_info->g2_host_desc_count[s] = l->desc_count;

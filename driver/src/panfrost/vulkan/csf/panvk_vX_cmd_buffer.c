@@ -1025,8 +1025,10 @@ g2_track_check_compute(struct panvk_cmd_buffer *cmdbuf)
    if (!pos || pos != t->compute_pos) {
       g2_track_unknown(t, PANVK_SUBQUEUE_COMPUTE);
       panvk_g2_rec_stat(PANVK_G2_REC_TRACK_CUNK_OTHER);
+      panvk_g2_rec_stat(PANVK_G2_REC_TRACK_CUNK_TAG + MIN2(cmdbuf->state.g2_cunk_tag, 7));
       t->compute_pos = pos;
    }
+   cmdbuf->state.g2_cunk_tag = 0;
 }
 
 void
@@ -1042,6 +1044,7 @@ panvk_per_arch(g2_track_own_compute)(struct panvk_cmd_buffer *cmdbuf, bool begin
       g2_track_check_compute(cmdbuf);
    } else {
       t->compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
+      cmdbuf->state.g2_cunk_tag = 0;
    }
    t->own_compute = begin;
 }
@@ -2392,6 +2395,9 @@ panvk_per_arch(cmd_init_poly_heap)(struct panvk_cmd_buffer *cmdbuf)
     * it will be initialized in the primary before executing the secondary. */
    if (cmdbuf->state.uses_poly_heap)
       return VK_SUCCESS;
+#if PAN_ARCH == 15
+   G2_CUNK_TAG(cmdbuf, 2);
+#endif
 
    if (cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY) {
       cmdbuf->state.uses_poly_heap = true;

@@ -40,6 +40,10 @@ void panvk_per_arch(cmd_signal_barrier)(
    struct panvk_cmd_buffer *cmdbuf, enum panvk_csf_barrier barrier)
 {
    struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
+#if PAN_ARCH == 15
+   if (!cmdbuf->state.g2_cunk_tag)
+      G2_CUNK_TAG(cmdbuf, 7);
+#endif
 
    switch (barrier) {
    case PANVK_CSF_BARRIER_SYNC : {

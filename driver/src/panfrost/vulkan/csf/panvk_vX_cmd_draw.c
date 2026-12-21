@@ -4926,6 +4926,9 @@ update_prims_generated_query(struct panvk_cmd_buffer *cmdbuf,
 
    if (!state->ptr)
       return;
+#if PAN_ARCH == 15
+   G2_CUNK_TAG(cmdbuf, 3);
+#endif
 
    struct cs_builder *b =
       panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);

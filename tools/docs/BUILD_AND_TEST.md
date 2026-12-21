@@ -85,10 +85,13 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 限速开关是 `config.ini` 的 `use_speed_limit` 和 `use_speed_limit\default` 两行。Eden 的按键只认用户 GameSir 手柄的 vid/pid，用 `edenpad.sh start` 建同样的虚拟手柄。`edenplay.sh`、链里的 `touched.sh` 发现 60 秒内有人碰过屏幕就停。
 - ROM 只用 Syncthing 传：复制进 PC 的 `mali-g2-sync/rom/`，等平板上出现完整文件（不再是 `.syncthing.*.tmp`）并核对 md5，再在平板上移到 `/storage/emulated/0/SwitchDroid/rom/`。平板不在家里的局域网时走 Tailscale，约 0.5–1 MB/s，连接会断，Syncthing 会续传。
 - 金手指放 `Android/data/com.miHoYo.Yuanshen.nightly/files/load/<TitleID>/<名字>/cheats/<build ID 前 16 位>.txt`，同一文件里的段会一起加载（按目录开关，没有逐段开关），只放要用的那段。build ID 和版本的对应查 switch-cheats-db 的 `versions/<TitleID>.json`。
+- 《星之卡比 探索发现》（60 帧金手指）：[krun.sh](../device/eden/krun.sh) `<标签> [属性=值...]` 用现装的驱动跑一轮：启动后 45 s 按“继续”，25 s 后站 12 s、四个方向各走 3 s，打印 `averageFPS` 和 GPU 频率，截图放 `sgtotk/krun/`。[kdiag2.sh](../device/eden/kdiag2.sh) 同样进场，开诊断站 30 s，统计行（`recstat`、`irdstat`、`bufwstat`）写进 Eden 外部目录下的文件，再复制到 `sgtotk/krun/<标签>-ev.log`；不设 `trace.file` 时统计走 UDP，收不到。几个驱动比较时同一次里 ABCCBA 轮流跑，每次换驱动用 `edeninst.sh`。
+- 平板走 Tailscale 中继时 adb 会断，长链用 `nohup sh <链> > sgtotk/<名>.txt 2>&1 &` 在平板上后台跑，再读输出文件；断开不影响链本身（2.70 §47）。
 
 ## 回归和单项测试
 
 - `tools/device/regress.sh <标签>...`：合成回归（MSAA 的清屏、采样、解析，3 种格式 × 2–16 采样 × 单层 / 数组；`vulkan_tiles` 的颜色、深度、模板；默认 36 例，`REGRESS_SUITES="msaa tiles depthrb"` 再加 8 例深度 / 模板读回，这 8 例每例约 40 秒），`vendor` 表示原厂驱动，结果在 `Download/panvk-regress/<标签>.txt`。每个新驱动先过这一步。改到压缩纹理布局或拷贝时再跑 `tools/device/astccheck.sh <标签>`：BC1 / BC3 / BC7 和 ASTC 4×4 到 12×12 的上传、分段上传、图像拷贝、mip 2 / 第 2 层，两种尺寸共 120 例，最后打印每种 ASTC 选中的 modifier（2.70 §43）。
+- 屏障和地址追踪（`PANVK_G2_VT_TRACK`、`BARRIER_*`）：[chain390.sh](../device/chains/chain390.sh) `<标签> "<值>..."` 跑 `vulkan_vtdep`（`tools/vtdep-build.sh`），每个值单跑一次、8 个进程同时跑一次；`<值>/1`、`<值>/2` 把每帧切成更多命令缓冲。全部要 0 错，负对照 `skip6` 必须出错。`VTDEP_PUSH=1` 改用 push 描述符绑定（Eden 的绑法）。写入方有计算、片元、拷贝、经图像的拷贝和 `vkCmdFillBuffer`（fill 只配读第 8 个字的读取方）（2.70 §47、§48）。
 - 提交顺序和 multiview：`vulkan_order <驱动> [order|view|all|lost] [次数]`（`tools/order-build.sh`），结尾要是 `ORDER_RESULT PASS`。改动提交、fence 或顶点输入寄存器后跑；`lost` 要带 `PANVK_G2_DIAGNOSTICS=1 KBASE_CSF_TEST_LOST=20`（2.69 §137）。
 - 屏障和写回相关的开关：在 8 个进程的负载下跑 `vulkan_unatt` 各模式，单跑回归看不出问题。
 - 单个 shader：`vulkan_fsrun <驱动> <spv> <宽> <高> <帧数> [格式]`，`FSRUN_PASSES`、`FSRUN_DUMP` 等见源码开头。数值检查的例子：`fixtures/fsrun_logexp.frag` 加 `fsrun_logexp.py`。原厂驱动不要跑用到 set 1 资源的 TOTK shader（GPU 缺页）。

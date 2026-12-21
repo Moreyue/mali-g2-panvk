@@ -120,7 +120,9 @@ enum panvk_g2_rec_stat {
     * reads what it wrote, or involves an image or memory not known; a barrier signal of the compute
     * subqueue handed that wait to the vertex/tiler subqueue, or emitted it; a draw waited for the
     * compute subqueue alone. */
-   PANVK_G2_REC_CF_SKIP = PANVK_G2_REC_TRACK_CUNK_SITE + 8,
+   /* the other ones by the entry point that recorded them (G2_CUNK_TAG()) */
+   PANVK_G2_REC_TRACK_CUNK_TAG = PANVK_G2_REC_TRACK_CUNK_SITE + 8,
+   PANVK_G2_REC_CF_SKIP = PANVK_G2_REC_TRACK_CUNK_TAG + 8,
    PANVK_G2_REC_CF_OVER_W,
    PANVK_G2_REC_CF_OVER_R,
    PANVK_G2_REC_CF_NOT_BUF,

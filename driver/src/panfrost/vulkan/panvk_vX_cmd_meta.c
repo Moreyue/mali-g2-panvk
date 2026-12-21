@@ -843,16 +843,36 @@ struct bc_emu_region {
    VkExtent3D extent;
 };
 
+#if PAN_ARCH == 15
+/* PANVK_G2_BC_SYNC (debug.mesa.panvk.g2.bc.sync), default 1: when the copy into a BC4-BC7
+ * image ran on the compute subqueue, the transcoder only waits for that subqueue (it reads
+ * plane 0 the copy wrote, and writes plane 1), and there is no barrier after it. Anything that
+ * samples the image waits for the copy through the application's own barrier, whose source
+ * (the copy stage) includes the compute subqueue the transcoder ran on, so it covers the
+ * transcoder too; an earlier reader of plane 1 was waited for by the application's barrier
+ * before the copy, which the compute subqueue honours before the copy. 0: a barrier from all
+ * commands to all commands before and after, as before. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_bc_sync, "PANVK_G2_BC_SYNC", 1)
+#endif
+
 static void
-bc_emu_barrier(struct panvk_cmd_buffer *cmdbuf)
+bc_emu_barrier(struct panvk_cmd_buffer *cmdbuf, bool compute_only)
 {
-   const VkMemoryBarrier2 barrier = {
+   VkMemoryBarrier2 barrier = {
       .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
       .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
       .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
       .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
       .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
    };
+   if (compute_only) {
+      barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+      barrier.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+      barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+      barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT |
+                              VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                              VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+   }
    const VkDependencyInfo dep = {
       .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
       .memoryBarrierCount = 1,
@@ -863,7 +883,8 @@ bc_emu_barrier(struct panvk_cmd_buffer *cmdbuf)
 
 static void
 bc_emu_transcode(struct panvk_cmd_buffer *cmdbuf, struct panvk_image *img,
-                 const struct bc_emu_region *regions, uint32_t region_count)
+                 const struct bc_emu_region *regions, uint32_t region_count,
+                 bool compute_copy)
 {
    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
    const struct vk_device_dispatch_table *disp = &dev->vk.dispatch_table;
@@ -883,12 +904,26 @@ bc_emu_transcode(struct panvk_cmd_buffer *cmdbuf, struct panvk_image *img,
       return;
    }
 
+#if PAN_ARCH == 15
+   const bool narrow = compute_copy && debug_get_option_g2_bc_sync();
+#else
+   const bool narrow = false;
+#endif
+
    /* The copy's writes, whichever pipeline made them, before the transcoder reads plane 0. */
-   bc_emu_barrier(cmdbuf);
+   bc_emu_barrier(cmdbuf, narrow);
 
    struct panvk_cmd_meta_compute_save_ctx save = {0};
    G2_META_SITE(cmdbuf, 2);
    meta_compute_start(cmdbuf, &save);
+#if PAN_ARCH == 15
+   /* PANVK_G2_VT_TRACK: what other work can see of it is the image, plane 0 read and plane 1
+    * written; the histogram it adds to and the tables it reads are the driver's own. */
+   uint64_t g2_im[2] = {UINT64_MAX, 0};
+
+   if (panvk_per_arch(g2_vt_track)() && g2_xfer_image(img, g2_im))
+      g2_xfer_set(cmdbuf, g2_im, g2_im, false);
+#endif
    disp->CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
 
    for (uint32_t i = 0; i < region_count; i++) {
@@ -987,12 +1022,16 @@ bc_emu_transcode(struct panvk_cmd_buffer *cmdbuf, struct panvk_image *img,
                         DIV_ROUND_UP(DIV_ROUND_UP(y1 - y0, 4), 8), layers);
    }
 
+#if PAN_ARCH == 15
+   cmdbuf->state.g2_xfer_known = false;
+#endif
    meta_compute_end(cmdbuf, &save);
    if (result != VK_SUCCESS)
       vk_command_buffer_set_error(&cmdbuf->vk, result);
 
    /* The new plane 1 before anything samples it. */
-   bc_emu_barrier(cmdbuf);
+   if (!narrow)
+      bc_emu_barrier(cmdbuf, false);
 }
 
 #if PAN_ARCH < 10
@@ -1009,7 +1048,7 @@ bc_emu_refresh_image(struct panvk_cmd_buffer *cmdbuf, struct panvk_image *img)
          .extent = vk_image_mip_level_extent(&img->vk, l),
       };
    }
-   bc_emu_transcode(cmdbuf, img, regions, levels);
+   bc_emu_transcode(cmdbuf, img, regions, levels, false);
    STACK_ARRAY_FINISH(regions);
 }
 
@@ -1144,7 +1183,7 @@ panvk_per_arch(CmdCopyMemoryToImageKHR)(
          regions[i] = (struct bc_emu_region){r->imageSubresource, r->imageOffset,
                                              r->imageExtent};
       }
-      bc_emu_transcode(cmdbuf, img, regions, n);
+      bc_emu_transcode(cmdbuf, img, regions, n, !use_gfx_pipeline);
       STACK_ARRAY_FINISH(regions);
    }
 }
@@ -1194,6 +1233,17 @@ panvk_per_arch(CmdFillBuffer)(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
 #endif
 
    const uint32_t max_wg = phys_dev->vk.properties.maxComputeWorkGroupCount[0];
+#if PAN_ARCH == 15
+   /* PANVK_G2_VT_TRACK: what it writes, so that later work does not count it as writing all
+    * of memory (exp310). */
+   panvk_per_arch(g2_track_own_compute)(cmdbuf, true);
+   if (panvk_per_arch(g2_vt_track)()) {
+      struct g2_track *t = &cmdbuf->state.g2_track;
+
+      g2_ranges_add(&t->w[PANVK_SUBQUEUE_COMPUTE][1], addr, addr + range);
+      g2_ranges_add(&t->a[PANVK_SUBQUEUE_COMPUTE][1], addr, addr + range);
+   }
+#endif
    struct panvk_precomp_ctx ctx = panvk_per_arch(precomp_cs)(cmdbuf);
 
    const bool uint4_path =
@@ -1227,6 +1277,9 @@ panvk_per_arch(CmdFillBuffer)(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
                             data);
       }
    }
+#if PAN_ARCH == 15
+   panvk_per_arch(g2_track_own_compute)(cmdbuf, false);
+#endif
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -1427,7 +1480,7 @@ panvk_per_arch(CmdCopyImage2)(VkCommandBuffer commandBuffer,
             r->dstSubresource, r->dstOffset,
             {r->extent.width * 4 / sbw, r->extent.height * 4 / sbh, r->extent.depth}};
       }
-      bc_emu_transcode(cmdbuf, dst_img, regions, n);
+      bc_emu_transcode(cmdbuf, dst_img, regions, n, !use_gfx_pipeline);
       STACK_ARRAY_FINISH(regions);
    }
 }
@@ -1607,6 +1660,9 @@ panvk_per_arch(CmdCopyMemoryIndirectKHR)(
    const VkCopyMemoryIndirectInfoKHR *pCopyMemoryIndirectInfo)
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+#if PAN_ARCH == 15
+   G2_CUNK_TAG(cmdbuf, 4);
+#endif
    struct panvk_precomp_ctx ctx = panvk_per_arch(precomp_cs)(cmdbuf);
 
    for (uint32_t i = 0; i < pCopyMemoryIndirectInfo->copyCount; i++) {

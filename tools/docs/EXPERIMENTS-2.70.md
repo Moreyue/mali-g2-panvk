@@ -515,3 +515,16 @@ Policy marker: biblioklept
     - 两步都是 4221 个二进制和统计行与改前逐字节相同（`tools/cttry.sh`）。
     - 平板（chain425，不开着色器缓存，`vulkan_fsrun` 只建管线）：TOTK 的 decal 着色器 exp301 2.92 / 2.95 / 1.84 s，exp302 1.83 / 1.84 / 1.83 s；decal2 2.58 / 3.16 / 2.21 对 1.93 / 1.94 / 1.94 s。渲染结果哈希相同，回归 44 项全过，dmesg 无报错。simpleperf（chain426）：exp301 有 43% 在建冲突图的扫描（内联在 `bi_allocate_registers` 里），exp302 降到 13.5%，CPU 时间 2.94 → 1.80 s。
     - 剩下的：平板上 27% 在 `nodearray_orr`，主要是稀疏数组的二分查找；溢出的着色器在 `g2_try_slack` 里按余量从 NIR 整个重编最多 8 次，冲突图每次重建。要再快得改数据结构或减少重编次数，后者会改变输出，没做。
+
+### 2.70 2026-12-21 Eden 跑《星之卡比 探索发现》：push set 越界崩溃，push set 进地址追踪，计算队列上的缓冲拷贝不再一律等片元队列
+
+47. **exp304 修好卡比的崩溃；exp305 让 push set 参与 `VT_TRACK` 的地址判断，站立 26.98–27.27 → 28.51 fps；exp306 的 `VT_TRACK` 位 11（2274）站立 28.87 → 33.19 fps，默认还没开**（chain427；exp304 md5 `2f06960455bf9f9b165419e7fe0b3d52`，exp305 `1c6f1befe82fd4f66a12f15a596032a9`，exp306 `32d25da7634c6a7b88d7e2b4be5ec35c`，包 `panvk-mali-g2-exp306-a5c10a4-fe6f4502.zip`）。
+    - 测法：Eden 开 60 帧金手指、限速关、系统调频。[krun.sh](../device/eden/krun.sh) 启动后 45 s 在标题画面按“继续”，25 s 后在沙滩起点站 12 s 取 `averageFPS`，再往四个方向各走 3 s；[kdiag2.sh](../device/eden/kdiag2.sh) 同样进场，开诊断（统计行写进 Eden 外部目录下的文件，`trace.after.s` 设大，只留统计）站 30 s。
+    - 崩溃（exp304）：push 描述符集的存储只有 32 项（`maxPushDescriptors` 按 API 描述符计），但组合图像采样器在 panvk 里占纹理和采样器 2 项（YCbCr 最多 6 项），Eden push 了 37、39 项的集合，堆上的 push set 越界写，`vkCmdClearAttachments` 保存在栈上的那份也越界。exp302 / exp303 两次崩在编译线程 `ralloc_free` 拿到坏指针、`meta_gfx_end` 按被冲掉的 `desc_count` 读穿栈。存储改成 32 × 6 项，超限报错。卡比 485 个着色器在主机上用 ASan 回放 0 个错误，编译器本身没有越界。exp304 过开场动画进第一关，运行 6 分钟以上没崩。
+    - 帧结构（诊断事件，27 fps 时）：每帧约 300 个 pass。125 个是 6 张颜色加深度、1280×720、全部 LOAD / STORE 的 G-buffer pass，110 个是只有深度的 630×630（阴影），每个 1–2 个 draw。pass 之间依次是：图形到传输的屏障、一次约 4 KB 的 `vkCmdCopyBuffer`（计算队列上的 meta 派发）、传输到顶点 / 片元着色器的屏障、片元到片元的屏障。Eden 所有描述符都用 push set 0 绑定。
+    - exp305：`g2_set_is_host_readable()` 原来把 push set 排除在外，Eden 的每个着色器都被当成读未知内存，每个 draw 都等片元队列。2026-12-10 的审计已确认 push set 的主机副本在录制 draw 时就是那次 draw 的内容（GPU 那份在下一个 draw 时从它拷贝）。改后诊断里片元队列一侧的等待原因全部为 0。exp305 默认 28.51 fps（走动 27.79 / 31.25），`vt.track=483` 29.13，开诊断 28.24。
+    - 定价（`BARRIER_SKIP_PAIRS`，不安全，只测量）：只让顶点队列不等片元（2）28.31，只让计算队列不等片元（128）29.17，两个都不等（130）35.17，GPU 平均 1136 MHz。只去掉一边没用：拷贝在计算队列上等片元，下一个 pass 的顶点工作再等拷贝，两段等待串成一条链。
+    - exp306（`VT_TRACK` 位 11，要和位 1 一起开）：计算队列上的缓冲拷贝（`vkCmdCopyBuffer`、`vkCmdUpdateBuffer`、`vkCmdCopyMemoryKHR`）先不发对片元队列的等待；片元队列写过、碰过的范围（渲染目标、片元着色器的读写）分两段记，拷贝写的范围碰到“碰过的”、读的范围碰到“写过的”才发。计算队列发信号时，这个没发的等待交给顶点队列，下游通过顶点队列仍然等到片元队列。顶点队列只等计算队列时不再顺带把延后的片元等待一起发。`vkCmdUpdateBuffer` 也给出写入范围（默认路径的改动）。
+    - 结果：默认（226）28.87 fps，GPU 1582 MHz；2274 33.19 fps，GPU 平均 1347、最高 1498 MHz，走动 34.26 / 40.59；开诊断 34.04。截图画面正常（沙滩、卡比、植被）。诊断（每秒）：拷贝不等片元 25265 次，因写入范围重叠而等 182，读范围重叠 0，涉及图像或未知内存 69，信号时交给顶点队列 9010，draw 只等计算队列 10715。
+    - 合成（chain427，exp306）：`vulkan_vtdep` 新加 `VTDEP_PUSH=1`（用 `vkCmdPushDescriptorSetKHR` 绑定，每个 draw 和派发前重新 push，和 Eden 一样）。两种绑定下 `def`、2274、2274/1、2274/2 单跑和 8 个进程同时跑都是 0 错，负对照 `skip6` 照常全错；回归 36 项在默认值和 2274 下都全过，dmesg 无报错。
+    - 位 11 还不是默认值：要先在 TOTK 上 A/B（chain428）。

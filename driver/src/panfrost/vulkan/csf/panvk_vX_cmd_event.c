@@ -16,6 +16,9 @@ panvk_per_arch(CmdResetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
                                VkPipelineStageFlags2 stageMask)
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+#if PAN_ARCH == 15
+   G2_CUNK_TAG(cmdbuf, 6);
+#endif
    VK_FROM_HANDLE(panvk_event, event, _event);
 
    /* Wrap stageMask with a VkDependencyInfo object so we can re-use
@@ -91,6 +94,9 @@ panvk_per_arch(CmdSetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
                              const VkDependencyInfo *pDependencyInfo)
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+#if PAN_ARCH == 15
+   G2_CUNK_TAG(cmdbuf, 6);
+#endif
    VK_FROM_HANDLE(panvk_event, event, _event);
    struct panvk_cs_deps deps = {0};
 
@@ -259,6 +265,9 @@ panvk_per_arch(CmdWaitEvents2)(VkCommandBuffer commandBuffer,
                                const VkDependencyInfo *pDependencyInfos)
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+#if PAN_ARCH == 15
+   G2_CUNK_TAG(cmdbuf, 6);
+#endif
 
 #if PAN_ARCH == 15
    if (!cmdbuf->state.g2_lazy.in_render) {
