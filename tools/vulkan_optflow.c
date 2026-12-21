@@ -104,16 +104,17 @@ main(int argc, char **argv)
     * OF_ENGINE=1 and OF_NOCACHE=1 bring back what this test did before, one at a time. */
    const int sampled = getenv("OF_SAMPLED") != NULL, engine_on_pipeline = getenv("OF_ENGINE") != NULL;
    const int no_cache = getenv("OF_NOCACHE") != NULL;
-   /* The driver (r56p0) fails with VK_ERROR_INITIALIZATION_FAILED unless costFormat and hintGridSize are filled in,
-    * even with hint and cost off (2.70 §13). OF_NG=1 builds the pipeline the way Arm's Neural Graphics SDK does (ffx_vk.cpp CreateOpticalFlowPipelineVK): the
+   /* The vendor driver (r56p0) fails with VK_ERROR_INITIALIZATION_FAILED unless costFormat is a cost format, even with
+    * cost off (2.70 §14). OF_NG=1 builds the pipeline the way Arm's Neural Graphics SDK does (ffx_vk.cpp CreateOpticalFlowPipelineVK): the
     * optical flow create info first in the chain, sampled inputs in SHADER_READ_ONLY_OPTIMAL, a cost format and hint
     * grid filled in. OF_HC=1 adds the hint and cost images. OF_EXTS=min enables only the two data graph extensions,
     * OF_EXTS=all every data graph and tensor extension with every feature the device reports. */
    const int ng = getenv("OF_NG") != NULL, hc = getenv("OF_HC") != NULL;
    const char *exts_mode = getenv("OF_EXTS") ? getenv("OF_EXTS") : "";
-   /* OF_FILL=cost|hint|both fills in only those create info fields, nothing else changed. */
+   /* costFormat is filled in by default; OF_FILL=none or OF_FILL=hint leaves it VK_FORMAT_UNDEFINED as the spec
+    * allows, OF_FILL=hint|both also fills in hintGridSize. */
    const char *fill = getenv("OF_FILL") ? getenv("OF_FILL") : "";
-   const int fill_cost = hc || ng || !strcmp(fill, "cost") || !strcmp(fill, "both");
+   const int fill_cost = hc || ng || (strcmp(fill, "none") && strcmp(fill, "hint"));
    const int fill_hint = hc || ng || !strcmp(fill, "hint") || !strcmp(fill, "both");
    const uint32_t nimg = hc ? 5 : 3;
    const int sampled_in = sampled || ng;

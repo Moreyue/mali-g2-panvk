@@ -156,7 +156,7 @@ Policy marker: biblioklept
     - 第 2 轮第 6–28 s DDR 一直是 9600，帧率照样只有 65–75：慢启动不只是 DDR 的问题（§10）。组合 2（带不带 162、`K=1`）在系统调频下 6 轮里 4 轮是慢启动，组合 3 是 2 轮全快，原因没有查。
     - exp283（9ffb3cb）把 162 设成了 LOR 进程里的默认值，`md5 f27ca3e28c3eee87c1bda96d19484aaa`。还没有在平板上不加属性跑过。
 
-### 2.70 2026-12-20 系统插帧能不能内嵌进驱动：系统各路插帧都要游戏的深度和运动矢量；厂商的硬件光流能用了
+### 2.70 2026-12-20 系统插帧能不能内嵌进驱动：系统各路插帧都要游戏的深度和运动矢量；厂商驱动的光流能用了
 
 用户的问题：系统 SoC 原生的插帧能不能内嵌在驱动里，给大部分游戏用。只读查看了平板上的库，测试程序在 root shell 里跑厂商驱动，没开游戏。
 
@@ -166,15 +166,16 @@ Policy marker: biblioklept
       - 着色器插帧（`/product/etc/mife_vk_shaders/fi_*.spv`）：用游戏的运动矢量场。
       - AFME：高通的 AFME 2.0（`/system_ext/lib64/libframeestimationVK.so`），输入是游戏的颜色、深度和速度缓冲。
     - 另外的 NSS、XSR 是超分，不是插帧。厂商驱动 `libGLES_mali.so`（r56p0）本身没有插帧，只提供 `VK_ARM_data_graph`、`VK_ARM_tensors` 和 `VK_ARM_data_graph_optical_flow`。
-    - 结论：系统的插帧按游戏适配，靠驱动认不出来的深度和运动矢量，不能原样内嵌进驱动给大部分游戏用。能通用的硬件只有光流。
-14. **厂商的硬件光流能用了：-3 是因为 `costFormat` 没填**（`tools/vulkan_optflow.c`）。
+    - 显示通路上没找到插帧：`/vendor/lib64/libmifrc.so` 没有进程载入，`libcodec2_vpp_x_frc_plugin.so` 是视频插帧。SurfaceFlinger 本身没查。小米的游戏服务 `vendor.xring.hardware.gamingplus.service` 只写厂商驱动读的配置（`gpu_config.json`、`gaming_config.json`），里面是按包名给的 feature 位，驱动字符串里对应的是 SLC 缓存、模糊、局部刷新这类开关。
+    - 结论：系统的插帧按游戏适配，靠驱动认不出来的深度和运动矢量，不能原样内嵌进驱动给大部分游戏用。能通用的只有厂商驱动的光流。
+14. **厂商驱动的光流能用了：-3 是因为 `costFormat` 没填**（`tools/vulkan_optflow.c`）。
     - 以前（chain340）和今天开头，`vkCreateDataGraphPipelinesARM` 一直返回 -3（`VK_ERROR_INITIALIZATION_FAILED`）。strace 里最后一次分配到报错之间没有任何系统调用，是驱动在用户态拒的。和这些都无关：尺寸、网格、档位、格式、描述符类型、session 标志、进程名（驱动会读 `/vendor/etc/gpu/white_list/gpu_config.json` 和 `/data/vendor/gaming_plus/gaming_config.json`，换成名单里的名字也一样）、走系统加载器还是直接打开 HAL、启用哪些扩展。`VK_EXT_debug_utils` 回调里没有原因。
-    - 对照 Arm 自己的两处用法：`ARM-software/tracetooltests` 的 `vulkan_data_graph_optical_flow.cpp` 开着 hint 和 cost；NG SDK `ffx_vk.cpp` 的 `CreateOpticalFlowPipelineVK` 不管开不开 cost，都填 `costFormat=R16_UINT` 和 `hintGridSize`。拆开试：只填 `costFormat` 就能建管线，只填 `hintGridSize` 还是 -3。规范里没开 cost 时这个字段不用填，这版驱动照样检查。`performanceLevel` 为 SLOW 时总是 -3。
-    - 耗时和准确度：合成的平滑噪声整体平移 (12, −5)，R8 输入，MEDIUM 档，GPU 锁 979.2 MHz，同一对图连续算多次取平均。
+    - 对照 Arm 自己的两处用法：`ARM-software/tracetooltests` 的 `vulkan_data_graph_optical_flow.cpp` 开着 hint 和 cost；NG SDK `ffx_vk.cpp` 的 `CreateOpticalFlowPipelineVK` 不管开不开 cost，都填 `costFormat=R16_UINT` 和 `hintGridSize`。拆开试：只填 `costFormat` 就能建管线，只填 `hintGridSize` 还是 -3。规范（`VUID-VkDataGraphPipelineOpticalFlowCreateInfoARM-costFormat-09970`）只在设了 `ENABLE_COST_BIT` 时才要求它有效，这版驱动不开 cost 也检查。`vulkan_optflow` 现在默认填 `R16_UINT`，`OF_FILL=none` 复现 -3。`performanceLevel` 为 SLOW 时，试过的两组配置（1080p 8×8、852×568 4×4）都是 -3。
+    - 耗时和准确度：合成的平滑噪声整体平移 (12, −5)，R8 输入，MEDIUM 档，GPU 锁 979.2 MHz，同一对图在一个命令缓冲里连续算 16–32 次取平均（不是单次）。
 
-      | 输入 | 网格 | 每次 GPU 时间 | 落在半像素内 |
+      | 输入 | 网格 | 连续多次的平均 GPU 时间 | 落在半像素内 |
       | --- | --- | --- | --- |
-      | 852×568（等于补帧金字塔的第 0 层） | 4×4 | 0.25 ms；平移 (24, −9) 时 0.75 ms | 100% |
+      | 852×568（等于补帧金字塔的第 0 层） | 4×4 | 0.25 ms；平移 (24, −9) 时 0.75 ms（各一轮） | 100% |
       | 852×568 | 8×8 | 0.18 ms | 93.8% |
       | 1704×1136 | 4×4 | 0.63 ms | 100% |
       | 1704×1136 | 8×8 | 0.33 ms | 95.8% |
@@ -182,15 +183,19 @@ Policy marker: biblioklept
       | 3408×2272 | 4×4 | 1.59 ms | 100% |
       | 3408×2272，RGBA8 | 8×8 | 1.98 ms | 96.4% |
 
-    - 不锁频的 1080p 上，FAST 比 MEDIUM 又慢又不准（8×8：1.88 ms、47.6%，对 1.35 ms、96.3%），用 MEDIUM。
-    - 没测的：真实游戏画面（这里只有整体平移）；位移越大越慢，(24, −9) 是 (12, −5) 的 3 倍；它跑在 NX 神经单元上能不能和渲染同时进行（数据图只能用队列族 0，和图形共用）。
+    - 单次（补帧每帧只算一次）：每次新开进程、只算一次，锁 979.2 MHz。852×568 4×4 五轮 GPU 0.40–0.45 ms、wall 0.65–0.73 ms；1704×1136 8×8 三轮 0.43–1.12 ms，波动大。比连续平均慢约 60%。
+    - 不锁频的 1080p 上，FAST 比 MEDIUM 不准（8×8：47.6% 对 96.3%），用 MEDIUM。FAST 的耗时更高（1.88 对 1.35 ms），但不锁频、FAST 总是先跑，耗时差别不可信。
+    - 位移大时更慢：锁频下 (24, −9) 是 (12, −5) 的 3 倍（各一轮，排在最后）；不锁频的 1080p 8×8 里 (40, −17) 是 1.5 倍。
+    - **跑在哪**（`counter_percore`，锁 979.2 MHz，同时连续跑 1704×1136 4×4，和空闲时比）：GPU 忙 80%，计算迭代器 34% 的时间在忙，神经迭代器 9.4%；着色器核里大量 compute warp（每秒 1.06 亿），`NEURAL_ACTIVE` 只在光流时不为 0。所以它用到了 NX 神经单元，但大部分工作是普通 compute 着色器，跑在着色器核上，会和游戏渲染抢同一批核。
+    - 没测的：真实游戏画面（这里只有整体平移）。
     - 对比：驱动自己的补帧（2.69 §134）在 979 MHz 下生成一帧总共 2.7 ms，转动时 3.2–3.4 ms，包括 5 层金字塔、块匹配、中值和 3408×2272 的全屏混合。块匹配单独占多少没有测，换成硬件光流最多省下这一部分。
 15. **怎么接进我们的驱动（只评估，没做）**。
-    - panvk 自己驱动不了。从厂商驱动的字符串看，光流节点在驱动里被拼成一张图（`mali_optical_flow_graph_helper.cpp` 旁边有 `BlockMatch`、`vkCreateTensorViewARM()`），用到队列报出的 `Arm.MotionEngine.100` 指令集（`MIN_SAD` 一类块匹配），驱动里还有单独的神经命令流类型。这些都没有公开文档，逆向等于开一个新的大项目，不建议。
+    - panvk 自己做不了神经单元那一段。从厂商驱动的字符串看，光流节点在驱动里被拼成一张图（`mali_optical_flow_graph_helper.cpp` 旁边有 `BlockMatch`、`vkCreateTensorViewARM()`），队列报出 `Arm.MotionEngine.100` 指令集（`MIN_SAD` 一类块匹配），驱动里还有单独的神经命令流类型。这些都没有公开文档，逆向等于开一个新的大项目，不建议。compute 那一段我们自己的补帧本来就在做。
     - 可行的路：present 时驱动从厂商驱动另建一个 VkDevice，导入上一帧和这一帧（厂商驱动支持 `VK_ANDROID_external_memory_android_hardware_buffer`、`VK_EXT_external_memory_dma_buf`、`VK_KHR_external_semaphore_fd`），在 1/4 或 1/2 分辨率的亮度上算光流，结果（R16G16_SFLOAT）经 sync_fd 交回，替换 `panvk_g2_interp.c` 的块匹配。不依赖游戏，不要深度和运动矢量。
     - 没核实的风险：
       - 游戏经 adrenotools 把我们的驱动载入单独的链接器命名空间，从那里能不能再载入厂商的 `vulkan.mali.so`，没试。
       - 同一进程里两个 kbase 上下文。
       - 跨设备同步的延迟。
       - 厂商驱动约 100 MB，要载入游戏进程。
-    - 下一步：先在 root shell 里做独立原型（同一进程载入两个驱动，共享一张 AHB，测来回时间），再到 TOTKDroid 里试载入。
+    - 收益上限还不知道：补帧的块匹配单独占多少没有测（`panvk_g2_interp.c` 已经分段打时间戳，`part_ms` 没有写进日志）。厂商光流单次约 0.4 ms GPU、0.7 ms wall，还要加跨设备同步；如果我们的块匹配本身不到 1 ms，双驱动方案不值得做。
+    - 下一步按顺序：把 `part_ms` 写进补帧日志，在 TOTK 里量出块匹配占多少；值得做再在 root shell 里做独立原型（同一进程载入两个驱动，共享一张 AHB，测来回时间和真实画面上的光流质量）；最后到 TOTKDroid 里试载入。

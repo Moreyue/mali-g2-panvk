@@ -70,7 +70,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 单个 shader：`vulkan_fsrun <驱动> <spv> <宽> <高> <帧数> [格式]`，`FSRUN_PASSES`、`FSRUN_DUMP` 等见源码开头。数值检查的例子：`fixtures/fsrun_logexp.frag` 加 `fsrun_logexp.py`。原厂驱动不要跑用到 set 1 资源的 TOTK shader（GPU 缺页）。
 - 缓冲越界：`vulkan_robust <驱动> [范围字节] [dynamic 0|1]`，`miss` 和 `spill` 必须是 0；`tools/device/robust.sh` 跑各种组合。改动边界检查或缓冲访问后跑。编译用 `tools/robust-build.sh`（同时编 `vulkan_bufbench`）。
 - 缓冲访问和分支的耗时：`su -c sh bufbench.sh <标签[:环境变量=值...]>... vendor`，锁 979.2 MHz，退出时还原频率。`hash` 在不同驱动和设置间必须相同。全部跑完要几分钟，用 `setsid nohup` 放后台，不要让 adb 的超时打断它。`BUFBENCH_DUMP=<目录>` 只把每个用例的 pipeline cache 写到那里。
-- 厂商驱动的硬件光流：`vulkan_optflow <驱动> [宽 高 r8|rgba8 网格 档位 [次数 [dx dy]]]`（`tools/optflow-build.sh`，自动找 WSL 里的 NDK），驱动用 `/vendor/lib64/hw/vulkan.mali.so`，要 `LD_LIBRARY_PATH=/vendor/lib64:/vendor/lib64/egl:/system/lib64`。必须带 `OF_NG=1`（照 Arm NG SDK 的写法）或 `OF_FILL=cost`，否则建管线返回 -3；档位用 2（MEDIUM），1 总是 -3。其他开关见源码开头（2.70 §14）。
+- 厂商驱动的硬件光流：`vulkan_optflow <驱动> [宽 高 r8|rgba8 网格 档位 [次数 [dx dy]]]`（`tools/optflow-build.sh`，自动找 WSL 里的 NDK），驱动用 `/vendor/lib64/hw/vulkan.mali.so`，要 `LD_LIBRARY_PATH=/vendor/lib64:/vendor/lib64/egl:/system/lib64`。默认填好 `costFormat`（厂商驱动不填就返回 -3，`OF_FILL=none` 复现）；档位用 2（MEDIUM），1 是 -3。默认的次数是同一对图连续算多次取平均，要单次耗时就把次数设成 1。其他开关见源码开头（2.70 §14）。
 - 图像拷贝：`vulkan_copybench <驱动> <源宽> <源高> <目标宽> <目标高> [次数 [帧数]]`，`COPYBENCH_PATTERN=0/1/2`（噪声、平滑渐变、单色），`COPYBENCH_VERIFY=1` 读回核对（`bad_rows=` 必须是 0）。AFBC 布局假设的核对：`vulkan_afbcraw <驱动> <源宽> <源高> <目标宽> <目标高> <拷贝宽> <拷贝高> [sx sy dx dy]`，`bad=0`（2.70 §6）。
 
 ## 离线分析
