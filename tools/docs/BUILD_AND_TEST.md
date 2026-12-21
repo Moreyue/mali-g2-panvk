@@ -37,9 +37,10 @@ MSYS_NO_PATHCONV=1 wsl -e bash /mnt/c/Users/freefrank/ownCloud/Git/mali-g2-proje
 ```
 
 - 用默认 WSL 发行版里的 Android SDK（`~/Android/Sdk`，取最新的 build-tools 和 platform），不走 Gradle：aapt2、javac、d8、zipalign、apksigner。产物 `tools/work/g2fg/g2fg.apk`，签名钥匙 `tools/work/g2fg/g2fg.jks` 第一次构建时生成，只在本地；钥匙换了要先卸载旧的 APP。
-- 不用 root（exp287 起）。APP 要「所有文件访问」（APP 里有按钮跳到系统设置），把用户导入的 `Lossless.dll` 和每个游戏的 `<包名>.conf` 写进 `/storage/emulated/0/panvk/`，驱动在游戏进程里直接读。游戏自己也要有「所有文件访问」才读得到（TOTKDroid、LOR 有，Eden 没有），没有时 APP 在那一行提示并给出设置按钮。
-- 改完要重启游戏；游戏里装的必须是带 LSFG 的驱动（exp287 起才读这个文件夹，exp288 起这里只认补帧的两个开关）。
-- 在平板上用 `uiautomator dump` 找按钮坐标再 `input tap`；系统文件选择器会把 Eden 的文件入口进程拉起来，跑链之前用 `am kill com.miHoYo.Yuanshen.nightly` 结束它（链脚本看到它会当作有人在玩）。
+- 不用 root（exp287 起）。APP 要「所有文件访问」（APP 里有按钮跳到系统设置），把用户导入的 `Lossless.dll`、每个游戏的 `<包名>.conf` 和对所有游戏的 `all.conf` 写进 `/storage/emulated/0/panvk/`，驱动在游戏进程里直接读。游戏自己也要有「所有文件访问」才读得到（TOTKDroid、LOR 有，Eden 没有），没有时 APP 在那一行提示并给出设置按钮。
+- APP 0.2（exp289 起的驱动）：每个游戏和“所有游戏”各有一个“设置…”对话框，里面是补帧、LSFG 运动搜索、补帧时的刷新率、限帧、浮层档位 / 位置 / 大小、各向异性。“默认”就是不写这一项，“全部恢复默认”删掉文件。每个游戏一行显示驱动写回的 `<包名>.status`（上次运行的帧率、驱动版本、读到的设置）。
+- 改完要重启游戏。exp287 起驱动才读这个文件夹，exp289 起这里认 8 个开关（KNOBS 的 `panvk.conf` 一行）；LSFG 还要带 LSFG 的构建。
+- 在平板上用 `uiautomator dump` 找按钮坐标再 `input tap`。下拉框（Spinner）先点它，再 dump 一次，点 `CheckedTextView` 里对应的文字；系统文件选择器会把 Eden 的文件入口进程拉起来，跑链之前用 `am kill com.miHoYo.Yuanshen.nightly` 结束它（链脚本看到它会当作有人在玩）。
 
 ## 送到平板
 
@@ -71,6 +72,8 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 从 PC 用一条 `adb shell` 命令启动链时，命令行里不要同时出现 `totkab`、`totkbench`、`lorbench`（例如顺手 `cp totkab2.sh`）：链开头的 `pgrep -f` 会匹配到这条命令本身，报 “another chain is running” 后退出。
 
 提前停链：直接 TERM 链脚本时，它要等前台的子进程（`totkab2.sh`、`pinfreq.sh`）结束才会执行 `restore`。先列出它的子进程（`ps -A -o PID,PPID,ARGS`），TERM 子进程，再看日志末尾的 `CHAINN_DONE`、`props` 为空、频率恢复、游戏已退出。不要用 `pkill -f chainN.sh`：它也会匹配发命令的那个 shell。
+
+共享文件夹设置的 TOTK 链用 [chain405.sh](../device/chains/chain405.sh)：每轮按 G2 补帧 APP 的写法写 `com.totkrecompandroid.conf`（链结束放回原来的），跑 `totkworld.sh`，打印驱动的日志行、SurfaceFlinger 的帧率和 present 间隔直方图、`<包名>.status`。`RUNS="<标签> <hz|gov> <截图秒数,…|-> <NAME=value;…> [驱动]|…"` 换成别的轮，`REC=<标签>:<秒>` 从那一秒录 3 秒半尺寸的屏，截图和录屏放在 `sgtotk/cN/shots/`，看完删掉。[chain406.sh](../device/chains/chain406.sh)、[chain407.sh](../device/chains/chain407.sh) 是用法的例子。`all.conf` 存在时它不跑。
 
 结果：先 `su` 把 `sgtotk/cN` 复制到 `/data/local/tmp/` 下的临时目录并 `chmod`，再 `adb pull`（计数器 JSON 很小），用完删掉临时目录；截图要裁掉右侧约 15% 再看，原图看完删掉。
 
@@ -143,6 +146,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - **无人值守时游戏可能起不来。** LOR 在启动时崩过一次，`lorbench` 的按键发到了前台的别的应用上。脚本现在连续 8 次查不到游戏进程就停（2.27）。新写的设备脚本只要发按键，都要先确认前台是目标应用。
 - **单 shader 计时用斜率。** `vulkan_fsrun` 每次提交有 0.1–1 ms 的固定开销，用两个 pass 数之间的差算每个 pass 的时间；输入是合成的，带分支的 shader 在游戏内容下会更便宜（2.27）。
 - **LOR 的纹理特化缓存。** 2.11 之前，文档中所有 LOR 测量里，大部分 draw 跑的都是通用 shader，纹理 info 没有特化。2.11 之后的数字要先确认 `building=0`（2.11）。
+- **补帧和限帧的均匀程度看 SurfaceFlinger 的 present 间隔直方图。** `dumpsys SurfaceFlinger --timestats` 里游戏那一层的 `present2present histogram`（chain405 打出非零的档）。fps 和录屏都看不出间隔是否均匀：录屏的时间戳不是屏幕的时间（2.70 §24、§25）。
 - **TOTK 的场景。** 2.2 和 2.4 对基准场景的描述不一致（见 0.5）。比较时要写清楚用的是哪个画面。
 - **TOTK 显存。** 必须用 `tools/device/totkbench.sh`，它带显存看门狗（2.1）。
 - **工具的坑。** toybox grep 不认 `\|`，过滤要用 `grep -E` 或分两条管道（2.20）。`.gitattributes` 让 `*.sh` 和 `*.py` 保持 LF。Windows 端不要用会把换行改成 CRLF 的编辑器保存设备脚本（[旧环境说明](archive/BUILD_AND_TEST-PROOT.md#63-待适配迁移后先做)）。

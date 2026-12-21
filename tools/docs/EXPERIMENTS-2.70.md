@@ -259,3 +259,58 @@ Policy marker: biblioklept
     - chain404：用 APP 给 TOTKDroid 设 LSFG 25%，再手动往 conf 里加 `PANVK_G2_LSFG_COPY=1`。日志：`PANVK_G2_LSFG_COPY in …/com.totkrecompandroid.conf left alone`，链照样“frames read in place”。监视堡站着、系统调频：游戏 42.2 fps，显示 83.4 fps，每生成一帧 3.15–3.50 ms，dmesg 无报错。测完删掉了 conf。
     - APP 的“添加应用…”第一次会弹 MIUI 的“获取已安装的应用信息”授权，选了“仅在使用中允许”。加了 Eden 后它那一行提示没有「所有文件访问」并给出设置按钮（`unsafeCheckOpNoThrow` 对别的应用也能查）。Eden 留在了 APP 的列表里。
     - DLL 是谁都能读写的位置：有「所有文件访问」的应用能换掉它，驱动会在游戏进程里解析换掉的文件（只取着色器，不执行 DLL 里的代码）。
+
+### 2.70 2026-12-20 设置 APP 扩充：性能浮层、限帧、补帧刷新率、各向异性过滤，驱动把运行状态写回 APP
+
+用户要求把常用的设置都放进 APP：LSFG 的选项、驱动层面的帧率显示、GPU 占用，以及驱动里可以改、可以自定义的地方。
+
+22. **驱动侧**（exp289 `e0961d02a6db5732ea01ee6099e54cce`；exp290 `19e342d4ed496bb98e4c0b02de9173cc` 改了限帧的位置，§25；exp291 `c2898f77061962a75cddff1369142042` 把一行的浮层收窄到 17 列。三个都是 `LSFG=1` 构建，不带 LSFG 的 exp289n 也编过）。
+    - 浮层（`panvk_g2_hud.c`）：5×7 点阵字由 CPU 画进两块 host 可见的缓冲，轮流用，文字每 0.5 秒更新一次。每次 present 用 `vkCmdCopyBufferToImage` 拷进交换链图像的一个角，只碰框的那一块（PRESENT_SRC → TRANSFER_DST → PRESENT_SRC）。补帧时，在生成帧的命令缓冲末尾给生成帧和真帧都画上，顺序在生成读完真帧之后。不补帧时每帧单独提交一次：等应用的信号量，发自己的信号量，再 present。只画 RGBA8、BGRA8、A2B10G10R10 格式的交换链。只开浮层时也接管加载器，但不加备用图像，不改 present 模式，不碰窗口的连接方式和刷新率。
+    - 浮层内容：一档是 `FPS 游戏帧率`，补帧时是 `FPS 游戏 > 屏幕`。二档再加三行：`FRAME 平均 MS MAX 最长`；`LSFG` 或 `INTERP x.xx MS`（平滑过的生成一帧 GPU 时间，暂停生成时显示 `PAUSED`）；`120 HZ LIMIT 30`。
+    - 新开关 `PANVK_G2_FPS_LIMIT`、`PANVK_G2_REFRESH`、`PANVK_G2_ANISO`，说明见 [KNOBS.md](KNOBS.md)。
+    - 共享文件夹：白名单加了这 6 个开关，现在共 8 个。新增 `all.conf`，对所有游戏生效；先读 `<包名>.conf`，先读到的值生效。
+    - 状态回写：建实例时写 `<包名>.status`，内容是驱动版本、是否带 LSFG、从文件读到和跳过的设置。补帧或浮层接管的交换链之后每 5 秒再写一次，加上游戏帧率、屏幕帧率、生成一帧的 GPU 时间和刷新率。写在单独的线程里，先写 `.tmp` 再改名。游戏没有「所有文件访问」时，第一次写失败后就不再写。
+    - **GPU 占用读不到**：`/sys/class/devfreq/gpufreq_core/cur_freq` 和 `dynamic/util` 的 SELinux 标签是 `sysfs`。普通应用（`untrusted_app`）读会被拒，在 APP 里试过：`avc: denied { read } … tcontext=u:object_r:sysfs:s0`。游戏进程也一样。驱动里还能走 kbase 的性能计数器接口，但树里没有现成代码，这次没做。浮层里“生成一帧的 GPU 时间”是用时间戳量的，不是占用率。
+23. **浮层的开销和画面**（chain405，exp289）。条件：TOTK 监视堡站着，GPU 锁 979.2 MHz，DDR 2750，LSFG 运动搜索 25%。
+
+    | 运行 | 游戏 fps | 屏幕（SurfaceFlinger） | 生成一帧 GPU |
+    | --- | --- | --- | --- |
+    | a 无浮层 | 27.30 | 45.2 | 7.58 ms |
+    | b 详细浮层，右上 | 27.11 | 44.5 | 7.23 ms |
+
+    - 两轮差 0.7%，在噪声内。
+    - 3408×2272 上一个字点是 4 像素，框 584×152。5 张截图里都有浮层，数字在变（`25.0 > 50.0` 到 `25.9 > 51.8`）。
+    - 右上角会盖住 TOTKDroid 自己的帧率小字；左上角有一部分被小米状态栏的网速显示盖住。
+    - 锁频结束、回到系统调频后：42.1 fps，屏幕 84.2。dmesg 无报错。
+24. **只开浮层、各向异性、限帧、刷新率**（chain406，exp289，系统调频）。
+    - a 轮：`FRAMEGEN=0`、`HUD=1`、`ANISO=16`。交换链只接浮层（日志 `only the overlay`，不加图像）。游戏 46.3 fps，每帧 present 0.65 ms CPU（含浮层那次提交）。日志有 `anisotropic filtering 16 for trilinear samplers`。浮层和各向异性的开销没有单独对照；chain398 同场景“关”是 46.8，但不在同一条链里，不能直接比。
+    - b 轮：`FRAMEGEN=3`、`HUD=2`（右下）、`FPS_LIMIT=30`、`REFRESH=144`。游戏 30.00 fps（最低也是 30.00），屏幕 60.8，系统调频把 GPU 降到 979 MHz，生成一帧 2.87 ms。
+    - 请求 144 Hz 后，屏幕刷新周期仍是 8.33 ms（120 Hz），系统没给。
+    - 3 秒录屏（半尺寸）共 182 帧，每一帧右下角都有浮层，真帧和生成帧都画上了。
+    - 但 SurfaceFlinger 的 present 间隔分布是：16 ms 1368 帧、8 ms 474、24–25 ms 459、33 ms 43。约 40% 不是均匀的 16.7 ms。
+25. **限帧挪到 present 之前**（chain407，系统调频，`FRAMEGEN=3`、`FPS_LIMIT=30`，不开浮层）。
+    - 原因：exp289 在 present 之后才等到下一帧的时间点，游戏每帧 CPU 时间的抖动照样带进 present 的时刻。生成帧按 present 时刻排显示时间，抖动一跨过刷新边界，间隔就变成 8 ms 或 25 ms。
+    - 改法：exp290 在 present 之前等，present 本身就是等间隔的。
+
+      | 构建 | 16 ms | 8 ms | 24–25 ms | 33 ms 以上 | SurfaceFlinger 掉帧 |
+      | --- | --- | --- | --- | --- | --- |
+      | exp289（present 之后等） | 1800 | 259 | 220 | 67 | 52 |
+      | exp290（present 之前等） | 2392 | 3 | 3 | 0 | 0 |
+
+    - 两轮游戏都是 30.00 fps，屏幕 60.8 / 62.5。
+    - exp290 起保留这个做法，和 DXVK、RTSS 的限帧一样在 present 之前等。
+26. **LOR 只开浮层，同时验证 `all.conf`**（chain391，exp291，GPU 锁 979.2 MHz，DDR 9600，`frame_rate=120`、`vsync=0`，全屏分辨率，两轮交替）。
+    - 设置：APP 的“所有游戏”里设浮层“帧率”，写出 `all.conf`（`PANVK_G2_HUD=1`），LOR 自己没有 conf。对照轮用属性 `debug.mesa.panvk.g2.hud=0` 关掉：属性已有值，`all.conf` 里的那一项就不覆盖。
+    - 每帧 GPU 周期（`lorcpf.py`，每轮 3 次采样的平均）：带浮层 8.78 / 8.81 M，不带 8.81 / 8.80 M，没有差别。
+    - 帧率：带浮层 71.65 / 64.09，不带 64.72 / 64.24。第一轮之后 CPU 大核的上限从 3766 降到 3148 MHz，后三轮被小米过热限到 60 附近，帧率不能拿来比。
+    - 截图：左上角是一行的窄框（exp291，17 列）`FPS 71.7`，和 LOR 自己的 `VULKAN 72 FPS` 一致；框盖住了 LOR 自己的 `NATIVE 1920x1280` 字样。
+    - `settings.ini` 和驱动槽都还原了，属性清空，dmesg 无报错。
+    - 浮层关着、也不补帧时，状态文件里只有驱动版本，没有帧率（交换链没有被接管）。APP 那一行据此提示“补帧和浮层都没开时驱动不数帧”。
+27. **APP 0.2 平板实测**。
+    - 主界面依次是：所有文件访问、DLL、“所有游戏”一行、每个游戏一行（设置摘要、上次运行、没有「所有文件访问」时的提示）。
+    - “设置…”打开对话框，用下拉框选。点过的操作：
+      - TOTKDroid 选 LSFG、浮层“详细”、限帧 40，保存后 conf 是 `FRAMEGEN=5`、`FPS_LIMIT=40`、`HUD=2`、`LSFG_FLOW=50` 四行，摘要变成“补帧 LSFG（运动搜索 50%），限帧 40，浮层 详细”。
+      - “全部恢复默认”删掉了 conf。
+      - “所有游戏”设浮层“帧率”，写出 `all.conf`；§26 之后恢复默认，文件删掉了。
+    - 上次运行一行（chain407 之后）：“18 分钟前，游戏 30.0 fps，屏幕 60.0 fps，生成一帧 驱动补帧 3.32 ms，120 Hz；驱动 1ad6cfa9e0（带 LSFG），读到 补帧 3、限帧 30”。版本号是构建时的提交，同一个提交上打补丁出的 exp289–291 显示的一样。
+    - APP 里写明了 GPU 占用为什么没有。一次生成多帧没有放进 APP（§22 之后的“还没做”）。

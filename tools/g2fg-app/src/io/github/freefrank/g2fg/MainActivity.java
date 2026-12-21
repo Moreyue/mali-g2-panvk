@@ -2,9 +2,10 @@
  * Copyright 2026 mali-g2-project
  * SPDX-License-Identifier: MIT
  *
- * G2 补帧: puts the user's own Lossless.dll and a <package>.conf per game into /storage/emulated/0/panvk, where the
- * mali-g2 panvk driver reads them inside the game (PANVK_SHARED_DIR in panvk_physical_device.h). No root: this app needs
- * all files access to write there, and the game needs it to read there. Nothing of Lossless Scaling is in this app.
+ * G2 补帧: puts the user's own Lossless.dll, a <package>.conf per game and all.conf for every game into
+ * /storage/emulated/0/panvk, where the mali-g2 panvk driver reads them inside the game (PANVK_SHARED_DIR in
+ * panvk_physical_device.h), and shows the <package>.status the driver writes back. No root: this app needs all files
+ * access to write there, and the game needs it to read there. Nothing of Lossless Scaling is in this app.
  */
 package io.github.freefrank.g2fg;
 
@@ -21,12 +22,12 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
 import android.view.View;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -40,15 +41,68 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public class MainActivity extends Activity {
     private static final int PICK_DLL = 1;
     private static final String[] KNOWN = {"com.totkrecompandroid", "io.github.freefrank.lostodyssey"};
-    private static final String KEY_MODE = "PANVK_G2_FRAMEGEN", KEY_FLOW = "PANVK_G2_LSFG_FLOW";
-    private static final int MODE_DEFAULT = -1, MODE_OFF = 0, MODE_DRIVER = 3, MODE_LSFG = 5;
+    /* The file for every game. */
+    private static final String ALL = "all";
+    private static final int DEFAULT = Integer.MIN_VALUE;
+
+    /* One driver option this app sets: the names and values it offers. DEFAULT leaves the option out of the file. */
+    private static final class Option {
+        final String key, title;
+        final String[] names;
+        final int[] values;
+
+        Option(String key, String title, String[] names, int[] values) {
+            this.key = key;
+            this.title = title;
+            this.names = names;
+            this.values = values;
+        }
+
+        String name(int value) {
+            for (int i = 0; i < values.length; i++)
+                if (values[i] == value) return names[i];
+            return String.valueOf(value);
+        }
+    }
+
+    private static final Option MODE = new Option("PANVK_G2_FRAMEGEN", "补帧",
+            new String[] {"默认", "关闭", "驱动补帧", "LSFG"}, new int[] {DEFAULT, 0, 3, 5});
+    private static final String KEY_FLOW = "PANVK_G2_LSFG_FLOW";
+    private static final Option REFRESH = new Option("PANVK_G2_REFRESH", "补帧时请求的刷新率",
+            new String[] {"默认（120 Hz）", "90 Hz", "120 Hz", "144 Hz"}, new int[] {DEFAULT, 90, 120, 144});
+    private static final Option LIMIT = new Option("PANVK_G2_FPS_LIMIT", "限帧（游戏自己的帧率）",
+            new String[] {"默认", "不限", "30", "40", "45", "60", "72", "90", "120"},
+            new int[] {DEFAULT, 0, 30, 40, 45, 60, 72, 90, 120});
+    private static final Option HUD = new Option("PANVK_G2_HUD", "性能浮层",
+            new String[] {"默认", "关", "帧率", "详细"}, new int[] {DEFAULT, 0, 1, 2});
+    private static final Option HUD_POS = new Option("PANVK_G2_HUD_POS", "浮层位置",
+            new String[] {"默认（左上）", "左上", "右上", "左下", "右下"}, new int[] {DEFAULT, 0, 1, 2, 3});
+    private static final Option HUD_SIZE = new Option("PANVK_G2_HUD_SIZE", "浮层大小",
+            new String[] {"默认（中）", "小", "中", "大", "特大"}, new int[] {DEFAULT, 1, 2, 3, 4});
+    private static final Option ANISO = new Option("PANVK_G2_ANISO", "各向异性过滤（至少）",
+            new String[] {"默认", "关", "2x", "4x", "8x", "16x"}, new int[] {DEFAULT, 0, 2, 4, 8, 16});
+    private static final Option[] OPTIONS = {MODE, REFRESH, LIMIT, HUD, HUD_POS, HUD_SIZE, ANISO};
+
+    private static final Map<String, String> SHORT = new LinkedHashMap<>();
+    static {
+        SHORT.put(MODE.key, "补帧");
+        SHORT.put(KEY_FLOW, "运动搜索");
+        SHORT.put(REFRESH.key, "刷新率");
+        SHORT.put(LIMIT.key, "限帧");
+        SHORT.put(HUD.key, "浮层");
+        SHORT.put(HUD_POS.key, "浮层位置");
+        SHORT.put(HUD_SIZE.key, "浮层大小");
+        SHORT.put(ANISO.key, "各向异性");
+    }
 
     private SharedPreferences prefs;
     private LinearLayout games;
@@ -65,10 +119,11 @@ public class MainActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
 
         root.addView(text("G2 补帧", 22, true));
-        root.addView(text("把 Lossless Scaling 的补帧（LSFG）交给 mali-g2 panvk 驱动去做，不需要 root。设置和 Lossless.dll 放在 "
-                + shared() + "，驱动在游戏里直接读。这里的设置只有 exp288 起的驱动会读；选 LSFG 还要驱动编译时开了 "
-                + "-Dpanvk-g2-lsfg，否则驱动改用自己的补帧。Lossless.dll 用你自己买的 Lossless Scaling 里的那份，"
-                + "这个 APP 不带、也不上传。", 14, false));
+        root.addView(text("mali-g2 panvk 驱动的设置：补帧（驱动自己的，或 Lossless Scaling 的 LSFG）、性能浮层、限帧、刷新率、"
+                + "各向异性过滤。不需要 root：设置和 Lossless.dll 放在 " + shared() + "，驱动在游戏里直接读，"
+                + "游戏跑起来后驱动把帧率写回来，这里能看到。补帧、浮层和限帧要 exp289 起的驱动；LSFG 还要驱动编译时开了 "
+                + "-Dpanvk-g2-lsfg，否则改用驱动补帧。Lossless.dll 用你自己买的 Lossless Scaling 里的那份，这个 APP "
+                + "不带、也不上传。", 14, false));
         accessState = text("", 14, false);
         root.addView(accessState);
         grant = new Button(this);
@@ -99,8 +154,11 @@ public class MainActivity extends Activity {
         add.setText("添加应用…");
         add.setOnClickListener(v -> chooseApp());
         root.addView(add);
-        root.addView(text("改完要重新启动游戏才生效。设成「默认」时驱动按自己的默认值：TOTKDroid 用驱动补帧，其他应用不补帧。"
-                + "游戏自己目录里的 panvk.conf 和调试属性 debug.mesa.panvk.g2.* 也能设，调试属性优先，其次是这里。", 13, false));
+        root.addView(text("改完要重新启动游戏才生效。每个游戏里设成「默认」的项跟随「所有游戏」，那里也是默认就用驱动自己的："
+                + "TOTKDroid 用驱动补帧，其他应用不补帧，没有浮层和限帧。游戏自己目录里的 panvk.conf 和调试属性 "
+                + "debug.mesa.panvk.g2.* 也能设，调试属性优先，其次是这里。\n\n"
+                + "浮层显示游戏帧率（补帧时还有屏幕上的帧率）、帧时间、生成一帧的 GPU 时间和刷新率。GPU 占用没有：系统不让游戏"
+                + "读 GPU 负载。限帧只会让游戏更慢；和补帧一起用时画面更匀，比如 120 Hz 下限 30，补帧后是均匀的 60 帧（exp290 起的驱动）。", 13, false));
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(root);
@@ -119,8 +177,9 @@ public class MainActivity extends Activity {
         grant.setVisibility(ok ? View.GONE : View.VISIBLE);
         File dll = dll();
         dllState.setText(!ok ? "Lossless.dll：允许后才能看" : dll.isFile() ? "Lossless.dll：已导入，" + dll.length() / 1024
-                + " KB，SHA-256 " + sha256(dll) : "Lossless.dll：还没导入");
+                + " KB，SHA-256 " + sha256(dll) : "Lossless.dll：还没导入（只有 LSFG 需要）");
         games.removeAllViews();
+        games.addView(row(ALL));
         for (String pkg : packages())
             games.addView(row(pkg));
     }
@@ -142,57 +201,218 @@ public class MainActivity extends Activity {
     }
 
     private View row(String pkg) {
+        boolean all = ALL.equals(pkg);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(0, dp(12), 0, dp(12));
-        box.addView(text(label(pkg) + "  " + pkg, 16, true));
-        TextView state = text("", 14, false);
-        box.addView(state);
-        if (gameAccess(pkg) == Boolean.FALSE) {
-            box.addView(text("这个游戏没有「所有文件访问」，驱动在它里面读不到 " + shared() + "。", 14, false));
-            Button g = new Button(this);
-            g.setText("给这个游戏打开「所有文件访问」");
-            g.setOnClickListener(v -> allFilesSettings(pkg));
-            box.addView(g);
+        box.addView(text(all ? "所有游戏" : label(pkg) + "  " + pkg, 16, true));
+        if (!Environment.isExternalStorageManager()) {
+            box.addView(text("允许「所有文件访问」后才能读写设置", 14, false));
+            return box;
         }
-
-        RadioGroup modes = new RadioGroup(this);
-        modes.setOrientation(RadioGroup.HORIZONTAL);
-        int[] values = {MODE_DEFAULT, MODE_OFF, MODE_DRIVER, MODE_LSFG};
-        String[] names = {"默认", "关闭", "驱动补帧", "LSFG"};
-        for (int i = 0; i < values.length; i++) {
-            RadioButton b = new RadioButton(this);
-            b.setId(View.generateViewId());
-            b.setText(names[i]);
-            b.setTag(values[i]);
-            modes.addView(b);
-        }
-        box.addView(modes);
-
-        TextView flowLabel = text("", 14, false);
-        SeekBar flow = new SeekBar(this);
-        flow.setMax(15); // 25..100 in steps of 5
-        flow.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int p, boolean user) {
-                flowLabel.setText("LSFG 运动搜索分辨率：" + (25 + 5 * p) + "%（越低越省 GPU，画面越糊）");
+        Map<String, Integer> conf = load(pkg);
+        box.addView(text("设置：" + describe(conf, all), 14, false));
+        if (!all) {
+            if (gameAccess(pkg) == Boolean.FALSE) {
+                box.addView(text("这个游戏没有「所有文件访问」，驱动在它里面读不到 " + shared() + "。", 14, false));
+                Button g = new Button(this);
+                g.setText("给这个游戏打开「所有文件访问」");
+                g.setOnClickListener(v -> allFilesSettings(pkg));
+                box.addView(g);
             }
-            public void onStartTrackingTouch(SeekBar s) {}
-            public void onStopTrackingTouch(SeekBar s) {}
-        });
-        flow.setProgress(5);
-        box.addView(flowLabel);
-        box.addView(flow);
-
-        Button apply = new Button(this);
-        apply.setText("应用");
-        apply.setOnClickListener(v -> {
-            View checked = modes.findViewById(modes.getCheckedRadioButtonId());
-            int mode = checked == null ? MODE_DEFAULT : (Integer) checked.getTag();
-            apply(pkg, mode, 25 + 5 * flow.getProgress(), state, modes, flow);
-        });
-        box.addView(apply);
-        load(pkg, state, modes, flow);
+            box.addView(text(status(pkg), 14, false));
+        }
+        Button edit = new Button(this);
+        edit.setText(all ? "设置所有游戏…" : "设置…");
+        edit.setOnClickListener(v -> edit(pkg));
+        box.addView(edit);
         return box;
+    }
+
+    /* The options set in a conf file, flow included. */
+    private static Map<String, Integer> load(String pkg) {
+        Map<String, Integer> m = new LinkedHashMap<>();
+        String c = read(conf(pkg));
+        for (Option o : OPTIONS) {
+            String v = value(c, o.key);
+            if (v != null) m.put(o.key, parse(v, DEFAULT));
+        }
+        String f = value(c, KEY_FLOW);
+        if (f != null) m.put(KEY_FLOW, parse(f, 50));
+        return m;
+    }
+
+    private static String describe(Map<String, Integer> conf, boolean all) {
+        if (conf.isEmpty()) return all ? "全部用驱动默认" : "全部跟随「所有游戏」";
+        StringBuilder s = new StringBuilder();
+        for (Option o : OPTIONS) {
+            Integer v = conf.get(o.key);
+            if (v == null) continue;
+            if (s.length() > 0) s.append("，");
+            s.append(SHORT.get(o.key)).append(' ').append(o.name(v));
+            if (o == MODE && v == 5 && conf.containsKey(KEY_FLOW)) s.append("（运动搜索 ").append(conf.get(KEY_FLOW)).append("%）");
+        }
+        return s.toString();
+    }
+
+    /* What the driver wrote back in <package>.status the last time the game ran. */
+    private static String status(String pkg) {
+        String text = read(new File(shared(), pkg + ".status"));
+        if (text.isEmpty()) return "上次运行：没有记录（exp289 起的驱动写，游戏要有「所有文件访问」）";
+        String driver = null, fps = null, shown = null, gen = null, refresh = null;
+        long time = 0;
+        List<String> set = new ArrayList<>(), ignored = new ArrayList<>();
+        for (String line : text.split("\n")) {
+            String[] w = line.trim().split(" ");
+            if (w.length < 2) continue;
+            switch (w[0]) {
+            case "driver": {
+                java.util.regex.Matcher g = java.util.regex.Pattern.compile("git-([0-9a-f]+)").matcher(line);
+                driver = (g.find() ? g.group(1) : "?") + (line.endsWith("lsfg 1") ? "（带 LSFG）" : "（不带 LSFG）");
+                break;
+            }
+            case "time": time = parseLong(w[1]); break;
+            case "fps": fps = w[1]; break;
+            case "shown": shown = w[1]; break;
+            case "generate":
+                gen = w.length < 3 ? null : (w[1].equals("INTERP") ? "驱动补帧" : w[1].equals("REPEAT") ? "重复帧" : w[1])
+                        + " " + w[2] + " ms";
+                break;
+            case "refresh": refresh = w[1] + " Hz"; break;
+            case "set": {
+                int eq = w[1].indexOf('=');
+                if (eq > 0) {
+                    String k = w[1].substring(0, eq), n = SHORT.get(k);
+                    set.add((n != null ? n : k) + " " + w[1].substring(eq + 1));
+                }
+                break;
+            }
+            case "ignored": ignored.add(w[1]); break;
+            default: break;
+            }
+        }
+        StringBuilder s = new StringBuilder("上次运行：");
+        s.append(ago(time));
+        if (fps != null) {
+            s.append("，游戏 ").append(fps).append(" fps");
+            if (shown != null && !shown.equals(fps)) s.append("，屏幕 ").append(shown).append(" fps");
+        }
+        if (gen != null) s.append("，生成一帧 ").append(gen);
+        if (refresh != null) s.append("，").append(refresh);
+        if (fps == null) s.append("（补帧和浮层都没开时驱动不数帧）");
+        if (driver != null) s.append("\n驱动 ").append(driver);
+        if (!set.isEmpty()) s.append("，读到 ").append(String.join("、", set));
+        if (!ignored.isEmpty()) s.append("\n没用的设置（共享文件夹里只认这个 APP 的）：").append(String.join("、", ignored));
+        return s.toString();
+    }
+
+    private static String ago(long time) {
+        if (time <= 0) return "时间不明";
+        long s = System.currentTimeMillis() / 1000 - time;
+        if (s < 60) return Math.max(s, 0) + " 秒前";
+        if (s < 3600) return s / 60 + " 分钟前";
+        if (s < 86400) return s / 3600 + " 小时前";
+        return s / 86400 + " 天前";
+    }
+
+    private void edit(String pkg) {
+        boolean all = ALL.equals(pkg);
+        Map<String, Integer> conf = load(pkg);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        box.setPadding(pad, dp(8), pad, dp(8));
+        box.addView(text(all ? "这里的设置用在所有游戏上；某个游戏自己设了的项以那个游戏的为准。「默认」是驱动自己的默认。"
+                : "「默认」的项跟随「所有游戏」。", 13, false));
+        Map<Option, Spinner> spinners = new LinkedHashMap<>();
+        for (Option o : OPTIONS) {
+            box.addView(text(o.title, 14, true));
+            Spinner sp = new Spinner(this);
+            ArrayAdapter<String> a = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, o.names);
+            a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+            sp.setAdapter(a);
+            Integer v = conf.get(o.key);
+            for (int i = 0; i < o.values.length; i++)
+                if (o.values[i] == (v == null ? DEFAULT : v)) sp.setSelection(i);
+            box.addView(sp);
+            spinners.put(o, sp);
+            if (o == MODE) {
+                TextView flowLabel = text("", 14, false);
+                SeekBar flow = new SeekBar(this);
+                flow.setMax(15); // 25..100 in steps of 5
+                flow.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                    public void onProgressChanged(SeekBar s, int p, boolean user) {
+                        flowLabel.setText("LSFG 运动搜索分辨率：" + (25 + 5 * p) + "%（只用于 LSFG；越低越省 GPU，画面越糊）");
+                    }
+                    public void onStartTrackingTouch(SeekBar s) {}
+                    public void onStopTrackingTouch(SeekBar s) {}
+                });
+                Integer f = conf.get(KEY_FLOW);
+                int p = Math.max(0, Math.min(15, ((f == null ? 50 : f) - 25) / 5));
+                flow.setProgress(p);
+                flowLabel.setText("LSFG 运动搜索分辨率：" + (25 + 5 * p) + "%（只用于 LSFG；越低越省 GPU，画面越糊）");
+                box.addView(flowLabel);
+                box.addView(flow);
+                flow.setTag("flow");
+            }
+        }
+        box.addView(text("刷新率只在补帧时请求，系统会按温度和省电设置决定给不给。各向异性过滤只加在三线性过滤的贴图上，"
+                + "游戏自己要得更高时不动；会多花一点 GPU。", 13, false));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        new AlertDialog.Builder(this).setTitle(all ? "所有游戏" : label(pkg)).setView(scroll)
+                .setPositiveButton("保存", (d, w) -> {
+                    Map<String, Integer> m = new LinkedHashMap<>();
+                    for (Map.Entry<Option, Spinner> e : spinners.entrySet()) {
+                        int v = e.getKey().values[e.getValue().getSelectedItemPosition()];
+                        if (v != DEFAULT) m.put(e.getKey().key, v);
+                    }
+                    SeekBar flow = box.findViewWithTag("flow");
+                    Integer mode = m.get(MODE.key);
+                    if (mode != null && mode == 5) m.put(KEY_FLOW, 25 + 5 * flow.getProgress());
+                    save(pkg, m);
+                })
+                .setNeutralButton("全部恢复默认", (d, w) -> save(pkg, new LinkedHashMap<>()))
+                .setNegativeButton("取消", null).show();
+    }
+
+    private void save(String pkg, Map<String, Integer> m) {
+        String name = ALL.equals(pkg) ? "所有游戏" : label(pkg);
+        Integer mode = m.get(MODE.key);
+        if (mode != null && mode == 5 && !dll().isFile()) {
+            toast("先导入 Lossless.dll 才能用 LSFG");
+            return;
+        }
+        String msg;
+        try {
+            File f = conf(pkg);
+            StringBuilder c = new StringBuilder();
+            for (String line : read(f).split("\n")) {
+                String l = line.trim();
+                if (l.isEmpty() || l.startsWith(KEY_FLOW + "=")) continue;
+                boolean ours = false;
+                for (Option o : OPTIONS)
+                    ours |= l.startsWith(o.key + "=");
+                if (!ours) c.append(l).append('\n');
+            }
+            for (Map.Entry<String, Integer> e : m.entrySet())
+                c.append(e.getKey()).append('=').append(e.getValue()).append('\n');
+            if (c.length() == 0) {
+                if (f.exists() && !f.delete()) throw new Exception("删不掉 " + f);
+            } else {
+                if (!shared().isDirectory() && !shared().mkdirs()) throw new Exception("建不了 " + shared());
+                File tmp = new File(shared(), pkg + ".conf.tmp");
+                try (OutputStream o = new FileOutputStream(tmp)) {
+                    o.write(c.toString().getBytes("UTF-8"));
+                }
+                if (!tmp.renameTo(f)) throw new Exception("写不了 " + f);
+            }
+            msg = name + "：已保存，重新启动游戏生效";
+        } catch (Exception e) {
+            msg = name + "：失败，" + e.getMessage();
+        }
+        toast(msg);
+        refresh();
     }
 
     /* Whether the game has all files access, null when the system does not say. */
@@ -240,74 +460,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /* What the game's conf holds now. */
-    private void load(String pkg, TextView state, RadioGroup modes, SeekBar flow) {
-        int mode = MODE_DEFAULT, f = 50;
-        String msg;
-        if (!Environment.isExternalStorageManager()) {
-            msg = "允许「所有文件访问」后才能读写设置";
-        } else {
-            String c = read(conf(pkg)), m = value(c, KEY_MODE), fl = value(c, KEY_FLOW);
-            if (m != null) mode = parse(m, MODE_DEFAULT);
-            if (fl != null) f = parse(fl, 50);
-            msg = "当前：" + describe(mode, f);
-        }
-        state.setText(msg);
-        for (int i = 0; i < modes.getChildCount(); i++) {
-            View b = modes.getChildAt(i);
-            if ((Integer) b.getTag() == mode) modes.check(b.getId());
-        }
-        flow.setProgress(Math.max(0, Math.min(15, (f - 25) / 5)));
-    }
-
-    private void apply(String pkg, int mode, int flow, TextView state, RadioGroup modes, SeekBar bar) {
-        if (!Environment.isExternalStorageManager()) {
-            toast("先允许「所有文件访问」");
-            return;
-        }
-        if (mode == MODE_LSFG && !dll().isFile()) {
-            toast("先导入 Lossless.dll");
-            return;
-        }
-        String msg;
-        try {
-            File f = conf(pkg);
-            StringBuilder c = new StringBuilder();
-            for (String line : read(f).split("\n")) {
-                String l = line.trim();
-                if (l.isEmpty() || l.startsWith(KEY_MODE + "=") || l.startsWith(KEY_FLOW + "=")) continue;
-                c.append(l).append('\n');
-            }
-            if (mode != MODE_DEFAULT) c.append(KEY_MODE).append('=').append(mode).append('\n');
-            if (mode == MODE_LSFG) c.append(KEY_FLOW).append('=').append(flow).append('\n');
-            if (c.length() == 0) {
-                if (f.exists() && !f.delete()) throw new Exception("删不掉 " + f);
-            } else {
-                if (!shared().isDirectory() && !shared().mkdirs()) throw new Exception("建不了 " + shared());
-                File tmp = new File(shared(), pkg + ".conf.tmp");
-                try (OutputStream o = new FileOutputStream(tmp)) {
-                    o.write(c.toString().getBytes("UTF-8"));
-                }
-                if (!tmp.renameTo(f)) throw new Exception("写不了 " + f);
-            }
-            msg = label(pkg) + "：已设为" + describe(mode, flow) + "，重新启动游戏生效";
-        } catch (Exception e) {
-            msg = label(pkg) + "：失败，" + e.getMessage();
-        }
-        toast(msg);
-        load(pkg, state, modes, bar);
-    }
-
-    private static String describe(int mode, int flow) {
-        switch (mode) {
-        case MODE_OFF: return "不补帧";
-        case MODE_DRIVER: return "驱动补帧";
-        case MODE_LSFG: return "LSFG 补帧（运动搜索 " + flow + "%）";
-        case MODE_DEFAULT: return "默认";
-        default: return "模式 " + mode;
-        }
-    }
-
     private static String value(String conf, String key) {
         String v = null;
         for (String line : conf.split("\n"))
@@ -320,6 +472,14 @@ public class MainActivity extends Activity {
             return Integer.parseInt(s.trim());
         } catch (NumberFormatException e) {
             return def;
+        }
+    }
+
+    private static long parseLong(String s) {
+        try {
+            return Long.parseLong(s.trim());
+        } catch (NumberFormatException e) {
+            return 0;
         }
     }
 
