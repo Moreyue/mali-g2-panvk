@@ -415,6 +415,7 @@ panvk_g2_rec_init(struct panvk_device *dev)
    int option = debug_get_option_g2_record_thread();
    if (option < 0)
       option = panvk_process_is("com.totkrecompandroid") ? REC_WORKER : 0;
+   mesa_logi("panvk g2: record.thread=%d", option);
    const unsigned mode = option;
    if (!(mode & (REC_SAME_THREAD | REC_WORKER)))
       return;

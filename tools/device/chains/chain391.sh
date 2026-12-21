@@ -83,7 +83,7 @@ one() { # run round
   logcat -d -T "$t" 2>/dev/null | grep -E 'panvk record|g2 carry' | tail -3 | sed 's/^.*MESA/MESA/'
   [ -f $EV ] && { cp $EV $C/$l-stat.txt; rm -f $EV; wc -l $C/$l-stat.txt; }
   if [ -n "$tr" ]; then f=$(ls -t $UT/ut-*.csv 2>/dev/null | head -1); echo "$l trace $(wc -c < "$f") bytes"; [ -n "$win" ] || { head -1 "$f"; tail -c 6000000 "$f"; } | gzip > $C/$l-trace.csv.gz; rm -f $UT/ut-*.csv; fi
-  logcat -d -T "$t" 2>/dev/null | grep 'g2 setenv' | sed 's/^.*MESA/MESA/' | sort -u
+  logcat -d -T "$t" 2>/dev/null | grep -E 'g2 setenv|panvk g2: ' | sed 's/^.*MESA/MESA/' | sort -u
   rm -f $DL/panvk-lor/$l-*.png $DL/panvk-lor/$l-cnt.* $DL/panvk-lor/$l.log
   [ "$(stat -c %Y /data/tombstones)" = "$n0" ] || { echo "new tombstone in $l, stop"; exit 6; }
   [ "$(faults)" = 0 ] || { echo "fault in $l, stop"; exit 5; }

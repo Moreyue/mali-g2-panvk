@@ -458,10 +458,12 @@ panvk_per_arch(g2_vt_track)(void)
 
    if (unlikely(v < 0)) {
       v = debug_get_option_g2_vt_track();
-      if (v < 0)
-         v = panvk_process_is("io.github.freefrank.lostodyssey") ? 162
-             : panvk_process_is("com.totkrecompandroid")         ? 226
-                                                                 : 2;
+      const bool set = v >= 0;
+      /* 226 = bits 1, 5, 6, 7 for every application (exp301; before, 2, with 162 in Lost Odyssey
+       * Recomp and 226 in TOTKDroid by package name). */
+      if (!set)
+         v = 226;
+      mesa_logi("panvk g2: vt.track=%d (%s)", v, set ? "set" : "default");
       p_atomic_set(&value, v);
    }
    return v;
