@@ -11,10 +11,13 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "util/detect_os.h"
@@ -473,16 +476,33 @@ panvk_app_files(char *out, size_t size)
           snprintf(out, size, "/storage/emulated/0/Android/data/%s/files", pkg) < (int)size;
 }
 
-/* Any application with all files access can write the shared folder: from there only the frame generation options. */
+/* Any application with all files access can write the shared folder: from there only these, the G2 补帧 app's. */
 static bool
 panvk_shared_option(const char *name)
 {
-   static const char *const ok[] = {"PANVK_G2_FRAMEGEN", "PANVK_G2_LSFG_FLOW"};
+   static const char *const ok[] = {
+      "PANVK_G2_FRAMEGEN", "PANVK_G2_LSFG_FLOW", "PANVK_G2_HUD", "PANVK_G2_HUD_POS", "PANVK_G2_HUD_SIZE",
+      "PANVK_G2_FPS_LIMIT", "PANVK_G2_REFRESH", "PANVK_G2_ANISO",
+   };
    for (unsigned i = 0; i < ARRAY_SIZE(ok); i++) {
       if (!strcmp(name, ok[i]))
          return true;
    }
    return false;
+}
+
+/* What panvk_app_status writes first: the driver and the options taken from the files. */
+static char panvk_status_head[1536];
+static char panvk_status_pkg[128];
+
+static void
+panvk_status_add(const char *fmt, ...)
+{
+   const size_t used = strlen(panvk_status_head);
+   va_list args;
+   va_start(args, fmt);
+   vsnprintf(panvk_status_head + used, sizeof(panvk_status_head) - used, fmt, args);
+   va_end(args);
 }
 
 static void
@@ -499,22 +519,24 @@ panvk_conf_file(const char *path, bool shared)
          continue;
       *eq = 0;
       if (shared && !panvk_shared_option(line)) {
-         mesa_logw("panvk: %s in %s left alone: only frame generation options there", line, path);
+         mesa_logw("panvk: %s in %s left alone: only the G2 补帧 app's options there", line, path);
+         panvk_status_add("ignored %s (%s)\n", line, path);
          continue;
       }
       if (!os_get_option(line)) {
          setenv(line, eq + 1, 1);
          mesa_logi("panvk: %s=%s from %s", line, eq + 1, path);
+         panvk_status_add("set %s=%s (%s)\n", line, eq + 1, path);
       }
    }
    fclose(f);
 }
 
-/* NAME=value lines for PANVK_ and PAN_ options, as if set in the environment, from <package>.conf in the shared folder
- * (PANVK_SHARED_DIR, which applications with all files access can read, written by the G2 补帧 app without root; only
- * PANVK_G2_FRAMEGEN and PANVK_G2_LSFG_FLOW there) and then from panvk.conf in the application's own folder on the shared
- * storage (any of them). The first one to set an option wins; an option already in the environment or in a debug.mesa
- * property stays as it is. */
+/* NAME=value lines for PANVK_ and PAN_ options, as if set in the environment, from <package>.conf and then all.conf in
+ * the shared folder (PANVK_SHARED_DIR, which applications with all files access can read, written by the G2 补帧 app
+ * without root; only its options there, panvk_shared_option) and then from panvk.conf in the application's own folder
+ * on the shared storage (any of them). The first one to set an option wins; an option already in the environment or in
+ * a debug.mesa property stays as it is. */
 void
 panvk_app_conf(void)
 {
@@ -523,12 +545,68 @@ panvk_app_conf(void)
    if (done || !panvk_app_package(pkg, sizeof(pkg)))
       return;
    done = true;
+   snprintf(panvk_status_pkg, sizeof(panvk_status_pkg), "%s", pkg);
+#ifdef PANVK_G2_LSFG
+   const int lsfg = 1;
+#else
+   const int lsfg = 0;
+#endif
+   panvk_status_add("driver %s lsfg %d\n", MESA_GIT_SHA1, lsfg);
    if (snprintf(path, sizeof(path), PANVK_SHARED_DIR "/%s.conf", pkg) < (int)sizeof(path))
       panvk_conf_file(path, true);
+   panvk_conf_file(PANVK_SHARED_DIR "/all.conf", true);
    if (panvk_app_files(path, sizeof(path) - 16)) {
       strcat(path, "/panvk.conf");
       panvk_conf_file(path, false);
    }
+   panvk_app_status(NULL);
+}
+
+struct panvk_status_job {
+   char path[256], text[2048];
+};
+
+/* Set once the shared folder turns out not to be writable (no all files access): no more tries. */
+static bool panvk_status_off;
+
+static void *
+panvk_status_write(void *data)
+{
+   struct panvk_status_job *job = data;
+   char tmp[264];
+   snprintf(tmp, sizeof(tmp), "%s.tmp", job->path);
+   FILE *f = fopen(tmp, "we");
+   if (!f)
+      p_atomic_set(&panvk_status_off, true);
+   else {
+      const bool ok = fputs(job->text, f) >= 0;
+      if (!fclose(f) && ok)
+         rename(tmp, job->path);
+      else
+         unlink(tmp);
+   }
+   free(job);
+   return NULL;
+}
+
+/* <package>.status in the shared folder, for the G2 补帧 app: the driver, the options from the files, and the lines
+ * of runtime. Written on a thread of its own; only when the folder is there. */
+void
+panvk_app_status(const char *runtime)
+{
+   if (!panvk_status_pkg[0] || p_atomic_read(&panvk_status_off))
+      return;
+   struct panvk_status_job *job = malloc(sizeof(*job));
+   if (!job)
+      return;
+   snprintf(job->path, sizeof(job->path), PANVK_SHARED_DIR "/%s.status", panvk_status_pkg);
+   snprintf(job->text, sizeof(job->text), "%stime %lld\n%s", panvk_status_head, (long long)time(NULL),
+            runtime ? runtime : "");
+   pthread_t thread;
+   if (pthread_create(&thread, NULL, panvk_status_write, job))
+      free(job);
+   else
+      pthread_detach(thread);
 }
 
 static void

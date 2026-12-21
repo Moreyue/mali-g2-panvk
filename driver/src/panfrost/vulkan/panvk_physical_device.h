@@ -104,8 +104,10 @@ bool panvk_app_files(char *out, size_t size);
 /* A folder on the shared storage for every application: <package>.conf and Lossless.dll, from the G2 补帧 app. Only
  * applications with all files access can read it. */
 #define PANVK_SHARED_DIR "/storage/emulated/0/panvk"
-/* Takes the options of the application's <package>.conf in PANVK_SHARED_DIR and of its own panvk.conf. */
+/* Takes the options of the application's <package>.conf and all.conf in PANVK_SHARED_DIR and of its own panvk.conf. */
 void panvk_app_conf(void);
+/* Writes <package>.status in PANVK_SHARED_DIR: the driver, the options taken, then runtime (lines, may be NULL). */
+void panvk_app_status(const char *runtime);
 
 VkResult panvk_physical_device_init(struct panvk_physical_device *device,
                                     struct panvk_instance *instance,

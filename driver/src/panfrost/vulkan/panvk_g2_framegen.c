@@ -4,6 +4,7 @@
  */
 
 #include "panvk_g2_framegen.h"
+#include "panvk_g2_hud.h"
 #include "panvk_g2_interp.h"
 #ifdef PANVK_G2_LSFG
 #include "panvk_g2_lsfg.h"
@@ -14,8 +15,10 @@
 #include <link.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "util/log.h"
@@ -34,6 +37,11 @@
 #include <system/window.h>
 
 DEBUG_GET_ONCE_NUM_OPTION(g2_framegen, "PANVK_G2_FRAMEGEN", -1)
+DEBUG_GET_ONCE_NUM_OPTION(g2_hud, "PANVK_G2_HUD", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_hud_pos, "PANVK_G2_HUD_POS", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_hud_size, "PANVK_G2_HUD_SIZE", 2)
+DEBUG_GET_ONCE_NUM_OPTION(g2_fps_limit, "PANVK_G2_FPS_LIMIT", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_refresh, "PANVK_G2_REFRESH", 120)
 
 enum {
    FG_OFF = 0,
@@ -56,6 +64,29 @@ fg_mode(void)
       p_atomic_set(&mode, m);
    }
    return m;
+}
+
+/* The overlay (panvk_g2_hud.h): 0 none, 1 frame rate, 2 more. */
+static int
+fg_hud_level(void)
+{
+   return CLAMP(debug_get_option_g2_hud(), 0, 2);
+}
+
+/* PANVK_G2_FPS_LIMIT: the most frames a second the application may present, 0 for no limit. It only ever slows it. */
+static int
+fg_fps_limit(void)
+{
+   const int64_t limit = debug_get_option_g2_fps_limit();
+   return limit >= 10 && limit <= 240 ? limit : 0;
+}
+
+/* PANVK_G2_REFRESH: the refresh rate asked for while generating, 60..144. */
+static int
+fg_refresh(void)
+{
+   const int64_t rate = debug_get_option_g2_refresh();
+   return rate >= 60 && rate <= 144 ? rate : 120;
 }
 
 #define FG_MAX_SWAPCHAINS 4
@@ -93,6 +124,14 @@ struct fg_slot {
    bool pending;
 };
 
+/* The overlay drawn on a frame presented without a generated one. */
+struct fg_hud_slot {
+   VkCommandBuffer cmd;
+   VkFence fence;
+   VkSemaphore drawn;
+   bool pending;
+};
+
 struct fg_swapchain {
    VkSwapchainKHR handle;
    VkDevice device;
@@ -106,10 +145,18 @@ struct fg_swapchain {
    struct g2_lsfg *lsfg;
 #endif
    uint32_t image_count;
-   bool ready, failed;
+   /* generate: frames are generated for it, else it only has the overlay. */
+   bool generate, ready, failed, retired;
    VkCommandPool pool;
    struct fg_slot slots[FG_SLOTS];
    unsigned next_slot;
+   struct g2_hud *hud;
+   bool hud_failed;
+   struct fg_hud_slot hud_slots[FG_SLOTS];
+   unsigned next_hud_slot;
+   /* The overlay's current window of frames. */
+   int64_t hud_start_ns, hud_last_ns, hud_max_ns;
+   uint64_t hud_frames, hud_generated;
    /* The image the next slot draws into, UINT32_MAX for none yet. It is acquired one frame ahead:
     * a submission waits on the CPU for the screen to let go of it. */
    uint32_t spare;
@@ -313,7 +360,7 @@ fg_show_from(struct fg_swapchain *sc, int64_t time)
 static void
 fg_retire(struct fg_swapchain *sc)
 {
-   sc->failed = true;
+   sc->failed = sc->retired = true;
    sc->spare = sc->previous = UINT32_MAX;
    sc->window = NULL;
    sc->paced = false;
@@ -332,7 +379,7 @@ fg_measure_interval(struct fg_swapchain *sc, int64_t now)
    /* Left alone, a pair takes two refreshes in a row. That is even motion only when the application
     * makes a frame every second refresh; a slower one needs its own frame held back. */
    const uint64_t half = sc->interval_ns / 2;
-   const bool paced = sc->window && half * 4 > sc->refresh_ns * (sc->paced ? 5 : 6);
+   const bool paced = sc->generate && sc->window && half * 4 > sc->refresh_ns * (sc->paced ? 5 : 6);
    if (sc->paced && !paced)
       fg_show_from(sc, NATIVE_WINDOW_TIMESTAMP_AUTO);
    sc->paced = paced;
@@ -387,13 +434,13 @@ fg_watch_refresh(struct fg_swapchain *sc)
    const bool slow = !sc->refresh_ns || sc->refresh_ns > FG_SLOWEST_REFRESH_NS;
    if (sc->last_watch_ns && now - sc->last_watch_ns < (slow ? 500000000ll : 5000000000ll))
       return;
-   const int asked = fg_ask_refresh(sc->surface, 120.0f);
+   const int asked = fg_ask_refresh(sc->surface, fg_refresh());
    VkRefreshCycleDurationGOOGLE cycle = {0};
    if (real_GetRefreshCycleDuration(sc->device, sc->handle, &cycle) != VK_SUCCESS)
       cycle.refreshDuration = 0;
    if (!sc->last_watch_ns || cycle.refreshDuration != sc->refresh_ns)
-      mesa_logi("panvk framegen: the screen refreshes every %.2f ms (asked for 120 Hz: %d)",
-                cycle.refreshDuration / 1e6, asked);
+      mesa_logi("panvk framegen: the screen refreshes every %.2f ms (asked for %d Hz: %d)",
+                cycle.refreshDuration / 1e6, fg_refresh(), asked);
    sc->refresh_ns = cycle.refreshDuration;
    sc->last_watch_ns = now;
 }
@@ -408,6 +455,8 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
                         info->presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR ||
                         info->presentMode == VK_PRESENT_MODE_MAILBOX_KHR ||
                         info->presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR);
+   const bool overlay = fg_hud_level() && info->imageArrayLayers == 1 &&
+                        panvk_g2_hud_format_ok(info->imageFormat);
    VkResult result;
 
    struct fg_swapchain *old = fg_find(info->oldSwapchain);
@@ -417,24 +466,29 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
    mesa_logi("panvk framegen: swapchain %ux%u format %d mode %d images %u usage 0x%x flags 0x%x%s",
              info->imageExtent.width, info->imageExtent.height, info->imageFormat,
              info->presentMode, info->minImageCount, info->imageUsage, info->flags,
-             usable ? "" : ", left as it is");
-   if (!usable)
+             usable ? "" : overlay ? ", only the overlay" : ", left as it is");
+   if (!usable && !overlay)
       return real_CreateSwapchain(device, info, alloc, swapchain);
 
    VkSwapchainCreateInfoKHR ours = *info;
-   ours.minImageCount += FG_EXTRA_IMAGES;
-   /* LSFG copies the frames in and out, and falls back to interpolation without its DLL. */
-   ours.imageUsage |= mode == FG_LSFG
-                         ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-                      : mode >= FG_INTERPOLATE
-                         ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-                         : VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-   /* Both frames of a pair are queued together: only FIFO shows each of them. */
-   ours.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+   if (usable) {
+      ours.minImageCount += FG_EXTRA_IMAGES;
+      /* LSFG copies the frames in and out, and falls back to interpolation without its DLL. */
+      ours.imageUsage |= mode == FG_LSFG
+                            ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                         : mode >= FG_INTERPOLATE
+                            ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                            : VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      /* Both frames of a pair are queued together: only FIFO shows each of them. */
+      ours.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+   }
+   /* The overlay is copied in. */
+   if (overlay)
+      ours.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
    result = real_CreateSwapchain(device, &ours, alloc, swapchain);
    if (result != VK_SUCCESS) {
-      mesa_logw("panvk framegen: the swapchain with spare images failed (%d)", result);
+      mesa_logw("panvk framegen: the swapchain with spare images or the overlay failed (%d)", result);
       /* The old one is retired by the first try, and a retired one is refused. */
       ours = *info;
       ours.oldSwapchain = VK_NULL_HANDLE;
@@ -448,6 +502,7 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
       .extent = info->imageExtent,
       .format = info->imageFormat,
       .image_count = FG_MAX_IMAGES,
+      .generate = usable,
       .spare = UINT32_MAX,
       .previous = UINT32_MAX,
    };
@@ -456,7 +511,8 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
       mesa_logw("panvk framegen: %u images or more, not generating", sc.image_count);
       return VK_SUCCESS;
    }
-   mesa_logi("panvk framegen: %u images, %u of them spare", sc.image_count, FG_EXTRA_IMAGES);
+   mesa_logi("panvk framegen: %u images, %u of them spare%s", sc.image_count, usable ? FG_EXTRA_IMAGES : 0,
+             overlay ? ", with the overlay" : "");
 
    pthread_mutex_lock(&fg.lock);
    for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++)
@@ -495,6 +551,16 @@ fg_free_objects(struct fg_swapchain *sc)
       t->DestroySemaphore(sc->device, slot->drawn_generated, NULL);
       t->DestroySemaphore(sc->device, slot->drawn_real, NULL);
    }
+   for (unsigned i = 0; i < FG_SLOTS; i++) {
+      struct fg_hud_slot *slot = &sc->hud_slots[i];
+      if (slot->pending)
+         t->WaitForFences(sc->device, 1, &slot->fence, VK_TRUE, 1000000000ull);
+      t->DestroyFence(sc->device, slot->fence, NULL);
+      t->DestroySemaphore(sc->device, slot->drawn, NULL);
+   }
+   memset(sc->hud_slots, 0, sizeof(sc->hud_slots));
+   panvk_g2_hud_destroy(sc->hud);
+   sc->hud = NULL;
    t->DestroyCommandPool(sc->device, sc->pool, NULL);
    panvk_g2_interp_destroy(sc->interp);
    sc->interp = NULL;
@@ -588,6 +654,51 @@ fg_make_lsfg(struct fg_swapchain *sc, VkQueue queue, uint32_t queue_family)
 }
 #endif
 
+/* The overlay and the objects to draw it on a frame of its own. Without an overlay (a format it cannot write) frames
+ * go on as they are. */
+static bool
+fg_make_hud(struct fg_swapchain *sc)
+{
+   VK_FROM_HANDLE(vk_device, dev, sc->device);
+   const struct vk_device_dispatch_table *t = &dev->dispatch_table;
+   for (unsigned i = 0; i < FG_SLOTS; i++) {
+      struct fg_hud_slot *slot = &sc->hud_slots[i];
+      const VkCommandBufferAllocateInfo cmd_info = {
+         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+         .commandPool = sc->pool,
+         .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+         .commandBufferCount = 1,
+      };
+      const VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+      const VkSemaphoreCreateInfo sem_info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+      if (t->AllocateCommandBuffers(sc->device, &cmd_info, &slot->cmd) != VK_SUCCESS ||
+          t->CreateFence(sc->device, &fence_info, NULL, &slot->fence) != VK_SUCCESS ||
+          t->CreateSemaphore(sc->device, &sem_info, NULL, &slot->drawn) != VK_SUCCESS)
+         return false;
+   }
+   VkPhysicalDeviceMemoryProperties2 memory = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+   };
+   dev->physical->dispatch_table.GetPhysicalDeviceMemoryProperties2(
+      vk_physical_device_to_handle(dev->physical), &memory);
+   const struct g2_hud_info info = {
+      .device = sc->device,
+      .table = t,
+      .memory = &memory.memoryProperties,
+      .extent = sc->extent,
+      .format = sc->format,
+      .position = debug_get_option_g2_hud_pos(),
+      .size = debug_get_option_g2_hud_size(),
+      .lines = fg_hud_level() >= 2 ? 4 : 1,
+   };
+   sc->hud = panvk_g2_hud_create(&info);
+   if (!sc->hud) {
+      mesa_logw("panvk hud: none for %ux%u format %d", sc->extent.width, sc->extent.height, sc->format);
+      sc->hud_failed = true;
+   }
+   return true;
+}
+
 static bool
 fg_make_objects(struct fg_swapchain *sc, VkQueue queue, uint32_t queue_family)
 {
@@ -617,7 +728,9 @@ fg_make_objects(struct fg_swapchain *sc, VkQueue queue, uint32_t queue_family)
           t->CreateSemaphore(sc->device, &sem_info, NULL, &slot->drawn_real) != VK_SUCCESS)
          return false;
    }
-   if (fg_mode() < FG_INTERPOLATE)
+   if (fg_hud_level() && !fg_make_hud(sc))
+      return false;
+   if (!sc->generate || fg_mode() < FG_INTERPOLATE)
       return true;
 #ifdef PANVK_G2_LSFG
    if (fg_mode() == FG_LSFG) {
@@ -677,6 +790,10 @@ fg_record_repeat(struct fg_swapchain *sc, VkCommandBuffer cmd, VkImage from, VkI
                     VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 }
 
+static void fg_record_interp(struct fg_swapchain *sc, VkCommandBuffer cmd, unsigned slot_index,
+                             uint32_t current, uint32_t spare);
+static const char *fg_mode_name(const struct fg_swapchain *sc);
+
 /* Draws the frame between the previous image and the current one into the spare image. */
 static VkResult
 fg_record(struct fg_swapchain *sc, unsigned slot_index, uint32_t current, uint32_t spare)
@@ -699,14 +816,26 @@ fg_record(struct fg_swapchain *sc, unsigned slot_index, uint32_t current, uint32
       /* sc->frames counts every frame the application presents, so the previous one is right before. */
       panvk_g2_lsfg_record(sc->lsfg, cmd, slot_index, sc->previous, sc->frames - 1, current,
                            sc->frames, sc->images[spare]);
-      return t->EndCommandBuffer(cmd);
-   }
+   } else
 #endif
-   if (!sc->interp) {
+   if (!sc->interp)
       fg_record_repeat(sc, cmd, frames[0], sc->images[spare]);
-      return t->EndCommandBuffer(cmd);
+   else
+      fg_record_interp(sc, cmd, slot_index, current, spare);
+   /* After the generated frame has read the application's: both get the overlay. */
+   if (sc->hud) {
+      panvk_g2_hud_record(sc->hud, cmd, sc->images[spare]);
+      panvk_g2_hud_record(sc->hud, cmd, sc->images[current]);
    }
+   return t->EndCommandBuffer(cmd);
+}
 
+static void
+fg_record_interp(struct fg_swapchain *sc, VkCommandBuffer cmd, unsigned slot_index, uint32_t current,
+                 uint32_t spare)
+{
+   const struct vk_device_dispatch_table *t = fg_table(sc->device);
+   const VkImage frames[2] = {sc->images[sc->previous], sc->images[current]};
    for (unsigned i = 0; i < 2; i++)
       fg_image_barrier(t, cmd, frames[i], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -720,7 +849,6 @@ fg_record(struct fg_swapchain *sc, unsigned slot_index, uint32_t current, uint32
                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
    fg_image_barrier(t, cmd, sc->images[spare], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-   return t->EndCommandBuffer(cmd);
 }
 
 /* Takes how long presenting a pair took. */
@@ -754,6 +882,17 @@ fg_report(struct fg_swapchain *sc)
       return;
    const double secs = (now - sc->last_report_ns) / 1e9;
    const uint64_t frames = sc->frames - sc->last_frames;
+   char status[256];
+   int n = snprintf(status, sizeof(status), "fps %.1f\nshown %.1f\n", frames / secs,
+                    (frames + sc->generated - sc->last_generated) / secs);
+   if (sc->made.count)
+      n += snprintf(status + n, sizeof(status) - n, "generate %s %.2f ms\n", fg_mode_name(sc),
+                    sc->made.gpu_ms / sc->made.count);
+   if (sc->refresh_ns)
+      n += snprintf(status + n, sizeof(status) - n, "refresh %.0f Hz\n", 1e9 / sc->refresh_ns);
+   if (sc->hud)
+      n += snprintf(status + n, sizeof(status) - n, "overlay on\n");
+   panvk_app_status(status);
    mesa_logi("panvk framegen: %.1f frames/s, %.1f generated/s, %.1f skipped/s, per frame acquire "
              "%.2f ms submit %.2f ms all %.2f ms%s", frames / secs,
              (sc->generated - sc->last_generated) / secs, (sc->skipped - sc->last_skipped) / secs,
@@ -823,7 +962,7 @@ fg_generate(struct fg_swapchain *sc, VkQueue queue, const VkPresentInfoKHR *info
    VK_FROM_HANDLE(vk_queue, vk_queue, queue);
    const struct vk_device_dispatch_table *t = fg_table(sc->device);
 
-   if (sc->failed || sc->previous == UINT32_MAX || info->waitSemaphoreCount > 8 ||
+   if (!sc->generate || sc->failed || sc->previous == UINT32_MAX || info->waitSemaphoreCount > 8 ||
        !sc->refresh_ns || sc->refresh_ns > FG_SLOWEST_REFRESH_NS ||
        os_time_get_nano() < sc->break_end_ns || sc->fast || sc->trying)
       return false;
@@ -929,6 +1068,171 @@ fg_generate(struct fg_swapchain *sc, VkQueue queue, const VkPresentInfoKHR *info
    return true;
 }
 
+/* Presents the application's frame with the overlay drawn on it. False: nothing was presented and the
+ * application's semaphores are untouched. */
+static bool
+fg_present_hud(struct fg_swapchain *sc, VkQueue queue, const VkPresentInfoKHR *info, VkResult *result)
+{
+   VK_FROM_HANDLE(vk_queue, vk_queue, queue);
+   const struct vk_device_dispatch_table *t = fg_table(sc->device);
+
+   if (sc->retired || sc->hud_failed || !fg_hud_level() || info->waitSemaphoreCount > 8)
+      return false;
+   if (!sc->ready) {
+      sc->ready = fg_make_objects(sc, queue, vk_queue->queue_family_index);
+      if (!sc->ready) {
+         mesa_logw("panvk hud: no objects, no overlay");
+         sc->hud_failed = sc->failed = true;
+         return false;
+      }
+   }
+   if (!sc->hud)
+      return false;
+
+   struct fg_hud_slot *slot = &sc->hud_slots[sc->next_hud_slot];
+   if (slot->pending) {
+      if (t->WaitForFences(sc->device, 1, &slot->fence, VK_TRUE, 100000000ull) != VK_SUCCESS)
+         return false;
+      t->ResetFences(sc->device, 1, &slot->fence);
+      slot->pending = false;
+   }
+   const VkCommandBufferBeginInfo begin = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+   };
+   VkResult r = t->ResetCommandBuffer(slot->cmd, 0);
+   if (r == VK_SUCCESS)
+      r = t->BeginCommandBuffer(slot->cmd, &begin);
+   if (r == VK_SUCCESS) {
+      panvk_g2_hud_record(sc->hud, slot->cmd, sc->images[info->pImageIndices[0]]);
+      r = t->EndCommandBuffer(slot->cmd);
+   }
+   if (r != VK_SUCCESS) {
+      mesa_logw("panvk hud: recording failed (%d), no overlay any more", r);
+      sc->hud_failed = true;
+      return false;
+   }
+
+   VkSemaphoreSubmitInfo waits[8];
+   for (uint32_t i = 0; i < info->waitSemaphoreCount; i++)
+      waits[i] = (VkSemaphoreSubmitInfo){
+         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+         .semaphore = info->pWaitSemaphores[i],
+         .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+      };
+   const VkSemaphoreSubmitInfo signal = {
+      .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+      .semaphore = slot->drawn,
+      .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+   };
+   const VkCommandBufferSubmitInfo cmd = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+      .commandBuffer = slot->cmd,
+   };
+   const VkSubmitInfo2 submit = {
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+      .waitSemaphoreInfoCount = info->waitSemaphoreCount,
+      .pWaitSemaphoreInfos = waits,
+      .commandBufferInfoCount = 1,
+      .pCommandBufferInfos = &cmd,
+      .signalSemaphoreInfoCount = 1,
+      .pSignalSemaphoreInfos = &signal,
+   };
+   r = t->QueueSubmit2(queue, 1, &submit, slot->fence);
+   if (r != VK_SUCCESS) {
+      mesa_logw("panvk hud: the submission failed (%d), no overlay any more", r);
+      sc->hud_failed = true;
+      *result = r;
+      return true;
+   }
+   slot->pending = true;
+   sc->next_hud_slot = (sc->next_hud_slot + 1) % FG_SLOTS;
+
+   VkPresentInfoKHR ours = *info;
+   ours.waitSemaphoreCount = 1;
+   ours.pWaitSemaphores = &slot->drawn;
+   *result = real_QueuePresent(queue, &ours);
+   return true;
+}
+
+static const char *
+fg_mode_name(const struct fg_swapchain *sc)
+{
+#ifdef PANVK_G2_LSFG
+   if (sc->lsfg)
+      return "LSFG";
+#endif
+   return sc->interp ? "INTERP" : "REPEAT";
+}
+
+/* The overlay's text, from the frames since the last time, every half second. */
+static void
+fg_hud_update(struct fg_swapchain *sc, int64_t now)
+{
+   if (!sc->hud)
+      return;
+   if (sc->hud_last_ns) {
+      const int64_t interval = now - sc->hud_last_ns;
+      sc->hud_max_ns = MAX2(sc->hud_max_ns, interval);
+   }
+   sc->hud_last_ns = now;
+   if (!sc->hud_start_ns) {
+      sc->hud_start_ns = now;
+      sc->hud_frames = sc->frames;
+      sc->hud_generated = sc->generated;
+      sc->hud_max_ns = 0;
+      return;
+   }
+   const int64_t time = now - sc->hud_start_ns;
+   if (time < 500000000ll)
+      return;
+   const double secs = time / 1e9;
+   const uint64_t frames = sc->frames - sc->hud_frames;
+   const uint64_t generated = sc->generated - sc->hud_generated;
+   const double fps = frames / secs;
+   char text[160];
+   int n = generated ? snprintf(text, sizeof(text), "FPS %.1f > %.1f\n", fps, (frames + generated) / secs)
+                     : snprintf(text, sizeof(text), "FPS %.1f\n", fps);
+   if (fg_hud_level() >= 2) {
+      n += snprintf(text + n, sizeof(text) - n, "FRAME %.1f MS MAX %.1f\n", frames ? time / 1e6 / frames : 0.0,
+                    sc->hud_max_ns / 1e6);
+      if (generated)
+         n += snprintf(text + n, sizeof(text) - n, "%s %.2f MS\n", fg_mode_name(sc), sc->draw_ns / 1e6);
+      else if (sc->generate)
+         n += snprintf(text + n, sizeof(text) - n, "%s PAUSED\n", fg_mode_name(sc));
+      VkRefreshCycleDurationGOOGLE cycle = {0};
+      if (real_GetRefreshCycleDuration(sc->device, sc->handle, &cycle) == VK_SUCCESS && cycle.refreshDuration)
+         n += snprintf(text + n, sizeof(text) - n, "%.0f HZ", 1e9 / cycle.refreshDuration);
+      if (fg_fps_limit())
+         n += snprintf(text + n, sizeof(text) - n, " LIMIT %d", fg_fps_limit());
+   }
+   panvk_g2_hud_text(sc->hud, text);
+   sc->hud_start_ns = now;
+   sc->hud_frames = sc->frames;
+   sc->hud_generated = sc->generated;
+   sc->hud_max_ns = 0;
+}
+
+/* PANVK_G2_FPS_LIMIT: holds the application's present until it is due, so that presents come evenly spaced however
+ * long each frame took (frame generation places its frames from the time of the present). */
+static void
+fg_limit(void)
+{
+   static int64_t due;
+   const int limit = fg_fps_limit();
+   if (!limit)
+      return;
+   const int64_t interval = 1000000000ll / limit;
+   int64_t now = os_time_get_nano();
+   int64_t next = p_atomic_read(&due);
+   /* Behind by more than a frame: start again from now instead of catching up. */
+   if (!next || now - next > interval)
+      next = now;
+   if (next > now)
+      os_time_nanosleep_until(next);
+   p_atomic_set(&due, next + interval);
+}
+
 /* The application's own calls: how long the screen keeps it waiting. */
 static VKAPI_ATTR VkResult VKAPI_CALL
 fg_AcquireNextImage(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
@@ -961,19 +1265,23 @@ fg_QueuePresent(VkQueue queue, const VkPresentInfoKHR *info)
                    last ? 600 / ((now - last) / 1e9) : 0.0);
          last = now;
       }
+      fg_limit();
       return real_QueuePresent(queue, info);
    }
 
    VkResult result;
-   if (!sc->failed)
+   fg_limit();
+   if (sc->generate && !sc->failed)
       fg_watch_refresh(sc);
    const int64_t t0 = os_time_get_nano();
    fg_measure_interval(sc, t0);
    fg_watch_room(sc, t0);
+   fg_hud_update(sc, t0);
    if (!fg_generate(sc, queue, info, &result)) {
       if (sc->paced)
          fg_show_from(sc, NATIVE_WINDOW_TIMESTAMP_AUTO);
-      result = real_QueuePresent(queue, info);
+      if (!fg_present_hud(sc, queue, info, &result))
+         result = real_QueuePresent(queue, info);
       sc->skipped++;
    }
    const int64_t presenting_ns = os_time_get_nano() - t0;
@@ -1052,7 +1360,7 @@ panvk_g2_framegen_hook_loader(const void *caller)
       {"vkGetRefreshCycleDurationGOOGLE", NULL, (void **)&real_GetRefreshCycleDuration},
    };
 
-   if (fg_mode() <= FG_OFF)
+   if (fg_mode() <= FG_OFF && !fg_hud_level() && !fg_fps_limit())
       return;
    pthread_mutex_lock(&lock);
    if (done)

@@ -17,6 +17,33 @@
 #include "vk_log.h"
 #include "vk_ycbcr_conversion.h"
 
+#include "util/log.h"
+#include "util/u_debug.h"
+
+/* PANVK_G2_ANISO: anisotropic filtering of at least this much (2..16) for trilinear samplers of mipmapped
+ * textures. It never lowers what the application asks for. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_aniso, "PANVK_G2_ANISO", 0)
+
+static float
+panvk_g2_forced_aniso(const struct VkSamplerCreateInfo *info, VkFilter min_filter, VkFilter mag_filter,
+                      VkSamplerReductionMode reduction_mode)
+{
+   const int64_t forced = MIN2(debug_get_option_g2_aniso(), 16);
+   if (forced < 2 || min_filter != VK_FILTER_LINEAR || mag_filter != VK_FILTER_LINEAR ||
+       info->mipmapMode != VK_SAMPLER_MIPMAP_MODE_LINEAR || info->maxLod <= 0 ||
+       info->unnormalizedCoordinates || info->compareEnable ||
+       reduction_mode != VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE)
+      return 0;
+   if (info->anisotropyEnable && info->maxAnisotropy >= forced)
+      return 0;
+   static bool logged;
+   if (!logged) {
+      logged = true;
+      mesa_logi("panvk: anisotropic filtering %d for trilinear samplers (PANVK_G2_ANISO)", (int)forced);
+   }
+   return forced;
+}
+
 static enum mali_mipmap_mode
 panvk_translate_sampler_mipmap_mode(VkSamplerMipmapMode mode,
                                     bool use_perf_trilinear)
@@ -109,6 +136,12 @@ panvk_sampler_fill_desc(const struct VkSamplerCreateInfo *info,
                         VkSamplerCreateFlags flags)
 {
    bool use_aniso = info->anisotropyEnable && info->maxAnisotropy > 1;
+   float max_aniso = use_aniso ? info->maxAnisotropy : 0;
+   const float forced = panvk_g2_forced_aniso(info, min_filter, mag_filter, reduction_mode);
+   if (forced) {
+      use_aniso = true;
+      max_aniso = forced;
+   }
    pan_pack(desc, SAMPLER, cfg) {
       cfg.magnify_nearest = mag_filter == VK_FILTER_NEAREST;
       cfg.minify_nearest = min_filter == VK_FILTER_NEAREST;
@@ -169,7 +202,7 @@ panvk_sampler_fill_desc(const struct VkSamplerCreateInfo *info,
       cfg.border_color_a = border_color.uint32[3];
 
       if (use_aniso) {
-         cfg.maximum_anisotropy = info->maxAnisotropy;
+         cfg.maximum_anisotropy = max_aniso;
          cfg.lod_algorithm = MALI_LOD_ALGORITHM_ANISOTROPIC;
       }
 

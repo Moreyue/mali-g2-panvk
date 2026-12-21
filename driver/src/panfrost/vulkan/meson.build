@@ -233,7 +233,7 @@ if with_platform_wayland
 endif
 
 if with_platform_android
-  libpanvk_files += files('panvk_android.c', 'panvk_g2_framegen.c', 'panvk_g2_interp.c')
+  libpanvk_files += files('panvk_android.c', 'panvk_g2_framegen.c', 'panvk_g2_hud.c', 'panvk_g2_interp.c')
   if get_option('panvk-g2-lsfg')
     libpanvk_files += files('panvk_g2_lsfg.c', 'lsfg/lsfg_dll.c', 'lsfg/lsfg_chain.c')
     panvk_flags += '-DPANVK_G2_LSFG=1'
