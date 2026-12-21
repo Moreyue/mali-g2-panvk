@@ -6,9 +6,15 @@ change the tile or triangle count per frame (with depth_of_field=0 or shadow_res
 16% lower than the triangle one, 2.70 §9); lines where the two differ by more than 3% end in TILES!=TRIS, and then
 neither is safe: check against the frame= counter in the run's .log.
 usage: python tools/analysis/lorcpf.py <file.json>...
+       With <label>.log next to <label>-cnt.json (chain391 copies both), a game line follows: LOR's own frame rate
+       (frame= counter) for every 10 s log interval 30-125 s after the map loads. The capture cannot be placed in
+       that clock, and Xiaomi's cap switches on and off every 10-30 s, so cyc/frame(game) divides the GPU_ACTIVE rate
+       of the uncapped samples (90 fps and up by triangles) by the fastest interval. It only means something when the
+       GPU is busy all the time (GPU_ACTIVE near the clock) and the game stays below its own 120 fps limit. On the base
+       save the game count is about 1.6% above the counter estimates (2.70 §10).
        python tools/analysis/lorcpf.py --ratio <a.json> <b.json> [min per-frame value]: b / a per frame for every
        counter that moved more than 3%, over the samples above 90 fps."""
-import json, os, sys
+import json, os, re, sys
 import xml.etree.ElementTree as ET
 
 ORDER = ['GPU Front-end', 'Tiler', 'Memory System', 'Shader Core']
@@ -49,8 +55,31 @@ if len(sys.argv) > 1 and sys.argv[1] == '--ratio':
         print('%6.3f %-40s %12.3fM %12.3fM' % (r, k, a / 1e6, b / 1e6))
     sys.exit(0)
 
+def game_fps(path):
+    log = path[:-len('-cnt.json')] + '.log' if path.endswith('-cnt.json') else None
+    if not log or not os.path.exists(log):
+        return None
+    mapts, pts = None, []
+    for line in open(log, errors='replace'):
+        m = re.match(r'\[ *([0-9.]+) ', line)
+        if not m:
+            continue
+        if mapts is None and 'scene load: map' in line:
+            mapts = float(m.group(1))
+        f = re.search(r' frame=([0-9]+) ', line)
+        if f:
+            pts.append((float(m.group(1)), int(f.group(1))))
+    if mapts is None:
+        return None
+    return [(t0 - mapts, (f1 - f0) / (t1 - t0)) for (t0, f0), (t1, f1) in zip(pts, pts[1:])
+            if t0 >= mapts + 30 and t1 <= mapts + 125 and t1 > t0]
+
+
 for path in sys.argv[1:]:
+    act = []
     for t, a in samples(path):
+        if a['TRIANGLES'] / TRIS / t >= 90:  # uncapped samples only
+            act.append(a['GPU_ACTIVE'] / t)
         fps_t, fps_r = a['FRAG_PTILES'] / TILES / t, a['TRIANGLES'] / TRIS / t
         print('%-40s fps(tiles)=%6.1f fps(tri)=%6.1f GPU_ACTIVE=%6.1fM/s cyc/frame=%5.2fM cyc/frame(tri)=%5.2fM '
               'frag/frame=%6.1fM starve/frame=%6.1fM l2rd/frame=%5.2fM%s' % (
@@ -59,3 +88,9 @@ for path in sys.argv[1:]:
                   a.get('FRAG_ACTIVE', 0) / t / fps_t / 1e6,
                   a.get('EXEC_STARVE_ARITH', 0) / t / fps_t / 1e6, a.get('L2_EXT_READ_BEATS', 0) / t / fps_t / 1e6,
                   '  TILES!=TRIS' if abs(fps_t / fps_r - 1) > 0.03 else ''))
+    g = game_fps(path)
+    if g:
+        best = max(f for _, f in g)
+        print('%-40s game fps %s cyc/frame(game)=%s' % (
+            os.path.basename(path)[-40:], ' '.join('%.0fs:%.1f' % x for x in g),
+            '%5.2fM' % (sum(act) / len(act) / best / 1e6) if act else '- (no uncapped sample)'))

@@ -61,6 +61,8 @@ cool() { [ "${COOLAPP:-settings}" = settings ] && case $(fgapp) in com.miui.home
 UT=/data/user/0/$P/files
 one() { # run round
   l=$(echo $1 | tr ':=' '--')-$2; set -- $(echo $1 | tr ':' ' '); tag=$1; hz=$2; shift 2
+  # the same run twice in one round: keep both sets of files (-r2, -r3, ...)
+  [ -e $C/$l-sys.txt ] && { i=2; while [ -e $C/$l-r$i-sys.txt ]; do i=$((i + 1)); done; l=$l-r$i; }
   ed="s/^frame_rate=.*/frame_rate=120/; s/^vsync=.*/vsync=0/; s/^automatic_updates=.*/automatic_updates=0/"; pr=; ev=; tr=; win=; sc=; pm=; wd=0; dw=100; tb=$TV
   a=; for kv in "$@"; do case $kv in K=1) a="$a g2.wsi.storage=0 LO_DEPTH_ONLY_KEEP_COLOR=1 g2.crc.bpp=8";; A0=1) a="$a ambient_occlusion=0";; *) a="$a $kv";; esac; done
   for kv in $a; do case ${kv%%=*} in
