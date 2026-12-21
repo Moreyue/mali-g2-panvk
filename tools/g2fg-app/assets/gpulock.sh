@@ -1,0 +1,66 @@
+#!/system/bin/sh
+# G2 补帧's GPU clock lock, run as root (KernelSU) by the app. Holds gpufreq_core at one frequency while a game runs,
+# lets go while the board is hot (Xiaomi caps the frame rate from 43.5 C on) and puts the system's limits back when
+# the game exits, on stop, or on the next check after the lock's process was killed. Only the GPU core clock.
+# usage: sh gpulock.sh start <package> <hz> [hot, millidegrees on the board sensor, default 42000]
+#          waits up to 90 s for the game to start; run it detached (setsid) before starting the game
+#        sh gpulock.sh stop      stop a lock now and put the limits back
+#        sh gpulock.sh check     put back limits a lock left behind when its process is gone
+#        sh gpulock.sh status    one line for the app
+D=/sys/class/devfreq/gpufreq_core; T=/sys/class/thermal/thermal_message/board_sensor_temp
+S=/data/local/tmp/g2fg-gpulock.state; P=/data/local/tmp/g2fg-gpulock.phase
+
+put_back() {
+  [ -s $S ] || return 0
+  omin=; omax=; . $S
+  [ -n "$omax" ] && echo $omax > $D/max_freq; [ -n "$omin" ] && echo $omin > $D/min_freq
+  rm -f $S $P
+}
+# The lock's process is still there (and is a lock, not a pid used again).
+alive() {
+  [ -s $S ] || return 1
+  pid=; . $S
+  [ -n "$pid" ] && [ -r /proc/$pid/cmdline ] && tr '\0' ' ' < /proc/$pid/cmdline | grep -q gpulock
+}
+
+case $1 in
+stop)
+  if alive; then
+    kill $pid; n=0; while kill -0 $pid 2> /dev/null && [ $n -lt 25 ]; do sleep 0.2; n=$((n + 1)); done
+  fi
+  put_back; echo stopped ;;
+check)
+  alive || put_back; echo checked ;;
+status)
+  st=none; alive && st="locked $pkg $hz $(cat $P 2> /dev/null)"
+  echo "$st|cur=$(cat $D/cur_freq)|util=$(cat $D/dynamic/util)|min=$(cat $D/min_freq)|max=$(cat $D/max_freq)|board=$(cat $T)|freqs=$(cat $D/available_frequencies | tr ' ' ',')" ;;
+start)
+  want_pkg=${2:?package}; want_hz=${3:?hz}; hot=${4:-42000}
+  case " $(cat $D/available_frequencies) " in *" $want_hz "*) ;; *) echo "no such frequency $want_hz"; exit 2 ;; esac
+  # One lock at a time: a new one replaces the old, after the old one has put its limits back.
+  if alive; then
+    kill $pid; n=0; while kill -0 $pid 2> /dev/null && [ $n -lt 25 ]; do sleep 0.2; n=$((n + 1)); done
+  fi
+  put_back
+  printf 'omin=%s\nomax=%s\npkg=%s\nhz=%s\npid=%s\n' "$(cat $D/min_freq)" "$(cat $D/max_freq)" $want_pkg $want_hz $$ > $S
+  trap put_back EXIT; trap 'exit 1' INT TERM HUP
+  echo waiting > $P
+  n=0; while ! pidof $want_pkg > /dev/null; do n=$((n + 1)); [ $n -gt 90 ] && exit 0; sleep 1; done
+  . $S; held=0; cooling=0
+  while pidof $want_pkg > /dev/null; do
+    t=$(cat $T 2> /dev/null); t=${t:-0}
+    if [ $t -ge $hot ]; then
+      if [ $held = 1 ]; then echo $omax > $D/max_freq; echo $omin > $D/min_freq; fi
+      held=0; cooling=1; echo "hot $t" > $P
+    elif [ $cooling = 1 ] && [ $t -ge $((hot - 3000)) ]; then
+      :
+    else
+      # The system puts its own limits back now and then: set them again every second.
+      echo $want_hz > $D/max_freq; echo $want_hz > $D/min_freq; echo $want_hz > $D/max_freq
+      held=1; cooling=0; echo holding > $P
+    fi
+    sleep 1
+  done ;;
+*)
+  echo "usage: sh gpulock.sh start <package> <hz> [hot] | stop | check | status"; exit 1 ;;
+esac

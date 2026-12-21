@@ -16,6 +16,7 @@ javac -source 11 -target 11 -encoding UTF-8 -Xlint:-options -cp "$JAR" -d "$out/
 "$BT/d8" --release --min-api 30 --lib "$JAR" --output "$out/build/dex" $(find "$out/build/classes" -name '*.class')
 cp "$out/build/base.apk" "$out/build/unsigned.apk"
 (cd "$out/build/dex" && zip -q -j "$out/build/unsigned.apk" classes.dex)
+(cd "$here" && zip -q "$out/build/unsigned.apk" assets/*)
 "$BT/zipalign" -f -p 4 "$out/build/unsigned.apk" "$out/build/aligned.apk"
 if [ ! -f "$out/g2fg.jks" ]; then
    keytool -genkeypair -keystore "$out/g2fg.jks" -storepass g2fg-local -keypass g2fg-local -alias g2fg \

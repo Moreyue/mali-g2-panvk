@@ -270,7 +270,7 @@ Policy marker: biblioklept
     - 新开关 `PANVK_G2_FPS_LIMIT`、`PANVK_G2_REFRESH`、`PANVK_G2_ANISO`，说明见 [KNOBS.md](KNOBS.md)。
     - 共享文件夹：白名单加了这 6 个开关，现在共 8 个。新增 `all.conf`，对所有游戏生效；先读 `<包名>.conf`，先读到的值生效。
     - 状态回写：建实例时写 `<包名>.status`，内容是驱动版本、是否带 LSFG、从文件读到和跳过的设置。补帧或浮层接管的交换链之后每 5 秒再写一次，加上游戏帧率、屏幕帧率、生成一帧的 GPU 时间和刷新率。写在单独的线程里，先写 `.tmp` 再改名。游戏没有「所有文件访问」时，第一次写失败后就不再写。
-    - **GPU 占用读不到**：`/sys/class/devfreq/gpufreq_core/cur_freq` 和 `dynamic/util` 的 SELinux 标签是 `sysfs`。普通应用（`untrusted_app`）读会被拒，在 APP 里试过：`avc: denied { read } … tcontext=u:object_r:sysfs:s0`。游戏进程也一样。驱动里还能走 kbase 的性能计数器接口，但树里没有现成代码，这次没做。浮层里“生成一帧的 GPU 时间”是用时间戳量的，不是占用率。
+    - **不用 root 读不到 GPU 占用**：`/sys/class/devfreq/gpufreq_core/cur_freq` 和 `dynamic/util` 的 SELinux 标签是 `sysfs`。普通应用（`untrusted_app`）读会被拒，在 APP 里试过：`avc: denied { read } … tcontext=u:object_r:sysfs:s0`。游戏进程也一样。驱动里还能走 kbase 的性能计数器接口，但树里没有现成代码，这次没做。浮层里“生成一帧的 GPU 时间”是用时间戳量的，不是占用率。
 23. **浮层的开销和画面**（chain405，exp289）。条件：TOTK 监视堡站着，GPU 锁 979.2 MHz，DDR 2750，LSFG 运动搜索 25%。
 
     | 运行 | 游戏 fps | 屏幕（SurfaceFlinger） | 生成一帧 GPU |
@@ -313,4 +313,58 @@ Policy marker: biblioklept
       - “全部恢复默认”删掉了 conf。
       - “所有游戏”设浮层“帧率”，写出 `all.conf`；§26 之后恢复默认，文件删掉了。
     - 上次运行一行（chain407 之后）：“18 分钟前，游戏 30.0 fps，屏幕 60.0 fps，生成一帧 驱动补帧 3.32 ms，120 Hz；驱动 1ad6cfa9e0（带 LSFG），读到 补帧 3、限帧 30”。版本号是构建时的提交，同一个提交上打补丁出的 exp289–291 显示的一样。
-    - APP 里写明了 GPU 占用为什么没有。一次生成多帧没有放进 APP（§22 之后的“还没做”）。
+    - APP 里写明了 GPU 占用为什么没有（不用 root 读不到；0.3 起有 root 时在 APP 里显示，§31）。一次生成多帧没有放进 APP（§22 之后的“还没做”）。
+
+### 2.70 2026-12-20（续）APP 0.3：GPU 锁频和 GPU 负载（要 root），只开限帧的验证
+
+用户问 APP 里能不能锁 GPU 频率。补帧、浮层、限帧这些设置照旧不用 root；锁频和看 GPU 负载要 root，是可选的。
+
+28. **各向异性过滤看不出差别**（截图对比，没有另跑链）。chain405 b 轮（不开各向异性，第 104 秒）和 chain406 a 轮（`ANISO=16`，第 100 秒）是同一个站位，肉眼看不出差别，整图梯度能量 7.52 / 7.51。日志说明开关生效了（§24），但监视堡这个视角里看不出效果。没有查原因：可能是游戏自己的采样器已经带各向异性，也可能是这些贴图不走三线性。b 轮开着 LSFG 和浮层，截到的可能是生成帧。截图已删，对比图留在本地 `tools/work/af-compare.png`。
+29. **只开限帧**（chain408 a，exp292，系统调频，`FRAMEGEN=0`、`FPS_LIMIT=30`，不开浮层）。日志是 `left as it is`：交换链没有被接管，走直通分支。
+    - 游戏 30.00 fps（最低 30.00），GPU 平均 920 MHz。
+    - SurfaceFlinger 共 1199 帧，间隔全部是 33 ms，掉帧 0。
+    - 状态文件里只有驱动版本和读到的设置，没有帧率：直通时驱动不数帧。
+    - 版本号 `git-281aadaa1f`，exp292 是对的。
+30. **GPU 锁频脚本**（`tools/g2fg-app/assets/gpulock.sh`，APP 用 root 跑）。
+    - 用法：`start <包名> <频率> [温度阈值]`、`stop`、`check`、`status`。
+    - 只锁 GPU 核心的时钟（`gpufreq_core`），频率只能选 `available_frequencies` 里的值。
+    - 开锁前先记下系统原来的 min / max。游戏在跑时，每秒把 max、min、max 依次写成目标频率，因为系统会把自己的限制写回来。
+    - 板温（`thermal_message/board_sensor_temp`）到 42 °C 时放开，降到 39 °C 再锁。小米从 43.5 °C 起限帧。
+    - 写回原来的 min / max 的时机：游戏退出、`stop`、锁的进程被杀之后下一次 `check`。
+    - 状态文件：`/data/local/tmp/g2fg-gpulock.state` 和 `.phase`。
+    - 在 adb 的 root shell 里测，目标是 Settings，锁 412.8 MHz：
+      - 先“等游戏启动”，Settings 起来后转入保持，cur、min、max 都是 412.8 MHz。
+      - 强停 Settings 后 min / max 回到 119.37 / 1593.6 MHz。
+      - 温度阈值设成当前板温减 1 °C 时，状态是 `hot 32080`，不锁。
+      - `stop` 能解锁。
+      - 保持中用 `kill -9` 杀掉锁的进程，min = max = 412.8 留了下来，`check` 写回了原值。
+      - 系统自己也会改下限：打开 Settings 时启动加速把 min 临时抬到 748.8 MHz，之后自己回到 119.37。
+    - chain408 b（exp292，系统调频，游戏启动前开锁 748.8 MHz，conf 里只有 `HUD=1`）。conf 里没写补帧，用的是 TOTKDroid 里的默认模式 3。
+      - 采样的 19 次 GPU 频率全是 748.8 MHz。
+      - 游戏 27.49 fps（最低 27.10），屏幕 55.2，生成一帧 3.51 ms。另一条链 chain400 的同一场景，系统调频、模式 3 是 43.4 fps、1.89 ms。
+      - 没开限帧，present 间隔不匀：8 ms 821 帧，25 ms 348 帧，33 ms 538 帧，其余散在别的间隔；掉帧 265。
+      - 游戏退出后锁的状态是 none，min / max 回到 119.37 / 1593.6，状态文件已删，dmesg 无报错。
+    - chain405 加了 `LOCK=<标签>:<频率>`，那一轮用这个脚本锁频。APP 的锁开着时链脚本不跑。
+31. **APP 0.3**（`tools/g2fg-app`）。
+    - 新增一栏“GPU 频率（要 root）”，有两个按钮：“检查 root / 刷新”和“解除锁频”。有 root 时显示：
+      - GPU 当前频率；
+      - 负载（`dynamic/util`，按当前频率算）；
+      - 系统给的范围和板温；
+      - 锁的状态。
+
+      没有 root 时只显示说明。
+    - 每个游戏的设置里多了“GPU 锁频”：“不锁”或 `available_frequencies` 里的一个频率，检查过 root 之后才有频率可选。
+      - 这个设置存在 APP 自己那里，不写进 conf，驱动不管。
+      - 在 APP 里点这个游戏的“启动游戏”时，APP 先用 root 在后台（`setsid`）开锁，再启动游戏。
+      - 打开 APP 时先跑一次 `check`，清掉上次被杀后留下的锁。
+    - 说明文字写了三点：
+      - 锁在比系统给的更高的频率上会更热。
+      - LOR 被系统限在 979.2 MHz，锁 1593.6 MHz 时约 33 秒后会被小米的过热保护限到 60 帧（§1）。
+      - TOTK 在系统调频下已经到 1593.6 MHz，锁高没用，锁低可以省电。
+    - 平板上实测时，APP 没有 root。给不给 root 由用户决定，没有替用户在 KernelSU 里授权。
+      - 主界面的 GPU 一栏显示没有 root 时的说明。
+      - 点“检查 root”后显示“没有 root：在 KernelSU 管理器里允许「G2 补帧」使用 root 后再点「检查 root」”，没有卡住，也没有崩。
+      - TOTKDroid 的设置里，GPU 锁频只有“不锁”和提示。
+      - “启动游戏”按钮在。
+    - APP 用 root 跑脚本的那几条路径（`su -c`、带锁启动游戏、显示负载）没有在 APP 里跑过，只在 adb 的 root shell 里跑过脚本本身。
+    - exp292（`5d7b25288238a7202c7406c1ffe90d49`，带 LSFG）是在 HEAD 281aada 上重编的，代码和 exp291 一样，版本号是对的；exp291 显示的是 1ad6cfa。

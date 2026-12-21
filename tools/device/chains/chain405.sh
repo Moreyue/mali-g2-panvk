@@ -3,6 +3,7 @@
 # "<label> <hz|gov> <shots> <conf lines separated by ;>"; each run writes com.totkrecompandroid.conf in the shared
 # folder as the G2 补帧 app does (a fifth word: another driver tag for that run) (the one there before comes back at the end), screenshots go to $C/shots for a look at
 # the overlay. After each run: the driver's lines, SurfaceFlinger's frame rate for the game and the status file.
+# LOCK=<label>:<hz> holds the GPU core clock for that run with the app's gpulock.sh (copy it next to this script).
 # usage: sh chain405.sh <tag from exp289 on> [chain number for the output folder, default 405]
 R=/data/local/tmp/mali-g2; N=${2:-405}; C=$R/sgtotk/c$N; S=/storage/emulated/0/panvk; F=$S/com.totkrecompandroid.conf
 E=/storage/emulated/0/Android/data/com.totkrecompandroid/files
@@ -11,10 +12,11 @@ if pgrep -f 'lorbench|totkab|totkbench' > /dev/null || pidof io.github.freefrank
 [ -e $E/panvk.conf ] && { echo "panvk.conf in the game's folder, stop"; echo CHAIN${N}_DONE; exit 7; }
 for p in framegen hud fps.limit refresh aniso lsfg.flow; do [ -z "$(getprop debug.mesa.panvk.g2.$p)" ] || { echo "debug.mesa.panvk.g2.$p is set, stop"; echo CHAIN${N}_DONE; exit 8; }; done
 [ -e $S/all.conf ] && { echo "all.conf in $S, stop"; echo CHAIN${N}_DONE; exit 7; }
+[ -s /data/local/tmp/g2fg-gpulock.state ] && { echo "a GPU clock lock from the app is on, stop"; echo CHAIN${N}_DONE; exit 9; }
 T0=$(cut -d. -f1 /proc/uptime); mkdir -p $C/shots
 [ -e $F ] && cp $F $C/conf-before
 faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
-restore() { timeout 30 am force-stop com.totkrecompandroid; dumpsys SurfaceFlinger --timestats -disable > /dev/null; rm -f $C/*.png
+restore() { timeout 30 am force-stop com.totkrecompandroid; [ -n "$LOCK" ] && sh $R/gpulock.sh stop > /dev/null 2>&1; dumpsys SurfaceFlinger --timestats -disable > /dev/null; rm -f $C/*.png
   if [ -e $C/conf-before ]; then cp $C/conf-before $F; else rm -f $F; fi
   echo "dmesg $(faults)"; echo CHAIN${N}_DONE; }
 trap restore EXIT; trap 'exit 4' INT TERM HUP
@@ -27,8 +29,11 @@ run() { l=$1; hz=$2; rt=${5:-$tag}; shots=$(echo "$3" | tr , " "); [ "$shots" = 
   t=$(date '+%m-%d %H:%M:%S.000')
   # REC=<label>:<second>: 3 s of screen recording at half size from that second, for the overlay on every frame.
   case "$REC" in $l:*) ( sleep ${REC#*:}; screenrecord --size 1704x1136 --bit-rate 20000000 --time-limit 3 $C/shots/$l.mp4 ) & ;; esac
+  # LOCK=<label>:<hz>: the app's GPU clock lock (gpulock.sh next to this script, as root) for that run, started before the game.
+  case "$LOCK" in $l:*) sh $R/gpulock.sh start com.totkrecompandroid ${LOCK#*:} > $C/$l-lock.txt 2>&1 & ;; esac
   SHOTS="$shots" sh $R/totkworld.sh $hz $l $rt $C LARECOMP_SAVE_DIR=save-out-base 2> /dev/null | grep -E 'fps_mean|clk|WATCHDOG'
   wait
+  case "$LOCK" in $l:*) echo "$l after the game: lock $(sh $R/gpulock.sh status | cut -d'|' -f1,4,5), state file $([ -e /data/local/tmp/g2fg-gpulock.state ] && echo left || echo gone)" ;; esac
   for s in $shots; do [ -e $C/$l-$s.png ] && mv $C/$l-$s.png $C/shots/; done
   logcat -d -T "$t" 2> /dev/null | grep -E 'panvk(:| framegen| lsfg| hud)' | sed 's/^.*MESA *: //' > $C/$l-fg.txt
   grep -E ' from /|left alone|hud|overlay|anisotropic|asked for|LSFG|swapchain [0-9]' $C/$l-fg.txt | sort | uniq -c | sort -rn | head -10
