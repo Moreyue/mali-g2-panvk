@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # The app's GPU clock lock (gpulock.sh) with a fake board temperature, to see what the hot branch writes while a game
 # runs and what the system writes back. First the game alone for the system's own limits, then the lock: held, hot,
-# cool again, game stopped. As root; refuses while a game or a lock is running.
+# cool again, Home (away), back in front, game stopped. As root; refuses while a game or a lock is running.
 # usage: sh gpulocktest.sh <gpulock.sh> <package> <hz>
 G=${1:?gpulock.sh}; P=${2:?package}; HZ=${3:?hz}; D=/sys/class/devfreq/gpufreq_core
 F=/data/local/tmp/gl-fake-temp; X=/data/local/tmp/gl-test.sh; PH=/data/local/tmp/g2fg-gpulock.phase
@@ -19,6 +19,8 @@ start_game; for i in $(seq 1 12); do sleep 1; show "held$i"; done
 echo 50000 > $F; for i in $(seq 1 10); do sleep 1; show "hot$i"; done
 echo 40000 > $F; for i in 1 2 3; do sleep 1; show "cooling$i"; done
 echo 30000 > $F; for i in 1 2 3; do sleep 1; show "cool$i"; done
+input keyevent KEYCODE_HOME; for i in 1 2 3 4 5; do sleep 1; show "home$i"; done
+start_game; for i in 1 2 3; do sleep 1; show "back$i"; done
 am force-stop $P; for i in 1 2 3 4; do sleep 1; show "exit$i"; done
 echo "state file $([ -e /data/local/tmp/g2fg-gpulock.state ] && echo left || echo gone)"
 rm -f $X $F

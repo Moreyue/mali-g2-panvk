@@ -328,7 +328,8 @@ Policy marker: biblioklept
 30. **GPU 锁频脚本**（`tools/g2fg-app/assets/gpulock.sh`，APP 用 root 跑）。
     - 用法：`start <包名> <频率> [温度阈值]`、`stop`、`check`、`status`。
     - 只锁 GPU 核心的时钟（`gpufreq_core`），频率只能选 `available_frequencies` 里的值。
-    - 开锁前先记下系统原来的 min / max。游戏在跑时，每秒把 max、min、max 依次写成目标频率，因为系统会把自己的限制写回来。
+    - 开锁前先记下系统原来的 min / max。游戏在前台时，每秒把 max、min、max 依次写成目标频率，因为系统会把自己的限制写回来。
+    - 只在游戏在前台时锁：游戏的某个进程在 `top-app` cpuset 里。按 Home 后游戏进程还在（`oom_score_adj` 0 → 410，cpuset 变成 `background`），这时写回原来的 min / max，状态是 `away`，回到前台再锁。
     - 板温（`thermal_message/board_sensor_temp`）到 42 °C 时把下限还给系统，上限不超过锁的频率（锁低是为了省电，过热时不该反而放高）；降到 39 °C 再锁。过热期间每秒看一次上限，系统改高了就压回去，系统自己改低的不动。小米从 43.5 °C 起限帧。
     - 写上下限的顺序是先下限、再上限、再下限，新上限低于当前下限时也写得进去。
     - 写回原来的 min / max 的时机：游戏退出、`stop`、锁的进程被杀之后下一次 `check`。
@@ -351,10 +352,11 @@ Policy marker: biblioklept
       - 修改前的脚本过热时写回开游戏前的上限，锁低频时反而把上限放高。改成上面的做法：只放开下限，上限取锁的频率和原来上限里小的那个。
       - Settings，锁 412.8 MHz，用的是修改后的脚本。保持时 412.8 / 412.8。过热时 min 119.37、max 412.8，测了 10 秒，系统没有改回。没降到 39 °C 时一直放开，降下来后再锁。退出后回到 119.37 / 1593.6，状态文件已删。
     - 按 APP 的写法从 adb 的 `su -c` 跑：`setsid sh …/files/gpulock.sh start … > 日志 2>&1 < /dev/null &` 22 ms 就返回。紧接着启动 Settings，记下的 omin 是 119.37，没有被启动加速抬高；锁保持在 412.8，退出后还原，日志是空的。APP 解出来的那份脚本（`/data/user/0/io.github.freefrank.g2fg/files/gpulock.sh`）在 root shell 里跑 `status` 正常。
-    - **锁的进程要离开 APP 的 cgroup**。KernelSU 的 su 是在原进程里提权的，从 APP 起的锁留在 APP 的 cgroup（`/sys/fs/cgroup/apps/uid_<uid>/pid_<pid>`）里。最坏情况测试：从 root shell 把锁放进 APP 的 cgroup，再打开 Settings 把 APP 切到后台。
+    - **锁的进程要离开 APP 的 cgroup**。从 APP 起的 su 可能留在 APP 的 cgroup（`/sys/fs/cgroup/apps/uid_<uid>/pid_<pid>`）里；APP 没有 root，没有实际看到，下面的修改两种情况都管。最坏情况测试（`tools/device/gpulockcg.sh`）：从 root shell 把锁放进 APP 的 cgroup，再打开 Settings 把 APP 切到后台。
       - 修改前：约 10 秒后 APP 的 cgroup 冻结（`cgroup.events` 里 `frozen 1`），锁也跟着冻住。强停 APP 时锁被一起杀掉，trap 没机会执行，上限停在 412.8；之后系统自己把下限改回了 119.37，上限一直到下一次 `check` 才回到 1593.6。
       - 修改：`start` 一开始把自己写进根 cgroup 的 `cgroup.procs`，确认 `/proc/$$/cgroup` 是 `0::/`，不是就不锁。
-      - 修改后：锁在 `0::/`。APP 冻结 30 秒、再被强停之后，锁还在跑；Settings 一退就写回 119.37 / 1593.6，状态文件已删。
+      - 修改后：锁在 `0::/`。APP 冻结 30 秒、再被强停之后，锁还在跑；Settings 一退就写回 119.37 / 1593.6，状态文件已删。加了前台判断后用 `gpulockcg.sh` 重跑，结果一样。
+    - **按 Home 后锁还按着**（修改前）：锁 Settings 412.8 MHz，按 Home 后 28 秒里 Settings 的进程一直在，min / max 一直是 412.8，桌面也跑在这个频率上。加了前台判断后（`gpulocktest.sh` 的最后几步，用 APP 解出来的那份脚本）：按 Home 后状态是 `away`，min / max 回到 119.37 / 1593.6（第 1 秒桌面的启动加速把 min 抬到 460.8，下一秒系统自己放回）；再打开 Settings 又锁回 412.8；退出后还原，状态文件已删。
     - chain405 加了 `LOCK=<标签>:<频率>`，那一轮用这个脚本锁频。APP 的锁开着时链脚本不跑。
 31. **APP 0.3**（`tools/g2fg-app`）。
     - 新增一栏“GPU 频率（要 root）”，有两个按钮：“检查 root / 刷新”和“解除锁频”。有 root 时显示：

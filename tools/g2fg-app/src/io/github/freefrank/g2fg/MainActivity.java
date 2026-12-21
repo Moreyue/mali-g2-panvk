@@ -171,7 +171,7 @@ public class MainActivity extends Activity {
         }).start());
         gpuButtons.addView(unlock);
         root.addView(gpuButtons);
-        root.addView(text("锁频只在从这里点「启动游戏」时生效：游戏一退出就放开；板温到 " + HOT / 1000 + " °C 时放开下限"
+        root.addView(text("锁频只在从这里点「启动游戏」时生效，而且只在游戏在前台时锁：回到桌面、切到别的应用或游戏退出时放开；板温到 " + HOT / 1000 + " °C 时放开下限"
                 + "（上限不会超过锁的频率，锁低时照样省电），降到 " + (HOT - 3000) / 1000 + " °C 再锁。锁在比系统给的更高的频率上会更热，小米到 43.5 °C 会把游戏限到 60 帧。"
                 + "LOR 被系统限在 979 MHz，锁 1593 MHz 时大约 33 秒后就会被限到 60。TOTK 在系统调频下已经跑到 1593 MHz，"
                 + "锁高没有用；锁低可以省电。", 13, false));
@@ -264,7 +264,8 @@ public class MainActivity extends Activity {
                     String phase = lock.length >= 4 ? lock[3] : "";
                     s.append("\n锁频：").append(label(lock[1])).append(" ").append(mhz(lock[2])).append(" MHz，")
                             .append(phase.equals("holding") ? "正在锁" : phase.equals("waiting") ? "等游戏启动"
-                                    : phase.equals("hot") ? "太热，已放开" : phase);
+                                    : phase.equals("hot") ? "太热，已放开"
+                                    : phase.equals("away") ? "游戏不在前台，已放开" : phase);
                 } else {
                     s.append("\n锁频：没有");
                 }
@@ -294,7 +295,7 @@ public class MainActivity extends Activity {
             String r = su("setsid sh " + script() + " start " + pkg + " " + hz + " " + HOT + " > " + LOCK_LOG
                     + " 2>&1 < /dev/null &");
             runOnUiThread(() -> {
-                toast(r == null ? "没有 root，这次不锁频" : "GPU 锁在 " + hz / 1000000 + " MHz，游戏退出后放开");
+                toast(r == null ? "没有 root，这次不锁频" : "已请求把 GPU 锁在 " + hz / 1000000 + " MHz，游戏在前台时生效");
                 startActivity(i);
             });
         }).start();

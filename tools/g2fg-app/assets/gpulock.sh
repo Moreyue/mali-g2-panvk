@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# G2 补帧's GPU clock lock, run as root (KernelSU) by the app. Holds gpufreq_core at one frequency while a game runs,
-# gives the floor back while the board is hot (Xiaomi caps the frame rate from 43.5 C on; a lock below the system's
+# G2 补帧's GPU clock lock, run as root (KernelSU) by the app. Holds gpufreq_core at one frequency while a game is in
+# front (the system's limits while it is away: home screen, another app), gives the floor back while the board is hot (Xiaomi caps the frame rate from 43.5 C on; a lock below the system's
 # ceiling keeps that lower ceiling then) and puts the system's limits back when the game exits, on stop, or on the next
 # check after the lock's process was killed. Only the GPU core clock's min and max: the system's own frequency filter
 # for games in Game Turbo (SchedGenius, LOR's 979.2 MHz) is not in them: a lock above it still holds while held (LOR ran
@@ -21,6 +21,8 @@ put_back() {
   [ -n "$omin" ] && [ -n "$omax" ] && limits $omin $omax
   rm -f $S $P
 }
+# The game is in front: one of its processes in the top-app cpuset (background after Home, oom_score_adj 0 -> 410).
+in_front() { for q in $(pidof $want_pkg); do grep -q 'cpuset:/top-app$' /proc/$q/cgroup 2> /dev/null && return 0; done; return 1; }
 # The lock's process is still there (and is a lock, not a pid used again).
 alive() {
   [ -s $S ] || return 1
@@ -42,8 +44,9 @@ status)
 start)
   want_pkg=${2:?package}; want_hz=${3:?hz}; hot=${4:-42000}
   case " $(cat $D/available_frequencies) " in *" $want_hz "*) ;; *) echo "no such frequency $want_hz"; exit 2 ;; esac
-  # Out of the app's cgroup first (KernelSU's su stays in the app's process tree): Android freezes a cached app's
-  # cgroup and kills everything in it when the app is stopped, which would leave the clock held. No lock otherwise.
+  # Out of the app's cgroup first (su started by the app may stay in it; not seen, the move covers both): Android
+  # freezes a cached app's cgroup and kills everything in it when the app is stopped, which would leave the clock held.
+  # No lock otherwise.
   echo $$ > /sys/fs/cgroup/cgroup.procs 2> /dev/null
   grep -q '^0::/$' /proc/$$/cgroup || { echo "could not leave the app's cgroup: $(grep '^0::' /proc/$$/cgroup)"; exit 3; }
   # One lock at a time: a new one replaces the old, after the old one has put its limits back.
@@ -55,20 +58,24 @@ start)
   trap put_back EXIT; trap 'exit 1' INT TERM HUP
   echo waiting > $P
   n=0; while ! pidof $want_pkg > /dev/null; do n=$((n + 1)); [ $n -gt 90 ] && exit 0; sleep 1; done
-  . $S; held=0; cooling=0
+  . $S; held=0; cooling=0; mine=0
   # While hot: the system's floor, and a ceiling never above the lock (a low lock is there to save power).
   cap=$omax; [ $want_hz -lt $cap ] && cap=$want_hz; flo=$omin; [ $cap -lt $flo ] && flo=$cap
   while pidof $want_pkg > /dev/null; do
     t=$(cat $T 2> /dev/null); t=${t:-0}
-    if [ $t -ge $hot ] || { [ $cooling = 1 ] && [ $t -ge $((hot - 3000)) ]; }; then
+    if ! in_front; then
+      # Away from the game (home screen, another app, the game still cached): the system's limits until it is back.
+      [ $mine = 1 ] && limits $omin $omax
+      held=0; mine=0; echo away > $P
+    elif [ $t -ge $hot ] || { [ $cooling = 1 ] && [ $t -ge $((hot - 3000)) ]; }; then
       if [ $held = 1 ]; then limits $flo $cap; fi
       # The system may put a higher ceiling back later: keep it down (a lower one the system sets stays).
-      [ $(cat $D/max_freq) -gt $cap ] && echo $cap > $D/max_freq
+      [ $(cat $D/max_freq) -gt $cap ] && { echo $cap > $D/max_freq; mine=1; }
       held=0; cooling=1; echo "hot $t" > $P
     else
       # The system puts its own limits back now and then: set them again every second.
       echo $want_hz > $D/max_freq; echo $want_hz > $D/min_freq; echo $want_hz > $D/max_freq
-      held=1; cooling=0; echo holding > $P
+      held=1; mine=1; cooling=0; echo holding > $P
     fi
     sleep 1
   done ;;
