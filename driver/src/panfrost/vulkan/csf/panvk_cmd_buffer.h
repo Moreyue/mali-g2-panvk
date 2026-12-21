@@ -627,6 +627,10 @@ struct g2_track {
    uint32_t early_r_draws;
    struct g2_ranges early_r;
    struct g2_ranges w[PANVK_SUBQUEUE_COUNT][2], a[PANVK_SUBQUEUE_COUNT][2];
+   /* Bit 11: fragment work the compute subqueue has not waited for, what it wrote (cw) and all it
+    * touched (ca), render pass attachments included: [0] up to the sync point the deferred wait
+    * of the compute subqueue on it stands for, [1] since. */
+   struct g2_ranges cw[2], ca[2];
 };
 
 struct panvk_cmd_buffer {
@@ -825,6 +829,8 @@ struct panvk_cmd_buffer {
       uint8_t g2_xfer_dst;
       /* PANVK_G2_VT_TRACK: the memory the transfer command being recorded writes and reads. */
       bool g2_xfer_known;
+      /* g2_xfer_w/r only cover buffer memory: no image takes part. */
+      bool g2_xfer_bufonly;
       uint64_t g2_xfer_w[2], g2_xfer_r[2];
       struct g2_track g2_track;
       uint8_t g2_meta_compute;

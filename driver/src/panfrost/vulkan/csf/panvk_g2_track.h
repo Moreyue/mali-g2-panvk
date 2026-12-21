@@ -348,11 +348,15 @@ g2_track_attachment(struct g2_track *t, const struct vk_image *vk)
    for (uint32_t p = 0; p < img->plane_count; p++) {
       const struct pan_image_layout *layout = &img->planes[p].plane.layout;
       const uint64_t base = img->planes[p].plane.base;
+      const uint64_t end = base + layout->slices[0].offset_B + layout->data_size_B;
 
-      if (!base || img->sparse.device_address)
-         w->all = true;
-      else
-         g2_ranges_add(w, base, base + layout->slices[0].offset_B + layout->data_size_B);
+      if (!base || img->sparse.device_address) {
+         w->all = t->cw[1].all = t->ca[1].all = true;
+      } else {
+         g2_ranges_add(w, base, end);
+         g2_ranges_add(&t->cw[1], base, end);
+         g2_ranges_add(&t->ca[1], base, end);
+      }
    }
 }
 
@@ -360,6 +364,49 @@ static inline void
 g2_track_unknown(struct g2_track *t, unsigned x)
 {
    t->w[x][1].all = t->a[x][1].all = true;
+   if (x == PANVK_SUBQUEUE_FRAGMENT)
+      t->cw[1].all = t->ca[1].all = true;
+}
+
+/* Bit 11: the compute subqueue defers a wait on the fragment subqueue up to where that stands now,
+ * so all fragment work so far counts. */
+static inline void
+g2_track_cf_defer(struct g2_track *t)
+{
+   g2_ranges_merge(&t->cw[0], &t->cw[1]);
+   g2_ranges_merge(&t->ca[0], &t->ca[1]);
+   g2_ranges_clear(&t->cw[1]);
+   g2_ranges_clear(&t->ca[1]);
+}
+
+/* Bit 11: the compute subqueue waits for the fragment work in [0]. */
+static inline void
+g2_track_cf_waited(struct g2_track *t)
+{
+   g2_ranges_clear(&t->cw[0]);
+   g2_ranges_clear(&t->ca[0]);
+}
+
+/* Bit 11: whether a copy that writes [w0, w1) and reads [r0, r1) can go ahead of the fragment
+ * work the compute subqueue has not waited for. */
+static inline bool
+g2_track_cf_clear(const struct g2_track *t, const uint64_t *w, const uint64_t *r)
+{
+   return !g2_ranges_hit(&t->ca[0], w[0], w[1]) && !g2_ranges_hit(&t->cw[0], r[0], r[1]);
+}
+
+/* Bit 11: the vertex/tiler subqueue waits for the subqueues in mask only; what it still defers
+ * stays listed. Slot 0 (render pass writes) goes with the fragment subqueue. */
+static inline void
+g2_track_settle_some(struct g2_track *t, uint32_t mask)
+{
+   t->pend &= ~mask;
+   for (uint32_t x = 0; x < PANVK_SUBQUEUE_COUNT; x++) {
+      if (!(mask & BITFIELD_BIT(x ? x : PANVK_SUBQUEUE_FRAGMENT)))
+         continue;
+      g2_ranges_clear(&t->w[x][0]);
+      g2_ranges_clear(&t->a[x][0]);
+   }
 }
 
 #endif

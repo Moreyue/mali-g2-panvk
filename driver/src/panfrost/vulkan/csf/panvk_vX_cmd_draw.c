@@ -5603,13 +5603,15 @@ g2_track_draw_needs(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_inf
    return PANVK_G2_TRACK_NONE;
 }
 
-static bool
+/* Returns the subqueues the vertex/tiler subqueue has to wait for before the draw: 0, all of them
+ * (~0), or with bit 11 the compute subqueue alone when only what it wrote is in the way. */
+static uint32_t
 g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw,
               const struct panvk_shader_variant *vs, const struct panvk_shader *fs)
 {
    struct g2_track *t = &cmdbuf->state.g2_track;
-
-   bool wait = false;
+   const unsigned opts = panvk_per_arch(g2_vt_track)();
+   uint32_t need = 0;
 
    for (uint32_t x = 0; t->pend && x < PANVK_SUBQUEUE_COUNT; x++) {
       const enum panvk_g2_track_why why = g2_track_draw_needs(cmdbuf, draw, vs, fs, x);
@@ -5621,21 +5623,33 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
       /* Images written by render passes count with the fragment subqueue. */
       panvk_g2_rec_stat((x == PANVK_SUBQUEUE_COMPUTE ? PANVK_G2_REC_TRACK_C
                                                      : PANVK_G2_REC_TRACK_F) + why);
-      wait = true;
+      need |= x == PANVK_SUBQUEUE_COMPUTE ? BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE) : ~0u;
    }
-   if (wait)
+   /* Bit 11: a wait on the compute subqueue alone leaves a deferred one on the fragment subqueue
+    * for a later draw. The fragment work stays listed; what the compute work waited for in
+    * between only makes those lists larger than needed. */
+   if (need == BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE) && (opts & 2048)) {
+      g2_track_settle_some(t, need);
+      panvk_g2_rec_stat(PANVK_G2_REC_CF_VT_COMPUTE);
+   } else if (need) {
+      need = ~0u;
       g2_track_settle(t);
-   /* The wait, if any, comes before the draw and is for everything still pending. */
-   if (t->open & ~(wait ? cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_VERTEX_TILER] : 0)) {
+   }
+   /* The wait, if any, comes before the draw and is for everything still pending in need. */
+   if (t->open & ~(cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_VERTEX_TILER] & need)) {
       g2_track_early(to_panvk_device(cmdbuf->vk.base.device), t, &cmdbuf->state.gfx.desc_state,
                      &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem, vs->info.reads_images);
-      if (panvk_per_arch(g2_vt_track)() & 1024)
+      if (opts & 1024)
          g2_track_early_reads(cmdbuf, draw, fs);
    }
 
-   if (fs)
+   if (fs) {
       g2_track_add_shader(&t->w[PANVK_SUBQUEUE_FRAGMENT][1], &t->a[PANVK_SUBQUEUE_FRAGMENT][1],
                           &cmdbuf->state.gfx.desc_state, &fs->desc_info.g2_mem);
+      if (opts & 2048)
+         g2_track_add_shader(&t->cw[1], &t->ca[1], &cmdbuf->state.gfx.desc_state,
+                             &fs->desc_info.g2_mem);
+   }
    if (fs && panvk_g2_diagnostics) {
       /* Every 256th buffer a fragment shader writes (trackfsw lines), with the shader and how
        * many fragment-shaded draws came before it. */
@@ -5657,7 +5671,7 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
                            (uintptr_t)fs, d);
       }
    }
-   return wait;
+   return need;
 }
 
 static void
@@ -5792,7 +5806,8 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
       const bool vt_images = vs->info.reads_images && !(follow & 16);
 
       const unsigned track = panvk_per_arch(g2_vt_track)();
-      const bool track_wait = track && g2_track_draw(cmdbuf, &draw, vs, get_fs(cmdbuf));
+      const uint32_t track_need = track ? g2_track_draw(cmdbuf, &draw, vs, get_fs(cmdbuf)) : 0;
+      const bool track_wait = track_need != 0;
 
       if (lazy->mask[PANVK_SUBQUEUE_VERTEX_TILER] &&
           ((track & 2) ? track_wait
@@ -5811,7 +5826,8 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
                                : lazy->fs_global_before ? 2 : 3));
          }
          lazy->keep_clean = vt_images || cmdbuf->state.cond_render.enabled;
-         panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER, 0,
+         panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER,
+                                                (track & 2) ? ~track_need : 0,
                                                 PANVK_G2_LAZY_SITE_DRAW);
          lazy->keep_clean = false;
       }
@@ -7699,6 +7715,9 @@ panvk_per_arch(cmd_draw_fullscreen)(struct vk_command_buffer *cmd,
       if (fs)
          g2_track_add_shader(&t->w[PANVK_SUBQUEUE_FRAGMENT][1], &t->a[PANVK_SUBQUEUE_FRAGMENT][1],
                              &cmdbuf->state.gfx.desc_state, &fs_desc_info->g2_mem);
+      if (fs && (panvk_per_arch(g2_vt_track)() & 2048))
+         g2_track_add_shader(&t->cw[1], &t->ca[1], &cmdbuf->state.gfx.desc_state,
+                             &fs_desc_info->g2_mem);
    }
 #endif
    struct cs_builder *b =

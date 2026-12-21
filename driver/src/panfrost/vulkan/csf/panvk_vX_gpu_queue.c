@@ -1671,6 +1671,12 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                         rec[PANVK_G2_REC_TRACK_PASS] / secs, rec[PANVK_G2_REC_TRACK_CUNK_META] / secs,
                         rec[PANVK_G2_REC_TRACK_CUNK_OTHER] / secs);
       }
+      panvk_g2_trace("recstat cftrack per_s skip=%.0f over_w=%.0f over_r=%.0f not_buf=%.0f "
+                     "handed=%.0f sig_emit=%.0f vt_compute=%.0f",
+                     rec[PANVK_G2_REC_CF_SKIP] / secs, rec[PANVK_G2_REC_CF_OVER_W] / secs,
+                     rec[PANVK_G2_REC_CF_OVER_R] / secs, rec[PANVK_G2_REC_CF_NOT_BUF] / secs,
+                     rec[PANVK_G2_REC_CF_HANDED] / secs, rec[PANVK_G2_REC_CF_SIG_EMIT] / secs,
+                     rec[PANVK_G2_REC_CF_VT_COMPUTE] / secs);
       panvk_g2_trace("bufwstat per_s widen=%.0f/%.0f dispatch=%.0f draw=%.0f draw_writes=%.0f "
                      "noatest=%.0f/a2c%.0f/late%.0f nofs=%.0f/new%.0f clrmerge=%.0f ubobufs=%u/stor%u",
                      rec[PANVK_G2_REC_WIDEN_ELIG] / secs, rec[PANVK_G2_REC_WIDEN_APPLIED] / secs,

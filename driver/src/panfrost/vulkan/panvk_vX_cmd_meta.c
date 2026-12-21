@@ -644,11 +644,12 @@ g2_xfer_image(const struct panvk_image *img, uint64_t *range)
 /* What the copy recorded next writes (w) and reads (r), for g2_track_dispatch(). Without this a
  * meta dispatch counts as writing all of memory. */
 static void
-g2_xfer_set(struct panvk_cmd_buffer *cmdbuf, const uint64_t *w, const uint64_t *r)
+g2_xfer_set(struct panvk_cmd_buffer *cmdbuf, const uint64_t *w, const uint64_t *r, bool bufonly)
 {
    memcpy(cmdbuf->state.g2_xfer_w, w, sizeof(cmdbuf->state.g2_xfer_w));
    memcpy(cmdbuf->state.g2_xfer_r, r, sizeof(cmdbuf->state.g2_xfer_r));
    cmdbuf->state.g2_xfer_known = true;
+   cmdbuf->state.g2_xfer_bufonly = bufonly;
 }
 
 /* Memory ranges of the regions of a copy between memory and an image. */
@@ -673,7 +674,7 @@ g2_xfer_memory_image(struct panvk_cmd_buffer *cmdbuf, const struct panvk_image *
    uint64_t mem[2] = {UINT64_MAX, 0}, im[2] = {UINT64_MAX, 0};
 
    if (panvk_per_arch(g2_vt_track)() && g2_xfer_image(img, im) && g2_xfer_regions(info, mem))
-      g2_xfer_set(cmdbuf, to_image ? im : mem, to_image ? mem : im);
+      g2_xfer_set(cmdbuf, to_image ? im : mem, to_image ? mem : im, false);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -701,6 +702,7 @@ panvk_per_arch(CmdCopyBuffer2)(VkCommandBuffer commandBuffer,
          r[1] = MAX2(r[1], s + c->size);
       }
       cmdbuf->state.g2_xfer_known = true;
+      cmdbuf->state.g2_xfer_bufonly = true;
    }
    vk_common_CmdCopyBuffer2(commandBuffer, pCopyBufferInfo);
    cmdbuf->state.g2_xfer_known = false;
@@ -736,7 +738,7 @@ panvk_per_arch(CmdCopyMemoryKHR)(VkCommandBuffer commandBuffer,
          r[1] = MAX2(r[1], c->srcRange.address + size);
       }
       if (ok)
-         g2_xfer_set(cmdbuf, w, r);
+         g2_xfer_set(cmdbuf, w, r, true);
    }
 #endif
 
@@ -1227,12 +1229,21 @@ panvk_per_arch(CmdUpdateBuffer)(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(panvk_buffer, g2_dst, dstBuffer);
    const uint8_t g2_kind = g2_xfer_dst_kind(g2_dst);
    cmdbuf->state.g2_xfer_dst = g2_kind;
+   /* The copy inside reads staging memory of the command buffer, which no GPU work wrote. */
+   if (panvk_per_arch(g2_vt_track)()) {
+      const uint64_t w[2] = {panvk_buffer_gpu_ptr(g2_dst, dstOffset),
+                             panvk_buffer_gpu_ptr(g2_dst, dstOffset) + dataSize};
+      const uint64_t r[2] = {UINT64_MAX, 0};
+
+      g2_xfer_set(cmdbuf, w, r, true);
+   }
 #endif
    meta_compute_start(cmdbuf, &save);
    vk_meta_update_buffer(&cmdbuf->vk, &dev->meta, dstBuffer, dstOffset,
                          dataSize, pData);
    meta_compute_end(cmdbuf, &save);
 #if PAN_ARCH == 15
+   cmdbuf->state.g2_xfer_known = false;
    /* The copy inside may have gone through CmdCopyBuffer2 with the staging buffer's kind. */
    if (g2_kind == 2)
       cmdbuf->state.g2_vt_synced &= ~BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
@@ -1378,7 +1389,7 @@ panvk_per_arch(CmdCopyImage2)(VkCommandBuffer commandBuffer,
 
       if (panvk_per_arch(g2_vt_track)() && g2_xfer_image(dst_img, g2_w) &&
           g2_xfer_image(src_img, g2_r))
-         g2_xfer_set(cmdbuf, g2_w, g2_r);
+         g2_xfer_set(cmdbuf, g2_w, g2_r, false);
 #endif
       vk_meta_copy_image(&cmdbuf->vk, &dev->meta, pCopyImageInfo,
                          &src_img_props, &dst_img_props,

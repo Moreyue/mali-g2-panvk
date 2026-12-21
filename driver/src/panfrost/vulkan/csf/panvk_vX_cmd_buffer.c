@@ -1338,6 +1338,27 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
    __typeof__(cmdbuf->state.g2_lazy) *lazy = &cmdbuf->state.g2_lazy;
    const uint32_t frag_bit = BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT);
 
+   /* PANVK_G2_VT_TRACK bit 11: a buffer copy goes ahead of the fragment work the compute
+    * subqueue would wait for when it neither writes what that work touched nor reads what it
+    * wrote. The wait stays deferred, for what is recorded next. */
+   if (i == PANVK_SUBQUEUE_COMPUTE && site == PANVK_G2_LAZY_SITE_BUILDER &&
+       (lazy->mask[i] & ~keep & frag_bit) && cmdbuf->state.g2_meta_compute &&
+       (panvk_per_arch(g2_vt_track)() & 2048)) {
+      const struct g2_track *t = &cmdbuf->state.g2_track;
+      const uint64_t *w = cmdbuf->state.g2_xfer_w, *r = cmdbuf->state.g2_xfer_r;
+
+      if (!cmdbuf->state.g2_xfer_known || !cmdbuf->state.g2_xfer_bufonly) {
+         panvk_g2_rec_stat(PANVK_G2_REC_CF_NOT_BUF);
+      } else if (g2_ranges_hit(&t->ca[0], w[0], w[1])) {
+         panvk_g2_rec_stat(PANVK_G2_REC_CF_OVER_W);
+      } else if (g2_ranges_hit(&t->cw[0], r[0], r[1])) {
+         panvk_g2_rec_stat(PANVK_G2_REC_CF_OVER_R);
+      } else {
+         keep |= frag_bit;
+         panvk_g2_rec_stat(PANVK_G2_REC_CF_SKIP);
+      }
+   }
+
    if ((lazy->mask[i] & ~keep & frag_bit) && !lazy->owed_frag && !lazy->keep_clean &&
        (i == PANVK_SUBQUEUE_VERTEX_TILER || i == PANVK_SUBQUEUE_COMPUTE)) {
       const bool vt = i == PANVK_SUBQUEUE_VERTEX_TILER;
@@ -1440,6 +1461,8 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
       lazy->vt_any = (lazy->mask[i] & ~BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)) != 0;
       cmdbuf->state.g2_track.open &= ~mask;
    }
+   if (i == PANVK_SUBQUEUE_COMPUTE && (mask & frag_bit))
+      g2_track_cf_waited(&cmdbuf->state.g2_track);
    lazy->suppress = true;
 
    u_foreach_bit(j, mask) {
@@ -1536,6 +1559,8 @@ g2_defer_waits(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps *deps)
          lazy->fs_global_after = false;
       } else if (defer & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)) {
          g2_lazy_cfs_defer(lazy);
+         if (panvk_per_arch(g2_vt_track)() & 2048)
+            g2_track_cf_defer(&cmdbuf->state.g2_track);
       }
    }
 }
@@ -1690,6 +1715,8 @@ g2_quiet_defer(struct panvk_cmd_buffer *cmdbuf,
          }
       } else if (i == PANVK_SUBQUEUE_COMPUTE && x == PANVK_SUBQUEUE_FRAGMENT) {
          g2_lazy_cfs_defer(lazy);
+         if (panvk_per_arch(g2_vt_track)() & 2048)
+            g2_track_cf_defer(&cmdbuf->state.g2_track);
       }
    }
 
@@ -1728,6 +1755,50 @@ g2_quiet_record(struct panvk_cmd_buffer *cmdbuf,
 
       q->pos[j] = keep ? g2_cs_pos(&cmdbuf->state.cs[j].builder) : 0;
    }
+}
+#endif
+
+#if PAN_ARCH == 15
+/* PANVK_G2_VT_TRACK bit 11: the compute subqueue signals at a barrier with a wait on the fragment
+ * subqueue still deferred (a copy went ahead of fragment work). Whoever waits for the signal
+ * cannot count on that wait. The fragment subqueue follows its own work anyway; the vertex/tiler
+ * subqueue takes the wait over as one deferred on the fragment subqueue, which its draws emit
+ * once they touch what fragment work wrote. Returns the waits the compute subqueue keeps
+ * deferred instead of emitting them before the signal. */
+static uint32_t
+g2_cf_hand_over(struct panvk_cmd_buffer *cmdbuf, const struct panvk_cs_deps *deps,
+                const struct g2_quiet_plan *plan, bool conditional)
+{
+   __typeof__(cmdbuf->state.g2_lazy) *lazy = &cmdbuf->state.g2_lazy;
+   const uint32_t c = PANVK_SUBQUEUE_COMPUTE, f = PANVK_SUBQUEUE_FRAGMENT,
+                  vt = PANVK_SUBQUEUE_VERTEX_TILER;
+
+   if (!(lazy->mask[c] & BITFIELD_BIT(f)) ||
+       (panvk_per_arch(g2_vt_track)() & (2 | 2048)) != (2 | 2048))
+      return 0;
+   const bool vt_waits = deps->dst[vt].wait_subqueue_mask & BITFIELD_BIT(c);
+   if (vt_waits && (conditional || !lazy->allow || lazy->in_render)) {
+      panvk_g2_rec_stat(PANVK_G2_REC_CF_SIG_EMIT);
+      return 0;
+   }
+   if (vt_waits) {
+      int32_t point = lazy->sync_point[c][f];
+
+      if (lazy->mask[vt] & BITFIELD_BIT(f))
+         point = MAX2(point, lazy->sync_point[vt][f]);
+      lazy->sync_point[vt][f] = point;
+      lazy->mask[vt] |= BITFIELD_BIT(f);
+      lazy->flush[vt].others |= MALI_CS_OTHER_FLUSH_MODE_INVALIDATE;
+      lazy->fs_storage_before |= lazy->fs_storage_after;
+      lazy->fs_storage_after = false;
+      lazy->fs_global_before |= lazy->fs_global_after;
+      lazy->fs_global_after = false;
+      cmdbuf->state.g2_track.pend |= BITFIELD_BIT(f);
+      if (plan->on)
+         cmdbuf->state.g2_quiet.waited[vt][f] = MAX2(cmdbuf->state.g2_quiet.waited[vt][f], point);
+   }
+   panvk_g2_rec_stat(PANVK_G2_REC_CF_HANDED);
+   return BITFIELD_BIT(f);
 }
 #endif
 
@@ -1880,8 +1951,14 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
          if ((g2_plan.defer ||
               (debug_get_option_g2_lazy_waits() && !g2_conditional_barrier)) &&
              cmdbuf->state.g2_lazy.mask[i] &&
-             !(i == PANVK_SUBQUEUE_VERTEX_TILER && cmdbuf->state.g2_lazy.vt_signal_covered))
-            panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, 0, PANVK_G2_LAZY_SITE_SIGNAL);
+             !(i == PANVK_SUBQUEUE_VERTEX_TILER && cmdbuf->state.g2_lazy.vt_signal_covered)) {
+            const uint32_t sig_keep =
+               i == PANVK_SUBQUEUE_COMPUTE
+                  ? g2_cf_hand_over(cmdbuf, &deps, &g2_plan, g2_conditional_barrier)
+                  : 0;
+
+            panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, sig_keep, PANVK_G2_LAZY_SITE_SIGNAL);
+         }
          /* Whoever waits here relies on what an earlier command buffer left pending, too. */
          if (i == PANVK_SUBQUEUE_VERTEX_TILER && cmdbuf->state.g2_track.open &&
              !cmdbuf->state.g2_lazy.vt_signal_covered && !cmdbuf->state.g2_lazy.vt_open_covered)
@@ -2588,6 +2665,9 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
       g2_track_unknown(&cmdbuf->state.g2_track, PANVK_SUBQUEUE_FRAGMENT);
       g2_track_unknown(&cmdbuf->state.g2_track, PANVK_SUBQUEUE_COMPUTE);
    }
+   /* Bit 11: barriers make the compute subqueue wait for fragment work of earlier command buffers
+    * too, whatever bit 6 does for the vertex/tiler subqueue. */
+   cmdbuf->state.g2_track.cw[1].all = cmdbuf->state.g2_track.ca[1].all = true;
 #endif
 
    if (PANVK_DEBUG(FORCE_SIMULTANEOUS)) {

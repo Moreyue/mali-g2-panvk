@@ -23,6 +23,8 @@
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
  * argument 1 cuts at every such place, 2 also submits each command buffer on its own, with no wait
  * in between.
+ * VTDEP_PUSH=1 in the environment binds the descriptors with vkCmdPushDescriptorSetKHR instead of a set, and
+ * pushes them again before every draw and dispatch (Eden binds everything this way).
  * Prints one line per case: "<writer>-<reader> bad=<wrong steps>/<steps>", then VTDEP_RESULT.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -261,6 +263,8 @@ main(int argc, char **argv)
    const uint32_t frames = argc > 2 ? strtoul(argv[2], NULL, 10) : 10;
    const uint32_t iters = argc > 3 ? strtoul(argv[3], NULL, 10) : 20000;
    const uint32_t many = argc > 4 ? strtoul(argv[4], NULL, 10) : 0;
+   const char *push_env = getenv("VTDEP_PUSH");
+   const int push = push_env && atoi(push_env);
 
    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
    if (!library) { fprintf(stderr, "%s\n", dlerror()); return 1; }
@@ -302,12 +306,20 @@ main(int argc, char **argv)
       .pQueuePriorities = &prio};
    VkPhysicalDeviceBufferDeviceAddressFeatures bda = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, .bufferDeviceAddress = VK_TRUE};
+   const char *push_ext = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
    VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &bda, .queueCreateInfoCount = 1,
-      .pQueueCreateInfos = &qi, .pEnabledFeatures = &want};
+      .pQueueCreateInfos = &qi, .pEnabledFeatures = &want, .enabledExtensionCount = push ? 1 : 0,
+      .ppEnabledExtensionNames = &push_ext};
    CHECK(vkCreateDevice(physical, &di, NULL, &device));
 #define F(n) n = (PFN_##n)vkGetDeviceProcAddr(device, #n); if (!n) { fprintf(stderr, "%s missing\n", #n); return 1; }
    DEVICE_FUNCS(F)
 #undef F
+   PFN_vkCmdPushDescriptorSetKHR vkCmdPushDescriptorSetKHR = NULL;
+   if (push && !(vkCmdPushDescriptorSetKHR =
+                    (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(device, "vkCmdPushDescriptorSetKHR"))) {
+      fprintf(stderr, "vkCmdPushDescriptorSetKHR missing\n");
+      return 1;
+   }
    VkQueue queue;
    vkGetDeviceQueue(device, 0, 0, &queue);
 
@@ -353,7 +365,7 @@ main(int argc, char **argv)
    for (uint32_t i = 0; i < 7; i++)
       binds[i] = (VkDescriptorSetLayoutBinding){i, types[i], 1, VK_SHADER_STAGE_ALL, NULL};
    VkDescriptorSetLayoutCreateInfo sli = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-      .bindingCount = 7, .pBindings = binds};
+      .flags = push ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0, .bindingCount = 7, .pBindings = binds};
    VkDescriptorSetLayout sl;
    CHECK(vkCreateDescriptorSetLayout(device, &sli, NULL, &sl));
    VkPushConstantRange pcr = {VK_SHADER_STAGE_ALL, 0, 24};
@@ -364,30 +376,33 @@ main(int argc, char **argv)
                                  {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
    VkDescriptorPoolCreateInfo dpi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1,
       .poolSizeCount = 4, .pPoolSizes = ps};
-   VkDescriptorPool pool;
-   CHECK(vkCreateDescriptorPool(device, &dpi, NULL, &pool));
+   VkDescriptorPool pool = VK_NULL_HANDLE;
+   if (!push)
+      CHECK(vkCreateDescriptorPool(device, &dpi, NULL, &pool));
    VkDescriptorSetAllocateInfo dai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
       .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &sl};
-   VkDescriptorSet set;
-   CHECK(vkAllocateDescriptorSets(device, &dai, &set));
+   VkDescriptorSet set = VK_NULL_HANDLE;
+   if (!push)
+      CHECK(vkAllocateDescriptorSets(device, &dai, &set));
    VkDescriptorBufferInfo dbi[7] = {{x, 0, X_SIZE}, {x, 0, X_SIZE}, {y, 0, X_SIZE}, {0}, {0}, {p, 0, X_SIZE},
                                     {h, 0, X_SIZE}};
-   for (uint32_t i = 0; i < 7; i++) {
-      if (i == 3 || i == 4)
-         continue;
-      VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i,
-         .descriptorCount = 1, .descriptorType = types[i], .pBufferInfo = &dbi[i]};
-      vkUpdateDescriptorSets(device, 1, &w, 0, NULL);
-   }
-
    VkSamplerCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
    VkSampler sampler;
    CHECK(vkCreateSampler(device, &sci, NULL, &sampler));
-   VkDescriptorImageInfo dii = {sampler, tex_view, VK_IMAGE_LAYOUT_GENERAL};
-   for (uint32_t i = 3; i < 5; i++) {
-      VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i,
-         .descriptorCount = 1, .descriptorType = types[i], .pImageInfo = &dii};
-      vkUpdateDescriptorSets(device, 1, &w, 0, NULL);
+   VkDescriptorImageInfo dii = {sampler, tex_view, VK_IMAGE_LAYOUT_GENERAL}, dii3 = dii;
+   /* With push descriptors these are pushed at every draw and dispatch; binding 3 changes per case. */
+   VkWriteDescriptorSet writes[7];
+   for (uint32_t i = 0; i < 7; i++) {
+      writes[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set,
+         .dstBinding = i, .descriptorCount = 1, .descriptorType = types[i]};
+      if (i == 3)
+         writes[i].pImageInfo = &dii3;
+      else if (i == 4)
+         writes[i].pImageInfo = &dii;
+      else
+         writes[i].pBufferInfo = &dbi[i];
+      if (!push)
+         vkUpdateDescriptorSets(device, 1, &writes[i], 0, NULL);
    }
 
 #define M(n) module(n##_spv, sizeof(n##_spv))
@@ -424,12 +439,16 @@ main(int argc, char **argv)
    struct { uint32_t value, iters, magic, step; VkDeviceAddress addr; } pc = {0, iters, 0, 0, addr[0]};
    const VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-#define PUSH(v) do { pc.value = (v); \
+#define BIND() do { if (push) { \
+      vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 7, writes); \
+      vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 7, writes); \
+   } else { \
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL); \
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL); } } while (0)
+#define PUSH(v) do { pc.value = (v); if (push) BIND(); \
    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, 24, &pc); } while (0)
    /* A new command buffer takes over. */
-#define OPEN(i) do { cmd = cmds[i]; CHECK(vkBeginCommandBuffer(cmd, &begin)); \
-   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL); \
-   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL); } while (0)
+#define OPEN(i) do { cmd = cmds[i]; CHECK(vkBeginCommandBuffer(cmd, &begin)); BIND(); } while (0)
 #define CUT() do { if (cur + 1 < CMDS) { CHECK(vkEndCommandBuffer(cmd)); OPEN(++cur); } } while (0)
 
    /* Cases: writer * R_COUNT + reader, then war, chain, via, through, then the three writers of an image. */
@@ -441,11 +460,10 @@ main(int argc, char **argv)
       uint32_t bad = 0, got0 = 0, want0 = 0;
 
       /* ximg-tex reads the image that is no render target; nothing in flight uses the set now. */
-      VkDescriptorImageInfo case_dii = {sampler, img && wr == W_XIMG ? tex2_view : tex_view,
-                                        VK_IMAGE_LAYOUT_GENERAL};
-      VkWriteDescriptorSet case_w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set,
-         .dstBinding = 3, .descriptorCount = 1, .descriptorType = types[3], .pImageInfo = &case_dii};
-      vkUpdateDescriptorSets(device, 1, &case_w, 0, NULL);
+      dii3 = (VkDescriptorImageInfo){sampler, img && wr == W_XIMG ? tex2_view : tex_view,
+                                     VK_IMAGE_LAYOUT_GENERAL};
+      if (!push)
+         vkUpdateDescriptorSets(device, 1, &writes[3], 0, NULL);
 
       for (uint32_t f = 0; f < frames; f++) {
          uint32_t expect[STEPS], cur = 0;
