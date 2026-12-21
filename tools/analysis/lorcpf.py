@@ -25,7 +25,12 @@ TILES, TRIS = 126.8e3, 323e3
 
 
 def samples(path):
-    for s in json.load(open(path))['samples']:
+    try:
+        data = json.load(open(path))
+    except ValueError:  # a capture cut short by the end of the run
+        print('%-40s capture unreadable' % os.path.basename(path)[-40:])
+        return
+    for s in data['samples']:
         t = (s['end'] - s['start']) / 1e9
         a = {}
         for bt, vals in zip(ORDER, s['blocks']):
