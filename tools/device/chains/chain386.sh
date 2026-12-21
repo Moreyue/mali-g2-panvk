@@ -3,10 +3,10 @@
 # frame cap, no 30 fps hold, no frame generation; system governor. Each variant is <tag>[:<record thread mode>[:<prop
 # suffix>=<value>...]], e.g. exp264:6:g2.foo=1 (PANVK_G2_FOO) or exp268:0:pan.g2.latency=23 (PAN_G2_LATENCY). The first round takes a screenshot of each.
 # usage: sh chain386.sh "<variant> <variant> ..." ["<places>"] [rounds] ["regress" to run the regression on each tag first, or the tags to run it on, else -] [GPU hz:
-# pinned, with the DDR at 9600] ; counters in <label>-cnt1..5.json
+# pinned, with the DDR at 9600 or $DDR] ; counters in <label>-cnt1..5.json
 R=/data/local/tmp/mali-g2; C=$R/sgtotk/c386; E=/storage/emulated/0/Android/data/com.totkrecompandroid/files
 FG=debug.mesa.panvk.g2.framegen; RT=debug.mesa.panvk.g2.record.thread; D=/storage/emulated/0/Download/panvk-regress
-cd $R; VARS=${1:?variants}; PLACES=${2:-base}; ROUNDS=${3:-2}; HZ=${5:-gov}; export DDR=9600000000
+cd $R; VARS=${1:?variants}; PLACES=${2:-base}; ROUNDS=${3:-2}; HZ=${5:-gov}; export DDR=${DDR:-9600000000}
 if pgrep -f 'lorbench|totkab|totkbench' > /dev/null || pidof io.github.freefrank.lostodyssey com.totkrecompandroid com.miHoYo.Yuanshen.nightly > /dev/null; then echo "busy, stop"; echo CHAIN386_DONE; exit 3; fi
 T0=$(cut -d. -f1 /proc/uptime); PROPS=
 faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }

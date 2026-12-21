@@ -429,7 +429,9 @@ panvk_per_arch(g2_vt_follow_buffers)(void)
    return (debug_get_option_g2_skip_clean_sites() >> 16) & 21;
 }
 /* PANVK_G2_VT_TRACK (debug.mesa.panvk.g2.vt.track), default 2, 162 in LOR (bit 7 there saves
- * 5.6% of the GPU cycles of a frame, 2.70 §11). Follow by address what the
+ * 5.6% of the GPU cycles of a frame, 2.70 §11), 226 in TOTKDroid (bits 5 and 6 let the tiler run
+ * next to the fragment work of earlier passes: 5.8% fewer GPU cycles a frame at 监视堡, 2.70 §34).
+ * Follow by address what the
  * fragment and compute subqueues write, see panvk_g2_track.h. Bit 0: only count which draws
  * would still have to wait (with PANVK_G2_DIAGNOSTICS), nothing recorded changes. Bit 1: the
  * vertex/tiler subqueue leaves the waits of pipeline barriers (PANVK_G2_QUIET_SKIP bit 1)
@@ -457,7 +459,9 @@ panvk_per_arch(g2_vt_track)(void)
    if (unlikely(v < 0)) {
       v = debug_get_option_g2_vt_track();
       if (v < 0)
-         v = panvk_process_is("io.github.freefrank.lostodyssey") ? 162 : 2;
+         v = panvk_process_is("io.github.freefrank.lostodyssey") ? 162
+             : panvk_process_is("com.totkrecompandroid")         ? 226
+                                                                 : 2;
       p_atomic_set(&value, v);
    }
    return v;
