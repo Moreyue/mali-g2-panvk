@@ -5424,7 +5424,8 @@ launch_indirect_draw(struct panvk_cmd_buffer *cmdbuf,
 
 #if PAN_ARCH == 15
 /* Diagnostics: a draw waits for subqueue x because [lo, hi), which it reads, lies in w. Every
- * 256th such wait is logged with the entry of w it hit (trackhit lines). */
+ * 256th such wait is logged with the entry of w it hit (trackhit lines). No cap: set
+ * PANVK_G2_TRACE_AFTER_S so loading does not fill the log. */
 static void
 g2_track_diag_hit(const struct g2_ranges *w, unsigned x, unsigned why, uint64_t lo, uint64_t hi,
                   int set, int index)
@@ -5432,7 +5433,7 @@ g2_track_diag_hit(const struct g2_ranges *w, unsigned x, unsigned why, uint64_t 
    static unsigned n;
    const unsigned k = __atomic_fetch_add(&n, 1, __ATOMIC_RELAXED);
 
-   if (k % 256 || k / 256 >= 4000)
+   if (k % 256)
       return;
    for (uint32_t e = 0; e < w->count; e++) {
       if (lo < w->r[e].hi && hi > w->r[e].lo) {
@@ -5636,9 +5637,11 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
       g2_track_add_shader(&t->w[PANVK_SUBQUEUE_FRAGMENT][1], &t->a[PANVK_SUBQUEUE_FRAGMENT][1],
                           &cmdbuf->state.gfx.desc_state, &fs->desc_info.g2_mem);
    if (fs && panvk_g2_diagnostics) {
-      /* Every 256th buffer a fragment shader writes (trackfsw lines). */
-      static unsigned n;
+      /* Every 256th buffer a fragment shader writes (trackfsw lines), with the shader and how
+       * many fragment-shaded draws came before it. */
+      static unsigned n, draws;
       const struct panvk_g2_mem_info *m = &fs->desc_info.g2_mem;
+      const unsigned d = __atomic_fetch_add(&draws, 1, __ATOMIC_RELAXED);
 
       for (uint32_t k = 0; k < m->count; k++) {
          const struct panvk_g2_mem_use *u = &m->use[k];
@@ -5647,10 +5650,11 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
          if (!u->write || !g2_track_use_range(&cmdbuf->state.gfx.desc_state, u, 0, &lo, &hi))
             continue;
          const unsigned c = __atomic_fetch_add(&n, 1, __ATOMIC_RELAXED);
-         if (c % 256 == 0 && c / 256 < 2000)
+         if (c % 256 == 0)
             panvk_g2_trace("trackfsw use=%d/%d count=%u lo=%" PRIx64 " size=%" PRIu64
-                           " n=%u", u->set | (u->dyn << 7), u->index, u->count, lo, hi - lo,
-                           t->w[PANVK_SUBQUEUE_FRAGMENT][1].count);
+                           " n=%u fs=%" PRIxPTR " draws=%u", u->set | (u->dyn << 7), u->index,
+                           u->count, lo, hi - lo, t->w[PANVK_SUBQUEUE_FRAGMENT][1].count,
+                           (uintptr_t)fs, d);
       }
    }
    return wait;
