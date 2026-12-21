@@ -572,6 +572,9 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_vs_profile, "PANVK_G2_VS_PROFILE", 0)
  * 0-<hash>.bin names). 0 (default) drops nothing. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_vs_hash, "PANVK_G2_SKIP_VS_HASH", 0)
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_vs_hash2, "PANVK_G2_SKIP_VS_HASH2", 0)
+/* Pricing only: PANVK_G2_SPIN_DRAW_NS=N spins N ns on every draw recorded, to see what CPU time on
+ * the thread that records costs the frame rate. 0 (default) does nothing. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_spin_draw_ns, "PANVK_G2_SPIN_DRAW_NS", 0)
 /* PANVK_G2_TSD_PER_DRAW=1: draws whose vertex and fragment shaders use no stack get a thread
  * storage descriptor of size 0, like the vendor driver. 0 (default): every draw of a command
  * buffer points at one descriptor, sized for the largest stack in it. */
@@ -5710,6 +5713,12 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
 
 
 #if PAN_ARCH == 15
+   if (unlikely(debug_get_option_g2_spin_draw_ns() > 0)) {
+      const int64_t end = os_time_get_nano() + debug_get_option_g2_spin_draw_ns();
+
+      while (os_time_get_nano() < end)
+         ;
+   }
    {
       const uint32_t ha = debug_get_option_g2_skip_vs_hash();
       const uint32_t hb = debug_get_option_g2_skip_vs_hash2();
