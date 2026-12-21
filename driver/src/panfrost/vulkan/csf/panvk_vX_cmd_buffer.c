@@ -672,6 +672,59 @@ add_memory_dependency(struct panvk_cache_flush_info *cache_flush,
    }
 }
 
+/* vk_filter_{src,dst}_access_flags2 test every access type against the stage
+ * mask, and a barrier calls them eight times (normalize_dependency, then per
+ * subqueue): ~3% of Eden's recording thread in Kirby. Both are pure and games
+ * pass the same few (stages, access) pairs, so remember the last ones per
+ * thread. A zeroed entry is right as it is: both filters give 0 for (0, 0). */
+#define PANVK_ACCESS_MEMO 16
+
+struct panvk_access_memo {
+   VkPipelineStageFlags2 stages;
+   VkAccessFlags2 access, result;
+};
+
+static thread_local struct panvk_access_memo
+   panvk_src_access_memo[PANVK_ACCESS_MEMO],
+   panvk_dst_access_memo[PANVK_ACCESS_MEMO];
+
+static inline struct panvk_access_memo *
+panvk_access_memo_get(struct panvk_access_memo *memo,
+                      VkPipelineStageFlags2 stages, VkAccessFlags2 access)
+{
+   const uint64_t h =
+      (stages ^ (access * 0x9e3779b97f4a7c15ull)) * 0xbf58476d1ce4e5b9ull;
+   return &memo[h >> 60];
+}
+
+static VkAccessFlags2
+panvk_filter_src_access(VkPipelineStageFlags2 stages, VkAccessFlags2 access)
+{
+   struct panvk_access_memo *m =
+      panvk_access_memo_get(panvk_src_access_memo, stages, access);
+
+   if (m->stages != stages || m->access != access) {
+      m->stages = stages;
+      m->access = access;
+      m->result = vk_filter_src_access_flags2(stages, access);
+   }
+   return m->result;
+}
+
+static VkAccessFlags2
+panvk_filter_dst_access(VkPipelineStageFlags2 stages, VkAccessFlags2 access)
+{
+   struct panvk_access_memo *m =
+      panvk_access_memo_get(panvk_dst_access_memo, stages, access);
+
+   if (m->stages != stages || m->access != access) {
+      m->stages = stages;
+      m->access = access;
+      m->result = vk_filter_dst_access_flags2(stages, access);
+   }
+   return m->result;
+}
+
 static void
 collect_cache_flush_info(enum panvk_subqueue_id subqueue,
                          struct panvk_cache_flush_info *cache_flush,
@@ -688,14 +741,14 @@ collect_cache_flush_info(enum panvk_subqueue_id subqueue,
 #endif
    const VkPipelineStageFlags2 subqueue_stages = panvk_get_subqueue_stages(subqueue);
    VkAccessFlags2 src_access =
-      vk_filter_src_access_flags2(subqueue_stages | src_host, src.access);
+      panvk_filter_src_access(subqueue_stages | src_host, src.access);
    VkPipelineStageFlags2 dst_stages = subqueue_stages;
 #if PAN_ARCH == 15
    if (debug_get_option_g2_inv_by_stage())
       dst_stages &= dst.stages;
 #endif
    VkAccessFlags2 dst_access =
-      vk_filter_dst_access_flags2(dst_stages | dst_host, dst.access);
+      panvk_filter_dst_access(dst_stages | dst_host, dst.access);
 
 #if PAN_ARCH == 15
    /* RUN_FRAGMENT invalidates the read-only L1 caches itself since v13, so
@@ -826,9 +879,9 @@ normalize_dependency(struct panvk_sync_scope *src,
    }
 
    src->stages = vk_expand_src_stage_flags2(src->stages);
-   src->access = vk_filter_src_access_flags2(src->stages, src->access);
+   src->access = panvk_filter_src_access(src->stages, src->access);
    dst->stages = vk_expand_dst_stage_flags2(dst->stages);
-   dst->access = vk_filter_dst_access_flags2(dst->stages, dst->access);
+   dst->access = panvk_filter_dst_access(dst->stages, dst->access);
 }
 
 /* PAN_G2_BDA_PUSH: the constants a fragment shader reads through push constant

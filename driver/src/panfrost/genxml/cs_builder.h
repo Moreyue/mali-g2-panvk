@@ -352,8 +352,8 @@ cs_to_reg_tuple(struct cs_index idx, ASSERTED unsigned expected_size)
    return idx.reg;
 }
 
-static inline void cs_flush_load_to(struct cs_builder *b, struct cs_index to,
-                                    uint16_t mask);
+static ALWAYS_INLINE void cs_flush_load_to(struct cs_builder *b,
+                                           struct cs_index to, uint16_t mask);
 
 static inline unsigned
 cs_src_tuple(struct cs_builder *b, struct cs_index src, ASSERTED unsigned count,
@@ -1006,7 +1006,15 @@ cs_wait_slot(struct cs_builder *b, unsigned slot)
    cs_wait_slots(b, BITFIELD_BIT(slot));
 }
 
-static inline void
+static inline ATTRIBUTE_NOINLINE void
+cs_flush_load_wait(struct cs_builder *b)
+{
+   cs_wait_slots(b, BITFIELD_BIT(b->conf.ls_sb_slot));
+}
+
+/* Runs for every register operand. With the WAIT emission inside, the compiler
+ * kept it out of line; only the check is inlined now. */
+static ALWAYS_INLINE void
 cs_flush_load_to(struct cs_builder *b, struct cs_index to, uint16_t mask)
 {
    struct cs_load_store_tracker *ls_tracker = b->cur_ls_tracker;
@@ -1015,8 +1023,8 @@ cs_flush_load_to(struct cs_builder *b, struct cs_index to, uint16_t mask)
    unsigned count = util_last_bit(mask);
    unsigned reg = cs_to_reg_tuple(to, count);
 
-   if (cs_ls_load_pending(ls_tracker, reg, mask))
-      cs_wait_slots(b, BITFIELD_BIT(b->conf.ls_sb_slot));
+   if (unlikely(cs_ls_load_pending(ls_tracker, reg, mask)))
+      cs_flush_load_wait(b);
 }
 
 static inline void
