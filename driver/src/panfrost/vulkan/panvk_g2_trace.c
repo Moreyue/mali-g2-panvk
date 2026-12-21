@@ -111,13 +111,15 @@ panvk_g2_trace(const char *format, ...)
    if (trace_fd >= 0)
       sendto(trace_fd, message, length, MSG_DONTWAIT,
              (const struct sockaddr *)&destination, sizeof(destination));
-   /* Periodic statistics lines are few and must survive a log already full of per-pass lines. */
+   /* Periodic statistics lines are few and must survive a log already full of per-pass lines; so
+    * must the sampled trackhit / trackfsw lines (at most a few thousand). */
    const bool is_stat = strncmp(format, "submitstat", 10) == 0 ||
                         strncmp(format, "recstat", 7) == 0 ||
                         strncmp(format, "irdstat", 7) == 0 ||
                         strncmp(format, "bufwstat", 8) == 0 ||
                         strncmp(format, "dvsstat", 7) == 0 ||
-                        strncmp(format, "acqstat", 7) == 0;
+                        strncmp(format, "acqstat", 7) == 0 ||
+                        strncmp(format, "track", 5) == 0;
    if (trace_file_fd >= 0 &&
        (atomic_fetch_add_explicit(&trace_file_bytes, length + 1,
                                   memory_order_relaxed) < 8388608 || is_stat)) {

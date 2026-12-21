@@ -4,7 +4,7 @@
 
 Policy marker: biblioklept
 
-## 1. 现状（2026-12-20）
+## 1. 现状（2026-12-21）
 
 **目标**：XRing O3 的 Mali-G2-Ultra-NX（Valhall v15）上，TOTK 达到原厂驱动的 150%–200%（用户 2026-12-19 定的；之前是追平）。世界里已远超这个目标，用户 2026-12-20 提出之后只专注优化我们自己的驱动：TOTK 的速度不再和原厂比，只和自己的上一版比，看绝对帧率和每帧耗时。原厂驱动只用来核对画面和指令编码，以及给 TOTK 以外的游戏做对照。主测 TOTK（TOTKDroid 重编译版 `com.totkrecompandroid`），兼顾 LOR（`io.github.freefrank.lostodyssey`）。只改驱动。
 
@@ -57,7 +57,7 @@ Policy marker: biblioklept
 
 **驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78），exp209 的五项（`FINISH_NOFLUSH`、`PROMO_REUSE`、`IDVS_STORE_POS`、`UBO_PUSH=23`、`PAN_G2_ISEL=3899647`，§108、§109，每三角形 `GPU_ACTIVE` −1.5 到 −1.9%），exp221 的 varying 打包加长顶点 shader 提前着色（`PAN_G2_LINK_VARY=2`、`PANVK_G2_EARLY_VS=8192`，§125、§126，每三角形 `GPU_ACTIVE` TOTK −2.0%、LOR −4.0%），exp236 的 `PANVK_G2_VT_TRACK=2`（顶点队列只在碰到前面写过的内存时才等，§132，TOTK 238.74 MHz 每三角形 −4.1%、+7.6% fps，LOR 不变）。
 
-**平板上的驱动**：`drv/` 下每个 18 MB；当前推荐 exp293（`049b0f1a169748657a11bf39a98a9eb4`，带 LSFG，exp292 加 TOTKDroid 进程里 `VT_TRACK` 默认 226，2.70 §35）；exp292（`5d7b25288238a7202c7406c1ffe90d49`，2.70 §32 回归 44 项全过）；exp220 会让 LOR 崩，不要用。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。TOTKDroid 的驱动槽（应用外部目录 `files/drivers`，只放一个包）2026-12-20 先换成 exp253，后换成 exp259（2.69 §140），2026-12-21 换成 exp292（用户让我自己决定；应用自己的加载方式核对过，山洞 60.0 fps，2.70 §32）。exp292 在 TOTKDroid 里默认开驱动补帧（模式 3）和录制线程；用户在 G2 补帧 APP 里把补帧设成“关”就能关掉补帧。平板 `drv/` 里有 exp282（`595e6f7d749ad6f750d35fb12a32b1e9`，2.70 的测试都用它）和 exp283（`f27ca3e28c3eee87c1bda96d19484aaa`，exp282 加 LOR 进程里 `VT_TRACK` 默认 162，还没有不加属性实测）、exp284、exp285、exp287、exp288（带 LSFG 的构建，2.70 §17、§20、§21），以及 exp289、exp290、exp291 和 exp292（浮层、限帧等，2.70 §22–§31；exp292 只修了版本号），以前的包在 `/storage/emulated/0/mali-g2-sync/drv/`（`exp259.zip`、`exp253.zip`、`exp252.zip`、`exp250.zip`），用 `tools/device/totkslot.sh` 换回；用户最早的包在 `/data/local/tmp/mali-g2/totk-driver-before`。Eden（`com.miHoYo.Yuanshen.nightly`）试过 exp252，已换回用户原来的 `test62`；exp252 的包留在它的驱动列表里。TOTK 的测试存档（`slot_00`）留底在 `/data/local/tmp/mali-g2/totk-save-1219`。
+**平板上的驱动**：`drv/` 下每个 18 MB；当前推荐 exp295（`b77943d819494e31c0279863c58d16c4`，带 LSFG，exp293 加渲染线程少两处原子操作和计算队列拷贝的写入范围，回归 44 项全过，2.70 §38）；exp293（`049b0f1a169748657a11bf39a98a9eb4`，exp292 加 TOTKDroid 进程里 `VT_TRACK` 默认 226，2.70 §35）；exp292（`5d7b25288238a7202c7406c1ffe90d49`，2.70 §32 回归 44 项全过）；exp220 会让 LOR 崩，不要用。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。TOTKDroid 的驱动槽（应用外部目录 `files/drivers`，只放一个包）2026-12-20 先换成 exp253，后换成 exp259（2.69 §140），2026-12-21 换成 exp292（用户让我自己决定；应用自己的加载方式核对过，山洞 60.0 fps，2.70 §32）。exp292 在 TOTKDroid 里默认开驱动补帧（模式 3）和录制线程；用户在 G2 补帧 APP 里把补帧设成“关”就能关掉补帧。平板 `drv/` 里有 exp282（`595e6f7d749ad6f750d35fb12a32b1e9`，2.70 的测试都用它）和 exp283（`f27ca3e28c3eee87c1bda96d19484aaa`，exp282 加 LOR 进程里 `VT_TRACK` 默认 162，还没有不加属性实测）、exp284、exp285、exp287、exp288（带 LSFG 的构建，2.70 §17、§20、§21），以及 exp289、exp290、exp291 和 exp292（浮层、限帧等，2.70 §22–§31；exp292 只修了版本号），以前的包在 `/storage/emulated/0/mali-g2-sync/drv/`（`exp259.zip`、`exp253.zip`、`exp252.zip`、`exp250.zip`），用 `tools/device/totkslot.sh` 换回；用户最早的包在 `/data/local/tmp/mali-g2/totk-driver-before`。Eden（`com.miHoYo.Yuanshen.nightly`）试过 exp252，已换回用户原来的 `test62`；exp252 的包留在它的驱动列表里。TOTK 的测试存档（`slot_00`）留底在 `/data/local/tmp/mali-g2/totk-save-1219`。
 
 ## 2. 下一步
 
@@ -78,9 +78,10 @@ Policy marker: biblioklept
    **厂商光流替换块匹配不做**（§18）：模式 3 的块匹配在 1593.6 MHz 下只有 0.62–0.75 ms，换成厂商光流（§14：979 MHz 单次 0.4 ms GPU、0.7 ms wall）每帧最多省 0.4–0.8 ms，抵不上跨设备同步、载入厂商驱动和命名空间的风险。系统插帧（`libmivk.so` 里的 NFRU、着色器插帧、AFME）要游戏的深度和运动矢量，不能通用（§13）。厂商光流的用法（`costFormat` 必须填 `R16_UINT`）留在 `tools/vulkan_optflow.c`。补帧要再快，从混合（0.85–1.17 ms）和金字塔下手。
 1. **LOR 1080p 120 fps 的收尾**（2.70 §10–§12）。测试条件下已能到 120。剩下：把 `K=1` 的三项（`PANVK_G2_WSI_STORAGE=0`、`PANVK_G2_CRC_BPP=8`、经 `PANVK_G2_SETENV` 传 `LO_DEPTH_ONLY_KEEP_COLOR=1`）也设成 LOR 进程里的默认值，用新包不加任何属性、只改画质跑系统调频确认 120；用户同意后再装进 LOR 驱动槽（槽里现在是用户自己的库，以 `lor-orig.so` 为准）并改 `settings.ini`（`frame_rate=120`、`vsync=0`、`bloom=0`、`antialiasing=0`、`shadow_resolution=1`、`anisotropic_filtering=4`、`ambient_occlusion=0`），16:9 窗口和 60% 缓冲是 chain391 的 `wide=1 down=60`。exp283 装进槽之前的验收：不加属性锁频跑一轮，每帧应约 8.65 M（说明按进程名生效）；chain390 单跑值 162（之前只跑过 226）；截图对比 2 和 162。下次第一轮先用 exp283、关动态阴影的组合 3、不加任何属性，看不靠 `K=1` 能不能到 120。慢启动（整轮 70–90 fps）的原因没有查：今天锁频的轮里没有一轮整轮慢，只在系统调频时出现；下次分开试只锁 DDR、只锁 top 时钟域，`tools/work/c397` 里同一设置的快慢两轮日志可以直接对比（本地）。驱动侧试过、没有收益的：AFBC 原样拷贝、memory group 12、flush ID、`PAN_G2_LATENCY=1`、`PAN_G2_UNIFORM_SELECT=4`（慢 2.8%）、游戏加速档位、`VT_TRACK` 位 5 / 6；pass 合并估计最多 2–3%，没有做。把 LOR 移出游戏加速列表能让系统不再限 979.2 MHz，但也去掉了小米的过热限帧，由用户决定，不要自己改。
 2. **TOTK 户外的绝对帧率（现在在做）**。和原厂比的目标早已超过（山洞约 8.2 倍，户外 13–18 倍，2.69 §138），之后只和自己的上一版比。监视堡在 exp292 上受 GPU 限制：GPU 一直 1593.6 MHz、负载 98%–99%，渲染线程只占 73%（2.70 §33）。每帧 32.7 M 周期里 tiler 14.7 M，其中 12.4 M 在等位置着色器（等内存，DDR 锁 9600 时降到 7.1 M）；三个迭代器基本串行。
-   - 已做：exp293 让 tiler 和前面 pass 的片元重叠（TOTKDroid 进程里 `VT_TRACK` 默认 226），每帧周期 −5.8% 到 −8.7%，系统调频监视堡 48.42 → 49.58 fps、卡卡利科村 43.94 → 46.45（2.70 §34、§35）。exp293 时 GPU 已不总是满载，CPU 开始成为限制之一。
-   - 在跑：chain412，A 段比较 `PANVK_G2_EARLY_VS=8192`（默认）和 0 在监视堡的每帧周期（锁 1593.6 MHz、DDR 5472）；B 段用 `VT_TRACK=483` 加诊断记下监视堡里顶点队列还在等什么（`g2 carry`、`vttrack`）。
-   - 下一步：按 chain412 的结果决定是继续减少顶点队列的等待，还是减位置着色器的等待（预取或减少依赖往返；按往返次数排序和实际等待对不上，§33）；同时看渲染线程和 `panvk-record` 的 CPU 时间。`PAN_G2_LATENCY=7` 在游戏里没有效果（§33）。
+   - 已做：exp293 让 tiler 和前面 pass 的片元重叠（TOTKDroid 进程里 `VT_TRACK` 默认 226），每帧周期 −5.8% 到 −8.7%，系统调频监视堡 48.42 → 49.58 fps、卡卡利科村 43.94 → 46.45（2.70 §34、§35）。exp294 去掉渲染线程两处原子操作、exp295 让计算队列上驱动自己的拷贝写明范围（计算队列的 `unknown` 等待清零），帧率都在噪声内（§37、§38）。
+   - 顶点队列的等待这条线做完了（§36、§39）：`EARLY_VS=0` 没有收益；剩下的 draw 等待来自 TOTKDroid 把整个 2.1 GB 客体堆当一个存储缓冲区绑给片元和顶点着色器，按地址分不开；`VT_TRACK` 位 10 让提交时的等待少一半，但每帧周期和帧率没变，默认不开。
+   - TLB 走不通：客体堆是 4 KB GPU 页，每帧约 25 万次 MMU 请求、7.3 万次 L3 页表读；kbase 自己的内存不接受 `MAP_FIXED` 和 `mremap`，dma-buf 后端没有大页。
+   - 在跑：chain417。GPU 锁 1593.6 MHz、DDR 锁 5472，交替跑默认和 `PANVK_G2_VS_REGS_MIN=64`（顶点 warp 能驻留的数量减半）。如果明显变慢，说明位置着色器靠多驻留 warp 藏延迟，就做顶点着色器的 16 寄存器档（原厂 460 个顶点 draw 里 335 个只给 16 个寄存器，我们最少 32，2.69 §123）；§124 在拷贝模式、238.74 MHz 下试过 64，没有变化，但那时瓶颈不在位置着色器。之后 chain415 用 `simpleperf` 比 exp293 和 exp295 的渲染线程。
    - 标题场景卡在应用给剧情定的 30 fps；用户 2026-12-19 决定保持 30，驱动不替应用关掉。生成的帧不算在帧率里。补帧可以继续做的：实测延迟；系统限帧时的重试更短；快速转镜头时人物轮廓和火苗边缘的误差。
 3. 应用升级后重新确认导入仍然自动打开（日志里要有 `guest heap imported … 2144 MB`）。
 4. GPU 侧剩余差距每千三角形约 1,100 周期，同频下 3.5%–4.5%（§132），现在不影响 TOTK 的实际帧率；只有在不限帧或更重的场景受 GPU 限制时才值得做。已估价、不做的：
