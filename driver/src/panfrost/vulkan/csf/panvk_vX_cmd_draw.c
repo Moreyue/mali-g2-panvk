@@ -5423,6 +5423,111 @@ launch_indirect_draw(struct panvk_cmd_buffer *cmdbuf,
 }
 
 #if PAN_ARCH == 15
+/* Diagnostics: a draw waits for subqueue x because [lo, hi), which it reads, lies in w. Every
+ * 256th such wait is logged with the entry of w it hit (trackhit lines). */
+static void
+g2_track_diag_hit(const struct g2_ranges *w, unsigned x, unsigned why, uint64_t lo, uint64_t hi,
+                  int set, int index)
+{
+   static unsigned n;
+   const unsigned k = __atomic_fetch_add(&n, 1, __ATOMIC_RELAXED);
+
+   if (k % 256 || k / 256 >= 4000)
+      return;
+   for (uint32_t e = 0; e < w->count; e++) {
+      if (lo < w->r[e].hi && hi > w->r[e].lo) {
+         panvk_g2_trace("trackhit x=%u why=%u n=%u use=%d/%d lo=%" PRIx64 " size=%" PRIu64
+                        " hit=%" PRIx64 " hitsize=%" PRIu64,
+                        x, why, w->count, set, index, lo, hi - lo, w->r[e].lo,
+                        w->r[e].hi - w->r[e].lo);
+         return;
+      }
+   }
+}
+
+static void
+g2_track_diag_vs(const struct g2_ranges *w, unsigned x, const struct panvk_descriptor_state *ds,
+                 const struct panvk_g2_mem_info *m)
+{
+   for (uint32_t k = 0; k < m->count; k++) {
+      const struct panvk_g2_mem_use *u = &m->use[k];
+
+      for (uint32_t e = 0; e < u->count; e++) {
+         uint64_t lo, hi;
+
+         if (g2_track_use_range(ds, u, e, &lo, &hi) && g2_ranges_hit(w, lo, hi)) {
+            g2_track_diag_hit(w, x, PANVK_G2_TRACK_VS_READ, lo, hi, u->set | (u->dyn << 7),
+                              u->index + e);
+            return;
+         }
+      }
+   }
+}
+
+/* PANVK_G2_VT_TRACK bit 9: the buffers the vertex/tiler half of a draw reads, recorded while it
+ * has not waited for all earlier work yet (g2_track_early()): the same list g2_track_draw_needs()
+ * goes through. Past G2_EARLY_R_DRAWS draws a command buffer counts as reading all buffers. */
+#define G2_EARLY_R_DRAWS 1024
+static void
+g2_track_early_reads(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw,
+                     const struct panvk_shader *fs)
+{
+   struct g2_track *t = &cmdbuf->state.g2_track;
+   struct g2_ranges *r = &t->early_r;
+   const struct panvk_descriptor_state *ds = &cmdbuf->state.gfx.desc_state;
+   const struct panvk_g2_mem_info *m = &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem;
+
+   if (t->early_r_all)
+      return;
+   if (cmdbuf->state.cond_render.enabled || ++t->early_r_draws > G2_EARLY_R_DRAWS) {
+      t->early_r_all = true;
+      return;
+   }
+   t->early_global |= m->global_r;
+   for (uint32_t k = 0; k < m->count; k++) {
+      const struct panvk_g2_mem_use *u = &m->use[k];
+
+      for (uint32_t e = 0; e < u->count; e++) {
+         uint64_t lo, hi;
+
+         if (!g2_track_use_range(ds, u, e, &lo, &hi)) {
+            t->early_r_all = true;
+            return;
+         }
+         g2_ranges_add(r, lo, hi);
+      }
+   }
+
+   const struct panvk_shader_variant *fs_var = panvk_shader_only_variant(fs);
+   for (uint32_t k = 0; fs_var && k < fs_var->fau.promo_count; k++) {
+      const struct panvk_g2_promo_run *run = &fs_var->fau.promo[k];
+      unsigned words;
+      const uint64_t addr = g2_promo_run_src_ds(cmdbuf, ds, run, &words);
+
+      if (words)
+         g2_ranges_add(r, addr + run->src_off, addr + run->src_off + words * 4);
+   }
+
+   const struct vk_vertex_input_state *vi = cmdbuf->vk.dynamic_graphics_state.vi;
+   u_foreach_bit(i, vi->bindings_valid) {
+      if (i >= cmdbuf->state.gfx.vb.count)
+         continue;
+      const struct panvk_attrib_buf *vb = &cmdbuf->state.gfx.vb.bufs[i];
+      g2_ranges_add(r, vb->address, vb->address + vb->size);
+   }
+   if (draw->index.index_size)
+      g2_ranges_add(r, draw->index.buffer_dev_addr,
+                    draw->index.buffer_dev_addr + draw->index.buffer_size);
+   if (draw->indirect.buffer_dev_addr) {
+      g2_ranges_add(r, draw->indirect.buffer_dev_addr,
+                    draw->indirect.buffer_dev_addr +
+                       (uint64_t)draw->indirect.draw_count * draw->indirect.stride + 20);
+      if (draw->indirect.count_buffer_dev_addr)
+         g2_ranges_add(r, draw->indirect.count_buffer_dev_addr,
+                       draw->indirect.count_buffer_dev_addr + 4);
+   }
+}
+
 /* PANVK_G2_VT_TRACK: whether the vertex/tiler half of this draw has to wait for what subqueue x
  * did before the last barrier. */
 static enum panvk_g2_track_why
@@ -5448,7 +5553,10 @@ g2_track_draw_needs(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_inf
 
    switch (g2_track_shader_hits(dev, w, a, ds, &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem,
                                 false, opts & 128)) {
-   case 1: return PANVK_G2_TRACK_VS_READ;
+   case 1:
+      if (panvk_g2_diagnostics)
+         g2_track_diag_vs(w, x, ds, &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem);
+      return PANVK_G2_TRACK_VS_READ;
    case 2: return PANVK_G2_TRACK_VS_WRITE;
    case 3: return PANVK_G2_TRACK_SHADER;
    default: break;
@@ -5472,8 +5580,11 @@ g2_track_draw_needs(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_inf
       if (i >= cmdbuf->state.gfx.vb.count)
          continue;
       const struct panvk_attrib_buf *vb = &cmdbuf->state.gfx.vb.bufs[i];
-      if (g2_ranges_hit(w, vb->address, vb->address + vb->size))
+      if (g2_ranges_hit(w, vb->address, vb->address + vb->size)) {
+         if (panvk_g2_diagnostics)
+            g2_track_diag_hit(w, x, PANVK_G2_TRACK_VB, vb->address, vb->address + vb->size, -1, i);
          return PANVK_G2_TRACK_VB;
+      }
    }
    if (draw->index.index_size &&
        g2_ranges_hit(w, draw->index.buffer_dev_addr,
@@ -5514,13 +5625,34 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
    if (wait)
       g2_track_settle(t);
    /* The wait, if any, comes before the draw and is for everything still pending. */
-   if (t->open & ~(wait ? cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_VERTEX_TILER] : 0))
+   if (t->open & ~(wait ? cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_VERTEX_TILER] : 0)) {
       g2_track_early(to_panvk_device(cmdbuf->vk.base.device), t, &cmdbuf->state.gfx.desc_state,
                      &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem, vs->info.reads_images);
+      if (panvk_per_arch(g2_vt_track)() & 512)
+         g2_track_early_reads(cmdbuf, draw, fs);
+   }
 
    if (fs)
       g2_track_add_shader(&t->w[PANVK_SUBQUEUE_FRAGMENT][1], &t->a[PANVK_SUBQUEUE_FRAGMENT][1],
                           &cmdbuf->state.gfx.desc_state, &fs->desc_info.g2_mem);
+   if (fs && panvk_g2_diagnostics) {
+      /* Every 256th buffer a fragment shader writes (trackfsw lines). */
+      static unsigned n;
+      const struct panvk_g2_mem_info *m = &fs->desc_info.g2_mem;
+
+      for (uint32_t k = 0; k < m->count; k++) {
+         const struct panvk_g2_mem_use *u = &m->use[k];
+         uint64_t lo, hi;
+
+         if (!u->write || !g2_track_use_range(&cmdbuf->state.gfx.desc_state, u, 0, &lo, &hi))
+            continue;
+         const unsigned c = __atomic_fetch_add(&n, 1, __ATOMIC_RELAXED);
+         if (c % 256 == 0 && c / 256 < 2000)
+            panvk_g2_trace("trackfsw use=%d/%d count=%u lo=%" PRIx64 " size=%" PRIu64
+                           " n=%u", u->set | (u->dyn << 7), u->index, u->count, lo, hi - lo,
+                           t->w[PANVK_SUBQUEUE_FRAGMENT][1].count);
+      }
+   }
    return wait;
 }
 

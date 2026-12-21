@@ -1721,8 +1721,9 @@ struct g2_carry {
       bool here;
       uint64_t seq;
    } q[2];
-   /* Command buffers, those that waited, by reason, and those that went ahead. */
-   uint32_t stat[12], early[5];
+   /* Command buffers, those that waited, by reason, and those that went ahead; [12]: those
+    * that went ahead only because bit 9 listed the buffers their draws read. */
+   uint32_t stat[13], early[5];
    uint64_t report_ns;
 };
 
@@ -1739,6 +1740,7 @@ enum g2_carry_stat {
    G2_CARRY_UNKNOWN_C,
    G2_CARRY_BUFFER,
    G2_CARRY_IMAGE,
+   G2_CARRY_READS,
 };
 
 static void
@@ -1756,14 +1758,29 @@ g2_carry_report(struct g2_carry *c)
    if (now - c->report_ns < 5000000000ull)
       return;
    mesa_logi("g2 carry: cmdbufs=%u idle=%u ahead=%u split=%u waits: old=%u early=%u vsw=%u "
-             "alias=%u unknown_f=%u unknown_c=%u buffer=%u image=%u; early: builder=%u signal=%u "
-             "shader=%u resume=%u secondary=%u",
+             "alias=%u unknown_f=%u unknown_c=%u buffer=%u image=%u; reads_ahead=%u; early: "
+             "builder=%u signal=%u shader=%u resume=%u secondary=%u",
              c->stat[0], c->stat[1], c->stat[2], c->stat[3], c->stat[4], c->stat[5], c->stat[6],
-             c->stat[7], c->stat[8], c->stat[9], c->stat[10], c->stat[11], c->early[0],
+             c->stat[7], c->stat[8], c->stat[9], c->stat[10], c->stat[11], c->stat[12], c->early[0],
              c->early[1], c->early[2], c->early[3], c->early[4]);
    memset(c->stat, 0, sizeof(c->stat));
    memset(c->early, 0, sizeof(c->early));
    c->report_ns = now;
+}
+
+/* Whether what w lists may be read by the vertex/tiler work of a command buffer before it waits:
+ * any buffer alive, unless bit 9 listed what its draws read (g2_track_early_reads()). Reads
+ * through a device address only reach buffers that have one, with bit 7. */
+static bool
+g2_carry_reads(struct panvk_device *dev, struct g2_ranges *w, const struct g2_track *t)
+{
+   const unsigned opts = panvk_per_arch(g2_vt_track)();
+
+   if (!(opts & 512) || t->early_r_all)
+      return true;
+   if (t->early_global && g2_ranges_hit_bufs(dev, w, (opts & 128) ? 1 : 0))
+      return true;
+   return g2_ranges_overlap(w, &t->early_r);
 }
 
 /* The subqueues the vertex/tiler work of cmdbuf has to wait for before it starts. A command
@@ -1803,11 +1820,13 @@ g2_carry_waits(struct panvk_device *dev, struct g2_carry *c, const struct g2_tra
          why = G2_CARRY_ALIAS;
       else if (c->q[k].w.all)
          why = k ? G2_CARRY_UNKNOWN_C : G2_CARRY_UNKNOWN_F;
-      else if (g2_ranges_hit_bufs(dev, &c->q[k].w, 0))
+      else if (g2_ranges_hit_bufs(dev, &c->q[k].w, 0) && g2_carry_reads(dev, &c->q[k].w, t))
          why = G2_CARRY_BUFFER;
       else if (g2_ranges_overlap(&c->q[k].w, &t->early_img))
          why = G2_CARRY_IMAGE;
       else {
+         if (panvk_g2_diagnostics && g2_ranges_hit_bufs(dev, &c->q[k].w, 0))
+            c->stat[G2_CARRY_READS]++;
          *ahead = true;
          continue;
       }

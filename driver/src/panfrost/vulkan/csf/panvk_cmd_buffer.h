@@ -620,6 +620,12 @@ struct g2_track {
    uint8_t early_all;
    uint32_t open;
    struct g2_ranges early_img;
+   /* Bit 9: the buffers those draws read are listed as well (early_r), so only work that wrote
+    * them holds the command buffer back. early_r_all: some were not known, or too many draws to
+    * list; early_global: a vertex shader read through a device address. */
+   bool early_r_all, early_global;
+   uint32_t early_r_draws;
+   struct g2_ranges early_r;
    struct g2_ranges w[PANVK_SUBQUEUE_COUNT][2], a[PANVK_SUBQUEUE_COUNT][2];
 };
 
