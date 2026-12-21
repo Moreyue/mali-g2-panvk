@@ -5535,6 +5535,42 @@ g2_track_early_reads(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_in
    }
 }
 
+/* PANVK_G2_VT_TRACK bit 11: v15 shades varyings late (PANVK_IDVS_SHADING_MODE deferred), when
+ * the fragment subqueue gets to the draw, and that fetches the vertex attributes again. What the
+ * vertex shader and its vertex and index buffers touch counts with the fragment work, so a copy
+ * does not go ahead of it into memory a draw still reads. */
+static void
+g2_track_frag_vertex(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw)
+{
+   struct g2_track *t = &cmdbuf->state.g2_track;
+
+   g2_track_add_shader(&t->cw[1], &t->ca[1], &cmdbuf->state.gfx.desc_state,
+                       &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem);
+   const struct vk_vertex_input_state *vi = cmdbuf->vk.dynamic_graphics_state.vi;
+   u_foreach_bit(i, vi->bindings_valid) {
+      if (i >= cmdbuf->state.gfx.vb.count)
+         continue;
+      const struct panvk_attrib_buf *vb = &cmdbuf->state.gfx.vb.bufs[i];
+      g2_ranges_add(&t->ca[1], vb->address, vb->address + vb->size);
+   }
+   if (draw->index.index_size)
+      g2_ranges_add(&t->ca[1], draw->index.buffer_dev_addr,
+                    draw->index.buffer_dev_addr + draw->index.buffer_size);
+}
+
+/* Whether a shader may write memory. */
+static inline bool
+g2_mem_writes(const struct panvk_g2_mem_info *m)
+{
+   if (!m->valid || m->unknown_w)
+      return true;
+   for (uint32_t k = 0; k < m->count; k++) {
+      if (m->use[k].write)
+         return true;
+   }
+   return false;
+}
+
 /* PANVK_G2_VT_TRACK: whether the vertex/tiler half of this draw has to wait for what subqueue x
  * did before the last barrier. */
 static enum panvk_g2_track_why
@@ -5554,6 +5590,11 @@ g2_track_draw_needs(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_inf
       return PANVK_G2_TRACK_TEX;
    if (w->all || p_atomic_read(&dev->g2_sparse_buffer_seen) || p_atomic_read(&dev->g2_host_imports) > 1)
       return PANVK_G2_TRACK_UNKNOWN;
+   /* The fragment subqueue may still shade varyings of earlier draws (g2_track_frag_vertex()),
+    * whose reads a does not list: a vertex shader that writes memory waits for it. */
+   if (x == PANVK_SUBQUEUE_FRAGMENT && (t->pend & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)) &&
+       g2_mem_writes(&cmdbuf->state.gfx.vs.shader->desc_info.g2_mem))
+      return PANVK_G2_TRACK_VS_WRITE;
    if (vs->info.reads_images && !(opts & 16) &&
        g2_track_image_hits(dev, w, ds, &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem))
       return PANVK_G2_TRACK_TEX;
@@ -5656,6 +5697,8 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
          g2_track_add_shader(&t->cw[1], &t->ca[1], &cmdbuf->state.gfx.desc_state,
                              &fs->desc_info.g2_mem);
    }
+   if (opts & 2048)
+      g2_track_frag_vertex(cmdbuf, draw);
    if (fs && panvk_g2_diagnostics) {
       /* Every 256th buffer a fragment shader writes (trackfsw lines), with the shader and how
        * many fragment-shaded draws came before it. */
@@ -7730,6 +7773,8 @@ panvk_per_arch(cmd_draw_fullscreen)(struct vk_command_buffer *cmd,
       if (fs && (panvk_per_arch(g2_vt_track)() & 2048))
          g2_track_add_shader(&t->cw[1], &t->ca[1], &cmdbuf->state.gfx.desc_state,
                              &fs_desc_info->g2_mem);
+      if (panvk_per_arch(g2_vt_track)() & 2048)
+         g2_track_frag_vertex(cmdbuf, &draw);
    }
 #endif
    struct cs_builder *b =
