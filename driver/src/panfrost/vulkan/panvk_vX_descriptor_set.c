@@ -584,23 +584,32 @@ panvk_init_iub(struct panvk_descriptor_set *set, uint32_t binding,
 #endif
 }
 
-/* What the pool knows of a layout, NULL if its slot belongs to another one. */
+/* What the pool knows of a layout, NULL if the slots it may use all belong to other ones. A slot
+ * is never given back while the pool lives, and the reference it holds keeps the address from
+ * being reused by another layout. */
 static const struct panvk_desc_pool_layout *
 panvk_desc_pool_get_layout(struct panvk_descriptor_pool *pool,
                            struct panvk_descriptor_set_layout *layout)
 {
    const uintptr_t a = (uintptr_t)layout;
-   struct panvk_desc_pool_layout *l =
-      &pool->layouts[((a >> 4) ^ (a >> 12)) % PANVK_DESC_POOL_LAYOUTS];
+   const unsigned h = (a >> 4) ^ (a >> 12);
 
-   if (unlikely(!l->layout)) {
-      vk_descriptor_set_layout_ref(&layout->vk);
-      l->layout = layout;
-      l->bindings = layout->bindings;
-      l->desc_count = layout->desc_count;
-      l->plain = layout->plain;
+   for (unsigned i = 0; i < PANVK_DESC_POOL_PROBES; i++) {
+      struct panvk_desc_pool_layout *l =
+         &pool->layouts[(h + i) % PANVK_DESC_POOL_LAYOUTS];
+
+      if (likely(l->layout == layout))
+         return l;
+      if (!l->layout) {
+         vk_descriptor_set_layout_ref(&layout->vk);
+         l->layout = layout;
+         l->bindings = layout->bindings;
+         l->desc_count = layout->desc_count;
+         l->plain = layout->plain;
+         return l;
+      }
    }
-   return likely(l->layout == layout) ? l : NULL;
+   return NULL;
 }
 
 static VkResult

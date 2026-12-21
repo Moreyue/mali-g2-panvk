@@ -74,7 +74,10 @@ struct panvk_desc_pool_layout {
    bool plain;
 };
 
-#define PANVK_DESC_POOL_LAYOUTS 256 /* a power of two */
+/* TOTK allocates from several hundred layouts: with 256 slots and one place per layout, freeing its
+ * sets still showed the reference count's atomic (2.70 §36). */
+#define PANVK_DESC_POOL_LAYOUTS 1024 /* a power of two */
+#define PANVK_DESC_POOL_PROBES  8
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(panvk_descriptor_set, base, VkDescriptorSet,
                                VK_OBJECT_TYPE_DESCRIPTOR_SET)

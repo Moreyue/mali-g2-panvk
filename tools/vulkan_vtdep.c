@@ -18,6 +18,8 @@
  *   loading; a draw submitted after that reads it in its vertex shader.
  * tex: the value goes into an image instead (a slow fragment shader draws it, a compute shader stores it, a
  *   copy puts it there) and the vertex shader reads that image.
+ * ximg: like copy, but the copy that writes X reads an image (vkCmdCopyImageToBuffer); with tex, a copy from
+ *   that image (vkCmdCopyImage) puts the value into an image that is no render target.
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
  * argument 1 cuts at every such place, 2 also submits each command buffer on its own, with no wait
  * in between.
@@ -56,7 +58,7 @@
    F(vkCmdEndRenderPass) F(vkCmdBindPipeline) F(vkCmdPushConstants) F(vkCmdDraw) \
    F(vkCmdDrawIndexed) F(vkCmdDrawIndirect) F(vkCmdBindVertexBuffers) F(vkCmdBindIndexBuffer) \
    F(vkCmdSetScissor) F(vkCmdSetViewport) F(vkCmdCopyImageToBuffer) F(vkCmdBindDescriptorSets) \
-   F(vkCmdDispatch) F(vkCreateSampler) F(vkCmdCopyBufferToImage) F(vkCreateFence) F(vkResetFences) F(vkWaitForFences) F(vkQueueSubmit) \
+   F(vkCmdDispatch) F(vkCreateSampler) F(vkCmdCopyBufferToImage) F(vkCmdCopyImage) F(vkCreateFence) F(vkResetFences) F(vkWaitForFences) F(vkQueueSubmit) \
    F(vkGetBufferDeviceAddress)
 #define F(n) static PFN_##n n;
 DEVICE_FUNCS(F)
@@ -126,6 +128,31 @@ target(uint32_t w, uint32_t h, VkImageUsageFlags usage, VkImage *image, VkImageV
    if (view_out)
       *view_out = view;
    return fb;
+}
+
+/* An R32_UINT image that is no render target, so that a copy into it takes no framebuffer CRC with it. */
+static VkImage
+plain_image(uint32_t w, uint32_t h, VkImageUsageFlags usage, VkImageView *view_out)
+{
+   VkImageCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+      .format = VK_FORMAT_R32_UINT, .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1,
+      .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage};
+   VkMemoryRequirements mr;
+   VkDeviceMemory m;
+   VkImage image;
+   CHECK(vkCreateImage(device, &ici, NULL, &image));
+   vkGetImageMemoryRequirements(device, image, &mr);
+   VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size,
+      .memoryTypeIndex = memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+   CHECK(vkAllocateMemory(device, &ai, NULL, &m));
+   CHECK(vkBindImageMemory(device, image, m, 0));
+   if (view_out) {
+      VkImageViewCreateInfo vci = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = image,
+         .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R32_UINT,
+         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+      CHECK(vkCreateImageView(device, &vci, NULL, view_out));
+   }
+   return image;
 }
 
 static VkShaderModule
@@ -218,9 +245,9 @@ pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, 
    vkCmdSetScissor(cmd, 0, 1, &sc);
 }
 
-enum { W_COMP, W_FRAG, W_COPY, W_COUNT };
+enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_COUNT };
 enum { R_VB, R_IB, R_IND, R_VSUBO, R_VSSSBO, R_FSUBO, R_BDA, R_BDAU, R_COUNT };
-static const char *wname[] = {"comp", "frag", "copy"};
+static const char *wname[] = {"comp", "frag", "copy", "ximg"};
 static const char *rname[] = {"vb", "ib", "ind", "vsubo", "vsssbo", "fsubo", "bda", "bdau"};
 
 int
@@ -313,6 +340,10 @@ main(int argc, char **argv)
    VkFramebuffer out = target(STEPS, 1, 0, &out_img, NULL), dummy = target(DUMMY, DUMMY, 0, &dummy_img, NULL);
    VkFramebuffer tex = target(DUMMY, DUMMY, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
                               VK_IMAGE_USAGE_TRANSFER_DST_BIT, &tex_img, &tex_view);
+   VkImageView tex2_view;
+   VkImage src_img = plain_image(16, 1, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, NULL);
+   VkImage tex2_img = plain_image(DUMMY, DUMMY, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                  &tex2_view);
 
    const VkDescriptorType types[7] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                                       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -409,18 +440,26 @@ main(int argc, char **argv)
          via = c == W_COUNT * R_COUNT + 2;
       uint32_t bad = 0, got0 = 0, want0 = 0;
 
+      /* ximg-tex reads the image that is no render target; nothing in flight uses the set now. */
+      VkDescriptorImageInfo case_dii = {sampler, img && wr == W_XIMG ? tex2_view : tex_view,
+                                        VK_IMAGE_LAYOUT_GENERAL};
+      VkWriteDescriptorSet case_w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set,
+         .dstBinding = 3, .descriptorCount = 1, .descriptorType = types[3], .pImageInfo = &case_dii};
+      vkUpdateDescriptorSets(device, 1, &case_w, 0, NULL);
+
       for (uint32_t f = 0; f < frames; f++) {
          uint32_t expect[STEPS], cur = 0;
          VkCommandBuffer cmd;
          OPEN(0);
-         VkImageMemoryBarrier ib[3];
-         for (uint32_t i = 0; i < 3; i++)
+         VkImageMemoryBarrier ib[5];
+         const VkImage ib_img[5] = {out_img, dummy_img, tex_img, src_img, tex2_img};
+         for (uint32_t i = 0; i < 5; i++)
             ib[i] = (VkImageMemoryBarrier){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                .dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
-               .image = i == 2 ? tex_img : i ? dummy_img : out_img, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+               .image = ib_img[i], .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
          vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
-                              0, NULL, 0, NULL, 3, ib);
+                              0, NULL, 0, NULL, 5, ib);
          if (chain) {
             vkCmdFillBuffer(cmd, x, 0, X_SIZE, serial);
             barrier(cmd);
@@ -464,6 +503,11 @@ main(int argc, char **argv)
                uint32_t *d = staging + k * X_SIZE / 4;
                d[0] = 3 * v; d[1] = 3 * v + 1; d[2] = 3 * v + 2;
                d[4] = 3; d[5] = 1; d[6] = 3 * v; d[7] = 0; d[8] = v;
+               /* ximg: the 64 bytes go through an image of 16 texels first. */
+               VkBufferImageCopy up = {.bufferOffset = k * X_SIZE,
+                  .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {16, 1, 1}};
+               if (wr == W_XIMG)
+                  vkCmdCopyBufferToImage(cmd, s, src_img, VK_IMAGE_LAYOUT_GENERAL, 1, &up);
                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c_slow_y);
                PUSH(v);
                vkCmdDispatch(cmd, 1, 1, 1);
@@ -471,7 +515,15 @@ main(int argc, char **argv)
                VkBufferCopy region = {k * X_SIZE, 0, 64};
                VkBufferImageCopy to_img = {.bufferOffset = k * X_SIZE + 32,
                   .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {1, 1, 1}};
-               if (img)
+               VkBufferImageCopy down = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                  .imageExtent = {16, 1, 1}};
+               VkImageCopy texel = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .srcOffset = {8, 0, 0},
+                  .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .extent = {1, 1, 1}};
+               if (wr == W_XIMG && img)
+                  vkCmdCopyImage(cmd, src_img, VK_IMAGE_LAYOUT_GENERAL, tex2_img, VK_IMAGE_LAYOUT_GENERAL, 1, &texel);
+               else if (wr == W_XIMG)
+                  vkCmdCopyImageToBuffer(cmd, src_img, VK_IMAGE_LAYOUT_GENERAL, x, 1, &down);
+               else if (img)
                   vkCmdCopyBufferToImage(cmd, s, tex_img, VK_IMAGE_LAYOUT_GENERAL, 1, &to_img);
                else
                   vkCmdCopyBuffer(cmd, s, x, 1, &region);

@@ -624,6 +624,58 @@ g2_xfer_dst_kind(const struct panvk_buffer *dst)
                             VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT)) ? 2 : 1;
 }
 
+/* PANVK_G2_VT_TRACK: the memory of every plane of an image, as for a render pass that writes it
+ * (g2_track_attachment()). False when it is not known. */
+static bool
+g2_xfer_image(const struct panvk_image *img, uint64_t *range)
+{
+   for (uint32_t p = 0; p < img->plane_count; p++) {
+      const struct pan_image_layout *layout = &img->planes[p].plane.layout;
+      const uint64_t base = img->planes[p].plane.base;
+
+      if (!base || img->sparse.device_address)
+         return false;
+      range[0] = MIN2(range[0], base);
+      range[1] = MAX2(range[1], base + layout->slices[0].offset_B + layout->data_size_B);
+   }
+   return img->plane_count > 0;
+}
+
+/* What the copy recorded next writes (w) and reads (r), for g2_track_dispatch(). Without this a
+ * meta dispatch counts as writing all of memory. */
+static void
+g2_xfer_set(struct panvk_cmd_buffer *cmdbuf, const uint64_t *w, const uint64_t *r)
+{
+   memcpy(cmdbuf->state.g2_xfer_w, w, sizeof(cmdbuf->state.g2_xfer_w));
+   memcpy(cmdbuf->state.g2_xfer_r, r, sizeof(cmdbuf->state.g2_xfer_r));
+   cmdbuf->state.g2_xfer_known = true;
+}
+
+/* Memory ranges of the regions of a copy between memory and an image. */
+static bool
+g2_xfer_regions(const VkCopyDeviceMemoryImageInfoKHR *info, uint64_t *range)
+{
+   for (uint32_t i = 0; i < info->regionCount; i++) {
+      const VkDeviceAddressRangeKHR *a = &info->pRegions[i].addressRange;
+
+      if (!a->address || a->size == VK_WHOLE_SIZE || a->address + a->size < a->address)
+         return false;
+      range[0] = MIN2(range[0], a->address);
+      range[1] = MAX2(range[1], a->address + a->size);
+   }
+   return true;
+}
+
+static void
+g2_xfer_memory_image(struct panvk_cmd_buffer *cmdbuf, const struct panvk_image *img,
+                     const VkCopyDeviceMemoryImageInfoKHR *info, bool to_image)
+{
+   uint64_t mem[2] = {UINT64_MAX, 0}, im[2] = {UINT64_MAX, 0};
+
+   if (panvk_per_arch(g2_vt_track)() && g2_xfer_image(img, im) && g2_xfer_regions(info, mem))
+      g2_xfer_set(cmdbuf, to_image ? im : mem, to_image ? mem : im);
+}
+
 VKAPI_ATTR void VKAPI_CALL
 panvk_per_arch(CmdCopyBuffer2)(VkCommandBuffer commandBuffer,
                                const VkCopyBufferInfo2 *pCopyBufferInfo)
@@ -663,10 +715,38 @@ panvk_per_arch(CmdCopyMemoryKHR)(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
    struct panvk_cmd_meta_compute_save_ctx save = {0};
+#if PAN_ARCH == 15
+   /* CmdCopyBuffer2 has said already when it comes through it. */
+   const bool g2_here = !cmdbuf->state.g2_xfer_known && panvk_per_arch(g2_vt_track)();
+
+   if (g2_here) {
+      uint64_t w[2] = {UINT64_MAX, 0}, r[2] = {UINT64_MAX, 0};
+      bool ok = true;
+
+      for (uint32_t i = 0; i < pCopyMemoryInfo->regionCount && ok; i++) {
+         const VkDeviceMemoryCopyKHR *c = &pCopyMemoryInfo->pRegions[i];
+         const uint64_t size = c->srcRange.size;
+
+         ok = c->srcRange.address && c->dstRange.address && size != VK_WHOLE_SIZE &&
+              c->srcRange.address + size >= c->srcRange.address &&
+              c->dstRange.address + size >= c->dstRange.address;
+         w[0] = MIN2(w[0], c->dstRange.address);
+         w[1] = MAX2(w[1], c->dstRange.address + size);
+         r[0] = MIN2(r[0], c->srcRange.address);
+         r[1] = MAX2(r[1], c->srcRange.address + size);
+      }
+      if (ok)
+         g2_xfer_set(cmdbuf, w, r);
+   }
+#endif
 
    meta_compute_start(cmdbuf, &save);
    vk_meta_copy_memory(&cmdbuf->vk, &dev->meta, pCopyMemoryInfo);
    meta_compute_end(cmdbuf, &save);
+#if PAN_ARCH == 15
+   if (g2_here)
+      cmdbuf->state.g2_xfer_known = false;
+#endif
 }
 
 static bool
@@ -1030,9 +1110,15 @@ panvk_per_arch(CmdCopyMemoryToImageKHR)(
             b, panvk_image_plane_crc_header_addr(img));
       }
 #endif
+#if PAN_ARCH == 15
+      g2_xfer_memory_image(cmdbuf, img, pCopyMemoryInfo, true);
+#endif
       vk_meta_copy_memory_to_image(&cmdbuf->vk, &dev->meta,
                                    pCopyMemoryInfo, &img_props,
                                    VK_PIPELINE_BIND_POINT_COMPUTE);
+#if PAN_ARCH == 15
+      cmdbuf->state.g2_xfer_known = false;
+#endif
       meta_compute_end(cmdbuf, &save);
    }
 
@@ -1062,8 +1148,14 @@ panvk_per_arch(CmdCopyImageToMemoryKHR)(
    struct panvk_cmd_meta_compute_save_ctx save = {0};
 
    meta_compute_start(cmdbuf, &save);
+#if PAN_ARCH == 15
+   g2_xfer_memory_image(cmdbuf, img, pCopyMemoryInfo, false);
+#endif
    vk_meta_copy_image_to_memory(&cmdbuf->vk, &dev->meta, pCopyMemoryInfo,
                                 &img_props);
+#if PAN_ARCH == 15
+   cmdbuf->state.g2_xfer_known = false;
+#endif
    meta_compute_end(cmdbuf, &save);
 }
 
@@ -1281,9 +1373,19 @@ panvk_per_arch(CmdCopyImage2)(VkCommandBuffer commandBuffer,
             b, panvk_image_plane_crc_header_addr(dst_img));
       }
 #endif
+#if PAN_ARCH == 15
+      uint64_t g2_w[2] = {UINT64_MAX, 0}, g2_r[2] = {UINT64_MAX, 0};
+
+      if (panvk_per_arch(g2_vt_track)() && g2_xfer_image(dst_img, g2_w) &&
+          g2_xfer_image(src_img, g2_r))
+         g2_xfer_set(cmdbuf, g2_w, g2_r);
+#endif
       vk_meta_copy_image(&cmdbuf->vk, &dev->meta, pCopyImageInfo,
                          &src_img_props, &dst_img_props,
                          VK_PIPELINE_BIND_POINT_COMPUTE);
+#if PAN_ARCH == 15
+      cmdbuf->state.g2_xfer_known = false;
+#endif
       meta_compute_end(cmdbuf, &save);
    }
 

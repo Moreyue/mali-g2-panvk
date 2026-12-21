@@ -94,6 +94,8 @@ struct vk_cmd_queue {
    struct util_dynarray pipeline_layouts;
    struct util_dynarray update_templates;
    struct util_dynarray set_layouts;
+   /* Objects the arrays above already hold a reference to, by a hash of their address. */
+   const void *held[64];
 };
 
 enum vk_cmd_type {
@@ -181,6 +183,7 @@ vk_cmd_queue_init(struct vk_cmd_queue *queue)
    util_dynarray_init(&queue->pipeline_layouts, NULL);
    util_dynarray_init(&queue->update_templates, NULL);
    util_dynarray_init(&queue->set_layouts, NULL);
+   memset(queue->held, 0, sizeof(queue->held));
 }
 
 static inline void
@@ -260,6 +263,22 @@ size_t vk_cmd_queue_type_sizes[] = {
 % endfor
 };
 
+/* Whether the queue already holds a reference to obj; if not, notes that it is about to take one.
+ * One per object is enough until the queue is freed. Games bind the same layouts again and again,
+ * and each reference is an atomic on a line that the thread executing the queue keeps reading.
+ * Different objects alive at once have different addresses, so one table serves every kind.
+ */
+static inline bool
+enqueue_holds(struct vk_cmd_queue *queue, const void *obj)
+{
+   const uintptr_t a = (uintptr_t)obj;
+   const void **slot = &queue->held[((a >> 4) ^ (a >> 10)) % ARRAY_SIZE(queue->held)];
+   if (*slot == obj)
+      return true;
+   *slot = obj;
+   return false;
+}
+
 /* From the application's perspective, the vk_cmd_queue_entry can outlive the
  * layout. Take a reference.
  */
@@ -267,6 +286,8 @@ static inline void
 enqueue_pipeline_layout(struct vk_cmd_queue *queue, VkPipelineLayout layout)
 {
    VK_FROM_HANDLE(vk_pipeline_layout, vklayout, layout);
+   if (enqueue_holds(queue, vklayout))
+      return;
    vk_pipeline_layout_ref(vklayout);
    util_dynarray_append(&queue->pipeline_layouts, vklayout);
 }
@@ -275,6 +296,8 @@ static void
 enqueue_descriptor_layout(struct vk_cmd_queue *queue, VkDescriptorSetLayout layout)
 {
    VK_FROM_HANDLE(vk_descriptor_set_layout, vklayout, layout);
+   if (enqueue_holds(queue, vklayout))
+      return;
    vk_descriptor_set_layout_ref(vklayout);
    util_dynarray_append(&queue->set_layouts, vklayout);
 }
@@ -283,6 +306,8 @@ static void
 enqueue_descriptor_template(struct vk_cmd_queue *queue, VkDescriptorUpdateTemplate templ)
 {
    VK_FROM_HANDLE(vk_descriptor_update_template, vktempl, templ);
+   if (enqueue_holds(queue, vktempl))
+      return;
    vk_descriptor_update_template_ref(vktempl);
    util_dynarray_append(&queue->update_templates, vktempl);
 }
