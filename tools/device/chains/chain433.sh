@@ -13,13 +13,13 @@ faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Proce
 restore() { for p in $(pidof vulkan_vtdep); do kill -9 $p; done; for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done
   echo "dmesg $(faults)"; echo "props $(getprop | grep -E 'debug.mesa.*\[[^]]' | tr '\n' ' ')"; echo CHAIN433_DONE; }
 trap restore EXIT; trap 'exit 4' INT TERM HUP
-for push in 0 1; do for ev in 0 1 2 3 4; do
-  case $push$ev in 00) V="def 2274 2274/2 skip6";; 03) V="def 2274 2274/1 2274/2";; 0*) V="def 2274 2274/1 2274/2 skip6";;
-    10) V="def 2274";; *) V="def 2274 2274/2";; esac
+for c in "0 0 def 2274 skip6" "0 1 def 2274/2 skip6" "0 2 def 2274 2274/1 2274/2 skip6" "0 3 def 2274" "0 4 def 2274/2 skip6" \
+         "1 2 def 2274/2" "1 4 def"; do
+  set -- $c; push=$1; ev=$2; shift 2; V="$*"
   export VTDEP_PUSH=$push VTDEP_EVENT=$ev; echo "== VTDEP_PUSH=$push VTDEP_EVENT=$ev"
   sh chain390.sh $tag "$V" | grep -v CHAIN390_DONE | cut -c1-400
   [ "$(faults)" = 0 ] || { echo "fault, stop"; exit 5; }
-done; done
+done
 # event.lazy=0 (the old way: every subqueue emits its deferred waits first) tells a test fault from a driver fault.
 export VTDEP_PUSH=0
 for l in "0 2" "0 3" "0 4" "2 2" "2 4"; do setprop debug.mesa.panvk.g2.event.lazy ${l% *}; export VTDEP_EVENT=${l#* }

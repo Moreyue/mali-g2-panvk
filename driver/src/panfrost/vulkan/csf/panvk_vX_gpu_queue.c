@@ -1554,13 +1554,15 @@ panvk_kbase_csf_done(void *data, bool ok)
  * application overlap with the recording of the next. -2: a signalling submission waits for the
  * previous signalling one. Negative otherwise: no limit. */
 DEBUG_GET_ONCE_NUM_OPTION(kbase_max_inflight, "PANVK_KBASE_MAX_INFLIGHT", 2)
-/* PANVK_KBASE_INFLIGHT_FRAMES=<n> (default 1, 0 off): count the in-flight limit in frames. The
- * limit becomes n times the number of submissions the previous frame made (frames end where an
- * image goes back to the window), never below PANVK_KBASE_MAX_INFLIGHT and never above 64. A
- * game that submits twice a frame keeps the limit it has; one that submits a dozen times a
- * frame is no longer held to two of those pieces, which made it wait inside vkQueueSubmit for
- * work it would overlap with. Without presents the limit stays PANVK_KBASE_MAX_INFLIGHT. */
-DEBUG_GET_ONCE_NUM_OPTION(kbase_inflight_frames, "PANVK_KBASE_INFLIGHT_FRAMES", 1)
+/* PANVK_KBASE_INFLIGHT_FRAMES=<n> (default 2 since exp314, 1 before, 0 off): count the in-flight
+ * limit in frames. The limit becomes n times the number of submissions the previous frame made
+ * (frames end where an image goes back to the window), never below PANVK_KBASE_MAX_INFLIGHT and
+ * never above 64. One that submits a dozen times a frame is no longer held to two of those
+ * pieces, which made it wait inside vkQueueSubmit for work it would overlap with. With 1, a game
+ * whose CPU and GPU take about as long per frame (Kirby in Eden) still spent 39% of its
+ * submitting thread blocked here and the GPU idled; 2 frames: +8.9% (2.70 §49). Without presents
+ * the limit stays PANVK_KBASE_MAX_INFLIGHT. */
+DEBUG_GET_ONCE_NUM_OPTION(kbase_inflight_frames, "PANVK_KBASE_INFLIGHT_FRAMES", 2)
 static unsigned g2_inflight_limit;
 
 /* Diagnostics: where the submitting thread's time goes. blocked = waiting for an earlier

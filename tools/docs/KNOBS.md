@@ -55,7 +55,7 @@ Policy marker: biblioklept
 | 片元 shader 的 if 拍平上限 | `PAN_G2_SELECT_LIMIT`（0 = 沿用 64） | LOR（DDR 锁频）设 8：每帧 GPU_ACTIVE −3.8%，指令发射 −10.4%（2.26）。叠在 `UNIFORM_IF=8` 上没有额外收益，两者是同一件事（2.27） | 2.26、2.27 |
 | ADPF 性能提示会话 | `PANVK_G2_ADPF`（0）、`PANVK_G2_ADPF_THREADS`（0） | 979 MHz 锁频 +19%（exp57，32.96 对 27.68）。不锁频 19.7 → 36.5 fps。TOTK 无收益。**默认待用户决定** | 2.20 |
 | 在途数 2 | `PANVK_KBASE_MAX_INFLIGHT`（**2026-12-11 起默认 2**） | LOR 锁频 36 → 60 fps（栈 i + guard），默认配置 30 → 43；拉通知栏时界面比原厂差一档（2.56 的帧 fence 默认开以后和原厂持平） | 2.53、2.54 |
-| 按帧计的在途上限 | `PANVK_KBASE_INFLIGHT_FRAMES`（**1**，2.63 起，`ea91cc8`） | 上限 = n × 上一帧的提交次数（不低于 `MAX_INFLIGHT`，不超过 64）。锁频 TOTK 24.56 / 23.71 → 26.84 / 26.11（`=1`）；系统调频器 16.55 / 16.59 → 20.45 / 21.37 fps（+26%，原厂 22.40 / 22.18）；LOR 无变化（上限仍是 2）。与 `UBO_PUSH`、`WIDEN_TRACK` 一起，TOTK 每三角形 `GPU_ACTIVE` 旧 32.84 / 32.61 → 新 30.28 / 30.79（−6.7%，2.63 §13、§14） | 2.63 |
+| 按帧计的在途上限 | `PANVK_KBASE_INFLIGHT_FRAMES`（**2**，exp314 起；2.63 起为 1，`ea91cc8`） | 上限 = n × 上一帧的提交次数（不低于 `MAX_INFLIGHT`，不超过 64）。锁频 TOTK 24.56 / 23.71 → 26.84 / 26.11（`=1`）；系统调频器 16.55 / 16.59 → 20.45 / 21.37 fps（+26%，原厂 22.40 / 22.18）；LOR 无变化（上限仍是 2）。与 `UBO_PUSH`、`WIDEN_TRACK` 一起，TOTK 每三角形 `GPU_ACTIVE` 旧 32.84 / 32.61 → 新 30.28 / 30.79（−6.7%，2.63 §13、§14） | 2.63 |
 | 让系统的逐帧调频接管 | `PANVK_KBASE_FRAME_FENCE`（**2026-12-11 起默认 1**） | LOR 不锁频：GPU 定在 979 MHz，54–59 fps（跟 DDR 档位走；不接管是 51 或 60 两种状态，平均相当），SoC 低 5–15 °C；拉通知栏 14 轮没有慢档（不带标志 5 轮里 2 轮 28 fps）。TOTK 系统不接管，无变化 | 2.56 |
 | 降低组优先级、缩短调度周期 | `PANVK_KBASE_GROUP_PRIORITY`（−1） | 没有收益 | 3 |
 | BO 内存标志、提交结束刷新方式 | `PANVK_KBASE_MEM_SET/CLR`、`PANVK_KBASE_FLUSH_MODE`（0） | 合成测试 4% 以内。**`FLUSH_MODE=1` 在 LOR 里第 8 次提交卡死，内核软复位 GPU，游戏里不要再用** | 3、2.26 |
@@ -68,7 +68,7 @@ Policy marker: biblioklept
 
 Android 上的属性名由环境变量名转换而来：全部小写，`_` 换成 `.`，再加 `debug.mesa.` 前缀，例如 `PANVK_G2_HSR` → `debug.mesa.panvk.g2.hsr`。
 
-“默认”列是代码里的默认值（2026-12-14 核对）。非 0 的默认值都是经 A/B 确认的默认路径，不是“不改变行为”的实验开关。驱动侧：`SHARED_SB`、`DISPATCH_NOSIG`、`QUIET_SKIP=3`、`PASS_NOSIG=3`、`IRD=59`、`EMPTY_CLEAR=2`、`BARRIER_SB=3`、`INV_BY_STAGE`、`MEM_GROUP=10`、`EXPERIMENTAL`、`ZS_GUARD`、`ZS_PRELOAD`、`TIB_SIZE=65536`、`AFBC_CRC`、`CRC_INTERSECT`、`UNUSED_ATT=3`、`ANB_CRC`、`WSI_AFBC`、`BDA_WIDEN_TRACK`、`KBASE_MAX_INFLIGHT=2`、`KBASE_INFLIGHT_FRAMES=1`、`KBASE_FRAME_FENCE`。编译器侧：`BDA_PUSH=5`、`UBO_PUSH=7`、`GCM_VN=4`、`UNIFORM_IF=8`、`FUSE_CSEL`、`PRELOAD_DIRECT`、`IDVS_SPEC`、`FOLD_FRAG_W`、`LUT3`、`TEX_SIZE_FAU=3`、`EMPTY_IF`、`ISEL=131327`、`MEDIUMP=1`、`AFBC_R32=5`、`AFBC_YTR`、`RESCHED`。
+“默认”列是代码里的默认值（2026-12-14 核对）。非 0 的默认值都是经 A/B 确认的默认路径，不是“不改变行为”的实验开关。驱动侧：`SHARED_SB`、`DISPATCH_NOSIG`、`QUIET_SKIP=3`、`PASS_NOSIG=3`、`IRD=59`、`EMPTY_CLEAR=2`、`BARRIER_SB=3`、`INV_BY_STAGE`、`MEM_GROUP=10`、`EXPERIMENTAL`、`ZS_GUARD`、`ZS_PRELOAD`、`TIB_SIZE=65536`、`AFBC_CRC`、`CRC_INTERSECT`、`UNUSED_ATT=3`、`ANB_CRC`、`WSI_AFBC`、`BDA_WIDEN_TRACK`、`KBASE_MAX_INFLIGHT=2`、`KBASE_INFLIGHT_FRAMES=2`、`KBASE_FRAME_FENCE`。编译器侧：`BDA_PUSH=5`、`UBO_PUSH=7`、`GCM_VN=4`、`UNIFORM_IF=8`、`FUSE_CSEL`、`PRELOAD_DIRECT`、`IDVS_SPEC`、`FOLD_FRAG_W`、`LUT3`、`TEX_SIZE_FAU=3`、`EMPTY_IF`、`ISEL=131327`、`MEDIUMP=1`、`AFBC_R32=5`、`AFBC_YTR`、`RESCHED`。
 
 | 开关 | 默认 | 含义 |
 | --- | --- | --- |
@@ -95,7 +95,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `MALI_G2_REPLAY_GUARD` | 未设 | `replay_nir` 打印每个片元 shader 的 discard 守卫（字、掩码、discard 条数） |
 | `PANVK_G2_VT_NO_FRAG_WAIT` | 0 | 屏障处 tiler 不等 fragment。**不安全**，只用来测量 |
 | `PANVK_KBASE_MAX_INFLIGHT` | 2 | 在途数：`vkQueueSubmit` 返回时这个队列还允许几次提交在跑。2026-12-11 从 1 改成 2（2.53、2.54）。1：每次提交等上一次跑完，界面完全不受游戏影响，LOR 帧率少 30–40%。`-2`：带 signal 的提交等上一个带 signal 的提交。其它负数：不限 |
-| `PANVK_KBASE_INFLIGHT_FRAMES` | **1**（2.63 起，`ea91cc8`） | 0 关闭。n > 0 时在途上限 = n × 上一帧的提交次数（帧以 `QueueSignalReleaseImageANDROID` 为界），不低于 `PANVK_KBASE_MAX_INFLIGHT`，不超过 64；不 present 的程序保持原来的上限。`latstat` 行有 `inflight_limit=`。属性 `debug.mesa.panvk.kbase.inflight.frames`，回退设 0（2.63 §10、§13、§14） |
+| `PANVK_KBASE_INFLIGHT_FRAMES` | **2**（exp314 起；2.63 到 exp313 为 1，`ea91cc8`） | 0 关闭。n > 0 时在途上限 = n × 上一帧的提交次数（帧以 `QueueSignalReleaseImageANDROID` 为界），不低于 `PANVK_KBASE_MAX_INFLIGHT`，不超过 64；不 present 的程序保持原来的上限。`latstat` 行有 `inflight_limit=`。属性 `debug.mesa.panvk.kbase.inflight.frames`，回退设 0（2.63 §10、§13、§14）。Eden《星之卡比》CPU 和 GPU 每帧耗时相近，1 帧时提交线程 39% 的时间阻塞在这里；2 帧站立 34.90 → 37.99 fps（+8.9%），3 帧 38.9（2.70 §49） |
 | `PANVK_KBASE_FRAME_FENCE` | 1 | 上屏时另建一个带内核私有标志的 fence，系统的帧调度服务（SchedGenius）才接管游戏的 GPU / L3 / DDR 调频（2.56）。2026-12-11 加入并默认开。`0`：不带，系统不接管，LOR 拉通知栏时会掉进慢档。`2`：每个提交 fence 都带，会在 `perf_actuator` 里留脏条目，只作对照。 |
 | `PANVK_KBASE_FRAME_FENCE_DONE` | 0 | 和 `FRAME_FENCE=1` 一起用：上屏时等待都已完成（或没有等待，游戏先在 CPU 上等过）也给这一帧一个带标志的 fence，从单独的 KCPU 队列立即触发，让系统帧调度能看到每一帧（exp200，2026-12-15 加入）。锁 GPU / DDR 的链里原厂和我们都不被接管（2.69 §90），所以还没在锁频条件下测；要测须不锁频，并先用 2.56 的 kprobe 查立即触发的 fence 会不会在 `queueBuffer` 登记前回调、留下脏条目。 |
 | `PANVK_KBASE_WAIT_POLL` | 0 | 1：fence 等待者对提交自己的 sync file 先 `poll(fd, 0)`，未完成时直接 `poll()` 这些 fd 的 dup（最多 8 个，≤2 ms 一轮），不等事件线程转发。TOTK 三轮对照无差别；带它的回归 36 个 PASS（exp134）。在途数 16 时事件线程转发延迟 `hop_us` 74–96 µs，没有可省的空间（2.63 §6、§10） |
