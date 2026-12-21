@@ -177,11 +177,18 @@ panvk_image_supports_tiled_block_copies(struct panvk_image *image)
 {
    struct panvk_physical_device *phys_dev =
       to_panvk_physical_device(image->vk.base.device->physical);
+   /* PANVK_G2_TILED_BLOCKS (default 1): U-interleaved tiles hold 4x4 blocks whatever the block footprint, and the
+    * copy shaders swizzle block coordinates, so any 2D block size can be tiled (ASTC 5x5 to 12x12 too). 0 keeps
+    * the old rule, 4x4 blocks only; other footprints are then LINEAR. */
+   static int any_block = -1;
+   if (any_block < 0)
+      any_block = debug_get_num_option("PANVK_G2_TILED_BLOCKS", 1) != 0;
    return pan_arch(phys_dev->kmod.dev->props.gpu_id) >= 15 &&
           image->vk.image_type == VK_IMAGE_TYPE_2D &&
           vk_format_is_compressed(image->vk.format) &&
-          vk_format_get_blockwidth(image->vk.format) == 4 &&
-          vk_format_get_blockheight(image->vk.format) == 4 &&
+          util_format_get_blockdepth(vk_format_to_pipe_format(image->vk.format)) == 1 &&
+          (any_block || (vk_format_get_blockwidth(image->vk.format) == 4 &&
+                         vk_format_get_blockheight(image->vk.format) == 4)) &&
           !panvk_bc_emu_format(phys_dev, image->vk.format);
 }
 

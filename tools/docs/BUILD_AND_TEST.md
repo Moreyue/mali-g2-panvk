@@ -80,7 +80,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 ## 回归和单项测试
 
-- `tools/device/regress.sh <标签>...`：合成回归（MSAA 的清屏、采样、解析，3 种格式 × 2–16 采样 × 单层 / 数组；`vulkan_tiles` 的颜色、深度、模板；默认 36 例，`REGRESS_SUITES="msaa tiles depthrb"` 再加 8 例深度 / 模板读回，这 8 例每例约 40 秒），`vendor` 表示原厂驱动，结果在 `Download/panvk-regress/<标签>.txt`。每个新驱动先过这一步。
+- `tools/device/regress.sh <标签>...`：合成回归（MSAA 的清屏、采样、解析，3 种格式 × 2–16 采样 × 单层 / 数组；`vulkan_tiles` 的颜色、深度、模板；默认 36 例，`REGRESS_SUITES="msaa tiles depthrb"` 再加 8 例深度 / 模板读回，这 8 例每例约 40 秒），`vendor` 表示原厂驱动，结果在 `Download/panvk-regress/<标签>.txt`。每个新驱动先过这一步。改到压缩纹理布局或拷贝时再跑 `tools/device/astccheck.sh <标签>`：BC1 / BC3 / BC7 和 ASTC 4×4 到 12×12 的上传、分段上传、图像拷贝、mip 2 / 第 2 层，两种尺寸共 120 例，最后打印每种 ASTC 选中的 modifier（2.70 §43）。
 - 提交顺序和 multiview：`vulkan_order <驱动> [order|view|all|lost] [次数]`（`tools/order-build.sh`），结尾要是 `ORDER_RESULT PASS`。改动提交、fence 或顶点输入寄存器后跑；`lost` 要带 `PANVK_G2_DIAGNOSTICS=1 KBASE_CSF_TEST_LOST=20`（2.69 §137）。
 - 屏障和写回相关的开关：在 8 个进程的负载下跑 `vulkan_unatt` 各模式，单跑回归看不出问题。
 - 单个 shader：`vulkan_fsrun <驱动> <spv> <宽> <高> <帧数> [格式]`，`FSRUN_PASSES`、`FSRUN_DUMP` 等见源码开头。数值检查的例子：`fixtures/fsrun_logexp.frag` 加 `fsrun_logexp.py`。原厂驱动不要跑用到 set 1 资源的 TOTK shader（GPU 缺页）。

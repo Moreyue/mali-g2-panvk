@@ -64,11 +64,20 @@ pattern(uint32_t x, uint32_t y, uint32_t frame)
           ((x * 23 + y * 31 + frame * 53) & 255) << 24;
 }
 
+/* ASTC LDR UNORM formats from 4x4 to 12x12; every test block is a void-extent (constant colour) block, which is
+ * valid for any footprint. */
+static int
+is_astc(VkFormat format)
+{
+   return format >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && format <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK &&
+          (format - VK_FORMAT_ASTC_4x4_UNORM_BLOCK) % 2 == 0;
+}
+
 static uint32_t
 block_color(VkFormat format, uint32_t x, uint32_t y, uint32_t frame)
 {
    uint32_t c = pattern(x, y, frame);
-   if (format == VK_FORMAT_ASTC_4x4_UNORM_BLOCK) return c;
+   if (is_astc(format)) return c;
    if (format == VK_FORMAT_BC7_UNORM_BLOCK) return c & 0xfefefefe;
    static const uint8_t five[8] = {0, 4, 8, 12, 19, 23, 27, 31};
    static const uint8_t six[8] = {0, 9, 18, 27, 36, 45, 54, 63};
@@ -206,7 +215,11 @@ main(int argc, char **argv)
    VkFormat format = argc > 6 ? strtoul(argv[6], NULL, 10) : VK_FORMAT_R8G8B8A8_UNORM;
    if (copy_via_rgba16 && (!image_copy || format != VK_FORMAT_BC1_RGB_UNORM_BLOCK || mip)) return 2;
    int compressed = format == VK_FORMAT_BC1_RGB_UNORM_BLOCK || format == VK_FORMAT_BC3_UNORM_BLOCK ||
-      format == VK_FORMAT_BC7_UNORM_BLOCK || format == VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+      format == VK_FORMAT_BC7_UNORM_BLOCK || is_astc(format);
+   static const uint8_t astc_wh[14][2] = {{4, 4}, {5, 4}, {5, 5}, {6, 5}, {6, 6}, {8, 5}, {8, 6}, {8, 8},
+                                          {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12}};
+   uint32_t bw = is_astc(format) ? astc_wh[(format - VK_FORMAT_ASTC_4x4_UNORM_BLOCK) / 2][0] : 4;
+   uint32_t bh = is_astc(format) ? astc_wh[(format - VK_FORMAT_ASTC_4x4_UNORM_BLOCK) / 2][1] : 4;
    int wide = format == VK_FORMAT_R16G16B16A16_UNORM || format == VK_FORMAT_R16G16B16A16_SFLOAT ||
       format == VK_FORMAT_R32G32B32A32_SFLOAT;
    if (!w || !h || w > 4096 || h > 4096 || !frames || frames > 1000 ||
@@ -219,7 +232,7 @@ main(int argc, char **argv)
    uint32_t bpp = format == VK_FORMAT_R32G32B32A32_SFLOAT ? 16 : wide ? 8 : format == VK_FORMAT_R8_UNORM ? 1 :
       (format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_B8G8R8A8_UNORM ? 4 : 2);
    size_t pixels = (size_t)w * h;
-   uint32_t blocks_w = (w + 3) / 4, blocks_h = (h + 3) / 4;
+   uint32_t blocks_w = (w + bw - 1) / bw, blocks_h = (h + bh - 1) / bh;
    uint32_t block_bytes = format == VK_FORMAT_BC1_RGB_UNORM_BLOCK ? 8 : 16;
    size_t raw_size = compressed ? (size_t)blocks_w * blocks_h * block_bytes : pixels * bpp;
    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -310,7 +323,7 @@ main(int argc, char **argv)
    VkPhysicalDeviceFeatures supported, enabled = {0};
    vkGetPhysicalDeviceFeatures(physical, &supported);
    if (compressed) {
-      if (format == VK_FORMAT_ASTC_4x4_UNORM_BLOCK) {
+      if (is_astc(format)) {
          if (!supported.textureCompressionASTC_LDR) return 2;
          enabled.textureCompressionASTC_LDR = VK_TRUE;
       } else {
@@ -768,7 +781,7 @@ main(int argc, char **argv)
             for (uint32_t bx = 0; bx < blocks_w; bx++) {
                uint32_t c = block_color(format, bx, by, frame);
                uint8_t *p = (uint8_t *)mapped[0] + ((size_t)by * blocks_w + bx) * block_bytes;
-               if (format == VK_FORMAT_ASTC_4x4_UNORM_BLOCK) {
+               if (is_astc(format)) {
                   uint64_t header = UINT64_C(0xfffffffffffffdfc);
                   memcpy(p, &header, 8);
                   for (unsigned channel = 0; channel < 4; channel++) {
@@ -810,7 +823,7 @@ main(int argc, char **argv)
                }
             }
          } else if (compressed) {
-            c = block_color(format, (i % w) / 4, (i / w) / 4, frame);
+            c = block_color(format, (i % w) / bw, (i / w) / bh, frame);
          } else if (format == VK_FORMAT_R8_UNORM) {
             ((uint8_t *)mapped[0])[i] = c & 255;
             c = (c & 255) | 0xff000000;
@@ -863,18 +876,18 @@ main(int argc, char **argv)
          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &ib);
       VkBufferImageCopy region = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, layer, 1},
          .imageExtent = {w, h, 1}};
-      uint32_t xs[3] = {0, (w / 2) & ~3u, w}, ys[3] = {0, (h / 2) & ~3u, h};
+      uint32_t xs[3] = {0, (w / 2) / bw * bw, w}, ys[3] = {0, (h / 2) / bh * bh, h};
       int split = xs[1] && ys[1];
       if (split_upload && split) {
          VkBufferImageCopy parts[4];
          for (unsigned y = 0; y < 2; y++) for (unsigned x = 0; x < 2; x++) {
             VkBufferImageCopy *p = &parts[y * 2 + x];
             *p = region;
-            p->bufferRowLength = compressed ? blocks_w * 4 : w;
-            p->bufferImageHeight = compressed ? blocks_h * 4 : h;
+            p->bufferRowLength = compressed ? blocks_w * bw : w;
+            p->bufferImageHeight = compressed ? blocks_h * bh : h;
             p->imageOffset = (VkOffset3D){xs[x], ys[y], 0};
             p->imageExtent = (VkExtent3D){xs[x + 1] - xs[x], ys[y + 1] - ys[y], 1};
-            p->bufferOffset = compressed ? ((size_t)(ys[y] / 4) * blocks_w + xs[x] / 4) * block_bytes :
+            p->bufferOffset = compressed ? ((size_t)(ys[y] / bh) * blocks_w + xs[x] / bw) * block_bytes :
                ((size_t)ys[y] * w + xs[x]) * bpp;
          }
          vkCmdCopyBufferToImage(command, buffers[0], image, VK_IMAGE_LAYOUT_GENERAL, 4, parts);
