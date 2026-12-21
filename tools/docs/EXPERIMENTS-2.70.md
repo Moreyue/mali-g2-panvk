@@ -480,7 +480,17 @@ Policy marker: biblioklept
     - 写标记是精确的：`g2_collect_mem_uses` 在描述符和显式 IO 降级之前跑，存储缓冲区的写经 `nir_chase_binding` 追到具体的 set / binding；只有追不到时才把着色器里所有存储缓冲区都算写。所以“片元着色器写 set 1 binding 0”来自着色器里真有的 store，不是对非只读块的默认标记。
     - 采样窗口（进程启动 100 s 后，最后 57 s，覆盖测帧率的 40 s）：片元绘制 666 万次（每秒约 11.7 万），写客体堆的约 109 万次（`trackfsw` 4,246 行 × 256），每帧约 530 次、占片元绘制约 16%，分布在 133 个片元着色器，最多的一个占 9%。顶点着色器读、顶点缓冲区（从 `0x76fabe3f60` 起 1.6 GB）也都在同一个堆里：`trackhit` 123 行（约每秒 560 次等待），片元队列 71、计算队列 52，全部是读范围落在那个 2.1 GB 写入项里（`vsr` 79、`vb` 44）。`g2 carry` 每 5 秒因缓冲区要等 852–910 次，和 §38 一样。
     - 几乎每个 pass 都有写堆的片元绘制，写的地址只有 GPU 知道，所以下一个 pass 的顶点着色在驱动里没法安全地提前到前面的片元之前。
-43. **TOTKDroid 的 ASTC 8×8 纹理原来是 LINEAR；exp300 让任何块尺寸的 2D 压缩纹理都用 U 交错平铺（`PANVK_G2_TILED_BLOCKS`，默认 1）**（chain419、chain420；exp300 md5 `d47c877564d50bc4ffbba268458c28b2`，包 `panvk-mali-g2-exp300-6d002db-d1ea4fe1.zip`）。
+43. **TOTKDroid 的 ASTC 8×8 纹理原来是 LINEAR；exp300 让任何块尺寸的 2D 压缩纹理都用 U 交错平铺（`PANVK_G2_TILED_BLOCKS`，默认 1）。TOTK 里片元迭代器少约 1%，帧率在噪声内**（chain419、chain420、chain421；exp300 md5 `d47c877564d50bc4ffbba268458c28b2`，包 `panvk-mali-g2-exp300-6d002db-d1ea4fe1.zip`）。
     - chain419（exp295，诊断开，监视堡）记下 TOTKDroid 建的图像：前 3 秒的 440 个（之后的被事件日志 8 MB 上限截掉）里，BC1 / BC3 / BC4 / BC5 / ASTC 4×4 都是 U 交错平铺；`ASTC_8x8_SRGB` 1024×1024、11 级 mip、121 层（应用给 `MUTABLE | CUBE_COMPATIBLE`）是 LINEAR，按 mip 0 算占这批图像像素的 21%。另有 `ASTC_8x6` 1000×800 一张、BC4 的 3D 纹理（64³、32³）几张也是 LINEAR。
-    - 原因：exp41 起压缩纹理只有 4×4 块的才平铺，其它块尺寸由驱动加上 `BLOCK_TEXEL_VIEW_COMPATIBLE`，选 LINEAR。U 交错的 tile 对所有压缩格式都是 4×4 个块，拷贝着色器换算的也是块坐标，ASTC 平面描述符里块宽高是单独的字段，所以放开块尺寸不需要别的改动。应用自己设了 `BLOCK_TEXEL_VIEW_COMPATIBLE` 的和 3D 的照旧 LINEAR。
+    - 原因：test41 起压缩纹理只有 4×4 块的才平铺，其它块尺寸由驱动加上 `BLOCK_TEXEL_VIEW_COMPATIBLE`，选 LINEAR。U 交错的 tile 对所有压缩格式都是 4×4 个块，拷贝着色器换算的也是块坐标，ASTC 平面描述符里块宽高是单独的字段，所以放开块尺寸不需要别的改动。应用自己设了 `BLOCK_TEXEL_VIEW_COMPATIBLE` 的和 3D 的照旧 LINEAR。
     - `vulkan_tiles` 的块宽高改成按格式取（ASTC 用 void-extent 常色块，任何块尺寸都合法），新脚本 `astccheck.sh`：BC1 / BC3 / BC7、ASTC 4×4 / 5×5 / 6×6 / 8×6 / 8×8 / 10×10 / 12×12，整块上传、四块分段上传、图像到图像拷贝、两者一起、mip 2 / 第 2 层、mip 2 / 第 2 层加拷贝，1920×1308 和 333×217（边上不满块）各一遍，共 120 例。exp295 120 例全过（ASTC 非 4×4 是 LINEAR），exp300 120 例全过、ASTC 各尺寸都是 U 交错，exp300 加 `PANVK_G2_TILED_BLOCKS=0` 120 例全过、回到 LINEAR。exp300 的合成回归（含深度读回）44 项全过，dmesg 无报错。平板上的 `bin/vulkan_tiles` 已换成新版（旧的是 `vulkan_tiles.old`）。
+    - chain421（exp300，GPU 锁 1593.6 MHz、DDR 锁 5472，默认和 `PANVK_G2_TILED_BLOCKS=0` 交替各两轮，dmesg 无报错）：
+
+      | 场景、轮次 | fps（平铺 / LINEAR） | 每帧 `GPU_ACTIVE`（M） | `ITER_FRAG_ACTIVE`（M） | `TEX_TFCH_STARVED_PENDING_DATA_FETCH`（M） | 三角形（M） |
+      | --- | --- | --- | --- | --- | --- |
+      | 监视堡 1 | 52.15 / 52.37 | 30.56 / 30.42 | 16.94 / 16.99 | 107.6 / 109.5 | 1.558 / 1.543 |
+      | 监视堡 2 | 51.70 / 50.85 | 30.60 / 30.39 | 17.22 / 17.32 | 110.6 / 113.1 | 1.545 / 1.498 |
+      | 卡卡利科村 1 | 43.52 / 44.23 | 36.05 / 36.02 | 17.85 / 17.95 | 124.4 / 127.2 | 1.619 / 1.596 |
+      | 卡卡利科村 2 | 45.72 / 47.49 | 34.66 / 33.37 | 17.66 / 18.06 | 126.8 / 135.0 | 1.533 / 1.444 |
+
+      四对里平铺的片元迭代器都更短（−0.25% 到 −2.2%），纹理取数等数据都更少（−1.7% 到 −6.1%）；每帧总周期由 tiler 决定，平铺那几轮的三角形恰好多 1%–6%（都是先跑），按三角形算平铺少 0.5%–2.3%，按帧算多 0.1%–3.9%，帧率在噪声内。那张 121 层的 ASTC 8×8 在这两处采样得不多。截图（监视堡两种、卡卡利科村平铺）画面正常。默认保持 1：同样的布局对 4×4 已经用了很久，120 例合成检查和回归都过，片元侧略好；要退回用 `PANVK_G2_TILED_BLOCKS=0`。TOTKDroid 驱动槽仍是 exp295。
