@@ -428,7 +428,8 @@ panvk_per_arch(g2_vt_follow_buffers)(void)
 {
    return (debug_get_option_g2_skip_clean_sites() >> 16) & 21;
 }
-/* PANVK_G2_VT_TRACK (debug.mesa.panvk.g2.vt.track), default 2. Follow by address what the
+/* PANVK_G2_VT_TRACK (debug.mesa.panvk.g2.vt.track), default 2, 162 in LOR (bit 7 there saves
+ * 5.6% of the GPU cycles of a frame, 2.70 §11). Follow by address what the
  * fragment and compute subqueues write, see panvk_g2_track.h. Bit 0: only count which draws
  * would still have to wait (with PANVK_G2_DIAGNOSTICS), nothing recorded changes. Bit 1: the
  * vertex/tiler subqueue leaves the waits of pipeline barriers (PANVK_G2_QUIET_SKIP bit 1)
@@ -445,12 +446,21 @@ panvk_per_arch(g2_vt_follow_buffers)(void)
  * Bit 7: a vertex shader that loads through device addresses waits only when the work waited for
  * wrote to a buffer whose address can be had. Without it every such draw waits.
  * Bit 8: log every 5 s how often and why a submission waited. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_vt_track, "PANVK_G2_VT_TRACK", 2)
+DEBUG_GET_ONCE_NUM_OPTION(g2_vt_track, "PANVK_G2_VT_TRACK", -1)
 
 unsigned
 panvk_per_arch(g2_vt_track)(void)
 {
-   return debug_get_option_g2_vt_track();
+   static int value = -1;
+   int v = p_atomic_read_relaxed(&value);
+
+   if (unlikely(v < 0)) {
+      v = debug_get_option_g2_vt_track();
+      if (v < 0)
+         v = panvk_process_is("io.github.freefrank.lostodyssey") ? 162 : 2;
+      p_atomic_set(&value, v);
+   }
+   return v;
 }
 
 /* PANVK_G2_BARRIER_SB (debug.mesa.panvk.g2.barrier.sb), default 3, 0 turns it off. N > 0: a subqueue
