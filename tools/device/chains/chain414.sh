@@ -4,7 +4,7 @@
 # vulkan_vtdep with the ximg cases (vkCmdCopyImageToBuffer into X; vkCmdCopyImage into an image that is no render
 # target): 226 alone, cut, each piece on its own, skip6 (every case that can tell has to fail there, ximg ones too) and
 # 18; the copy and ximg lines of one run with 226; regression with the record thread on; then TOTK at 监视堡 and
-# 卡卡利科村, exp294 and exp295 in turns (regression of exp295 at default settings first), system governor, no frame cap,
+# 卡卡利科村, exp294 and exp295 in turns (one regression is enough: the record thread run covers both changes), system governor, no frame cap,
 # no frame generation; last one diagnostic run on exp295 (which draws still wait, and why). usage: sh chain414.sh
 R=/data/local/tmp/mali-g2; D=/storage/emulated/0/Download/panvk-regress; RT=debug.mesa.panvk.g2.record.thread
 C=$R/sgtotk/c414; EV=/storage/emulated/0/Download/panvk-g2-driver-events.log
@@ -23,7 +23,7 @@ setprop $RT ""
 echo "exp295 record thread 2: regress pass=$(grep -c PASS $D/exp295.txt) fail=$(grep -c FAIL $D/exp295.txt) faults $(faults)"
 cp $D/exp295.txt $D/exp295-rt2.txt
 [ "$(faults)" = 0 ] || { echo CHAIN414_DONE; exit 5; }
-sh chain386.sh "exp294:2 exp295:2" "base kakariko" 2 exp295 | sed 's/CHAIN386_DONE/totk done/'
+sh chain386.sh "exp294:2 exp295:2" "base kakariko" 2 - | sed 's/CHAIN386_DONE/totk done/'
 if pidof com.totkrecompandroid io.github.freefrank.lostodyssey com.miHoYo.Yuanshen.nightly > /dev/null; then echo "busy, stop"; echo CHAIN414_DONE; exit 3; fi
 rm -rf $C; mkdir -p $C
 restore() { timeout 30 am force-stop com.totkrecompandroid; for p in framegen vt.track diagnostics; do setprop debug.mesa.panvk.g2.$p ""; done; rm -f $E/bench.ini $EV

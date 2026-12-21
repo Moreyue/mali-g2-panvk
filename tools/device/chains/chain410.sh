@@ -3,7 +3,7 @@
 # governor, no frame cap (120), no 30 fps cutscene hold, no frame generation. Round 1 plain: GPU load (dynamic/util)
 # next to the clocks, every thread's CPU time; round 2 the same with CPU profiles of the render thread and panvk-record
 # (simpleperf, 6 s each at the same time), samples kept for tools/cpuprof_syms.py.
-# usage: sh chain410.sh <tag> [place, default base (监视堡)]
+# usage: sh chain410.sh <tag> [place, default base (监视堡)]; ONLY=b skips round 1
 R=/data/local/tmp/mali-g2; C=$R/sgtotk/c410; E=/storage/emulated/0/Android/data/com.totkrecompandroid/files
 FG=debug.mesa.panvk.g2.framegen; RT=debug.mesa.panvk.g2.record.thread; S=/storage/emulated/0/panvk
 cd $R; tag=${1:?tag}; pl=${2:-base}
@@ -42,5 +42,5 @@ w() { # label profile
   [ "$(faults)" = 0 ] || { echo "fault in $1, stop"; exit 5; }
   for k in r p; do [ -s $C/$1-$k-dso.txt ] && { echo "$1 $k by library:"; grep -E '^ +[0-9.]+%' $C/$1-$k-dso.txt | head -8; }; done
   sleep 15; }
-w a 0
+case ${ONLY:-ab} in *a*) w a 0;; esac
 w b 1
