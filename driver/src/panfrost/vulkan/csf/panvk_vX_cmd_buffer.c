@@ -428,9 +428,10 @@ panvk_per_arch(g2_vt_follow_buffers)(void)
 {
    return (debug_get_option_g2_skip_clean_sites() >> 16) & 21;
 }
-/* PANVK_G2_VT_TRACK (debug.mesa.panvk.g2.vt.track), default 2, 162 in LOR (bit 7 there saves
- * 5.6% of the GPU cycles of a frame, 2.70 §11), 226 in TOTKDroid (bits 5 and 6 let the tiler run
- * next to the fragment work of earlier passes: 5.8% fewer GPU cycles a frame at 监视堡, 2.70 §34).
+/* PANVK_G2_VT_TRACK (debug.mesa.panvk.g2.vt.track), default 2274 for every application (exp312):
+ * bit 7 saves 5.6% of the GPU cycles of a LOR frame (2.70 §11), bits 5 and 6 let the tiler run
+ * next to the fragment work of earlier passes (5.8% fewer GPU cycles a frame at 监视堡, 2.70 §34),
+ * bit 11 lets Eden's buffer copies between passes go ahead of the fragment work (2.70 §47).
  * Follow by address what the
  * fragment and compute subqueues write, see panvk_g2_track.h. Bit 0: only count which draws
  * would still have to wait (with PANVK_G2_DIAGNOSTICS), nothing recorded changes. Bit 1: the
@@ -459,10 +460,10 @@ panvk_per_arch(g2_vt_track)(void)
    if (unlikely(v < 0)) {
       v = debug_get_option_g2_vt_track();
       const bool set = v >= 0;
-      /* 226 = bits 1, 5, 6, 7 for every application (exp301; before, 2, with 162 in Lost Odyssey
-       * Recomp and 226 in TOTKDroid by package name). */
+      /* 2274 = bits 1, 5, 6, 7, 11 for every application (exp312; exp301 to exp311 226, before that
+       * 2, with 162 in Lost Odyssey Recomp and 226 in TOTKDroid by package name). */
       if (!set)
-         v = 226;
+         v = 2274;
       mesa_logi("panvk g2: vt.track=%d (%s)", v, set ? "set" : "default");
       p_atomic_set(&value, v);
    }
