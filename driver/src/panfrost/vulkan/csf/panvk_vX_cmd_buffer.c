@@ -2120,7 +2120,7 @@ g2_quiet_prepare(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps *deps,
    }
    for (uint32_t j = 0; j < PANVK_SUBQUEUE_COUNT; j++) {
       plan->start[j] = g2_cs_pos(&cmdbuf->state.cs[j].builder);
-      const uint32_t signal_sb = j == PANVK_SUBQUEUE_VERTEX_TILER ? q->vt_sb : q->sb[j];
+      const uint32_t signal_sb = q->signal_sb[j];
 
       if (q->pos[j] && plan->start[j] == q->pos[j] &&
           q->point[j] == cmdbuf->state.cs[j].relative_sync_point &&
@@ -2258,12 +2258,9 @@ g2_quiet_record(struct panvk_cmd_buffer *cmdbuf,
 
       if (signaled & BITFIELD_BIT(j)) {
          q->point[j] = cmdbuf->state.cs[j].relative_sync_point;
-         q->sb[j] = deps->src[j].wait_sb_mask | deps->g2_signal_defer_sb[j];
          /* A signal that waited for the jobs instead of the subqueue is no wait of its own. */
-         if (j == PANVK_SUBQUEUE_VERTEX_TILER) {
-            q->vt_sb = q->sb[j];
-            q->sb[j] = deps->src[j].wait_sb_mask;
-         }
+         q->sb[j] = deps->src[j].wait_sb_mask;
+         q->signal_sb[j] = q->sb[j] | deps->g2_signal_defer_sb[j];
          q->flush[j] = deps->src[j].cache_flush;
          q->flush[j].others |= deps->g2_defer_others[j];
          keep = true;
@@ -2813,6 +2810,8 @@ g2_ird_relax_barrier(struct panvk_cmd_buffer *cmdbuf,
       ird->need_drain = false;
       ird->owed = false;
       ird->set_any = false;
+      ird->crc_any = false;
+      ird->crc_n = 0;
       return;
    }
 
@@ -3507,6 +3506,8 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
                     dev->csf.sb.all_iters_mask);
       primary->state.g2_ird.owed = false;
       primary->state.g2_ird.set_any = false;
+      primary->state.g2_ird.crc_any = false;
+      primary->state.g2_ird.crc_n = 0;
    }
    primary->state.g2_track.vt_wrote = primary->state.g2_track.vt_open = true;
    primary->state.g2_track.vt_new = true;

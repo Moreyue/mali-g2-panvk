@@ -8,12 +8,28 @@
 
 #include <stdint.h>
 
+#include "util/rb_tree.h"
 #include "vk_buffer.h"
 
 struct panvk_priv_bo;
 
+struct panvk_device;
+struct panvk_image;
+
+/* A bound image or buffer in panvk_device::g2_alias. crc: the image, if it may have CRCs. */
+struct panvk_g2_alias_entry {
+   struct uinterval_node node;
+   uint64_t lo, hi;
+   struct panvk_image *crc;
+   bool listed;
+};
+void panvk_g2_alias_add(struct panvk_device *dev, struct panvk_g2_alias_entry *e,
+                        struct panvk_image *image, uint64_t lo, uint64_t size);
+void panvk_g2_alias_remove(struct panvk_device *dev, struct panvk_g2_alias_entry *e);
+
 struct panvk_buffer {
    struct vk_buffer vk;
+   struct panvk_g2_alias_entry g2_alias;
    /* Which lists of panvk_device::g2_bufs hold it. */
    uint32_t g2_listed;
 };

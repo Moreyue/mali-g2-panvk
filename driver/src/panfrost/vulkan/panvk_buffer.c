@@ -214,6 +214,8 @@ panvk_BindBufferMemory2(VkDevice _device, uint32_t bindInfoCount,
          g2_bufs_add(device, buffer, 0);
       if (buffer->vk.usage & VK_BUFFER_USAGE_2_SHADER_DEVICE_ADDRESS_BIT)
          g2_bufs_add(device, buffer, 1);
+      panvk_g2_alias_add(device, &buffer->g2_alias, NULL, buffer->vk.device_address,
+                         buffer->vk.size);
 
       panvk_address_binding_report(device, &buffer->vk.base,
                                    buffer->vk.device_address, buffer->vk.size,
@@ -339,6 +341,7 @@ panvk_DestroyBuffer(VkDevice _device, VkBuffer _buffer,
    if (!buffer)
       return;
 
+   panvk_g2_alias_remove(device, &buffer->g2_alias);
    if (buffer->g2_listed) {
       g2_bufs_remove(device, buffer, 0);
       g2_bufs_remove(device, buffer, 1);

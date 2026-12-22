@@ -729,8 +729,8 @@ struct panvk_cmd_buffer {
          uintptr_t pos[PANVK_SUBQUEUE_COUNT];
          int32_t point[PANVK_SUBQUEUE_COUNT];
          uint32_t sb[PANVK_SUBQUEUE_COUNT];
-         /* of the vertex/tiler subqueue, with what only its signal waited for */
-         uint32_t vt_sb;
+         /* The same with what only the signal waited for. */
+         uint32_t signal_sb[PANVK_SUBQUEUE_COUNT];
          struct panvk_cache_flush_info flush[PANVK_SUBQUEUE_COUNT];
          int32_t waited[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT];
       } g2_quiet;
@@ -831,6 +831,11 @@ struct panvk_cmd_buffer {
          uint8_t set_n;
          uint32_t set_jobs;
          uint64_t set[11];
+         /* The CRCs written since the fragment subqueue last drained, through jobs with IRD tile
+          * writeback wait as well: that does not order the CRC reads. crc_any: more than fit. */
+         bool crc_any;
+         uint8_t crc_n;
+         uint64_t crc[6];
          /* What the job being recorded does about owed: nothing to order,
           * rely on IRD, IRD tile writeback wait, or drain first. */
          enum { G2_IRD_NONE, G2_IRD_SKIP, G2_IRD_WB, G2_IRD_DRAIN } decision;

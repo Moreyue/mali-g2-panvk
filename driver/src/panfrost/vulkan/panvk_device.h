@@ -22,6 +22,7 @@
 
 #include "kmod/pan_kmod.h"
 #include "util/perf/u_trace.h"
+#include "util/rb_tree.h"
 
 #include "util/simple_mtx.h"
 #include "util/u_call_once.h"
@@ -170,6 +171,12 @@ struct panvk_device {
       uint32_t gen;
       bool lost;
    } g2_bufs[2];
+   /* The memory of the images and buffers bound now, to find images that share theirs with
+    * something else (panvk_g2_alias_add()). */
+   struct {
+      simple_mtx_t lock;
+      struct rb_tree tree;
+   } g2_alias;
    /* PANVK_G2_IDVS_EARLY=2: command buffers begun, copies that waited for nothing but draws with
     * varyings still to shade in the current window of them, and whether draws shade them early now. */
    struct {

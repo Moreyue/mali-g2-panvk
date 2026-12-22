@@ -82,7 +82,7 @@ g2_event_end(struct panvk_cmd_buffer *cmdbuf, struct g2_event_scope *s)
  * of one another. If each cleared its own when it comes to vkCmdResetEvent2, as with 0, another one
  * could still be on its way to that wait and never get past it. So they all come here first, with
  * what they have set themselves in place (the signals are deferred), one clears the words, and
- * nobody goes on to a later wait before that. No job is waited for on account of the stages. */
+ * nobody goes on to a later wait before that. The stages the application names do not count. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_event_reset, "PANVK_G2_EVENT_RESET", 1)
 
 static void

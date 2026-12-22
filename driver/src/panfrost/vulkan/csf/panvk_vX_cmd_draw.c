@@ -7446,8 +7446,9 @@ g2_ird_target_addr(const struct pan_image_view *iview,
  * tile has to be written at all is read earlier: it can still be that of what the job before is
  * about to replace, and a tile that goes back to that is dropped. Waiting for tile writeback does
  * not help. So a job that is not kept back by the command stream writes all its tiles if one before
- * it writes the same CRCs. PANVK_G2_IRD bit 7: leave it (negative control). */
-static void
+ * it writes the same CRCs. False: that cannot be changed any more, the job has to be kept back.
+ * PANVK_G2_IRD bit 7: leave it (negative control). */
+static bool
 g2_ird_no_crc_read(struct panvk_cmd_buffer *cmdbuf)
 {
    const struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
@@ -7455,14 +7456,16 @@ g2_ird_no_crc_read(struct panvk_cmd_buffer *cmdbuf)
    const uint32_t stride = calc_fbd_size(cmdbuf);
    const __typeof__(cmdbuf->state.g2_ird) *ird = &cmdbuf->state.g2_ird;
    struct pan_fb_crc_rt_info crc_info;
-   bool written = ird->set_mixed;
+   bool written = ird->crc_any;
 
-   if (!render->fbds.cpu || !render_get_crc_info(cmdbuf, &crc_info))
-      return;
-   for (uint32_t i = 0; i < ird->set_n; i++)
-      written |= ird->set[i] == crc_info.header_addr;
+   if (!render_get_crc_info(cmdbuf, &crc_info))
+      return true;
+   for (uint32_t i = 0; i < ird->crc_n; i++)
+      written |= ird->crc[i] == crc_info.header_addr;
    if (!written)
-      return;
+      return true;
+   if (!render->fbds.cpu)
+      return false;
    for (uint32_t i = 0; i < count; i++) {
       struct panvk_fb_layer_state *st = render->fbds.cpu + (size_t)i * stride;
 
@@ -7473,6 +7476,7 @@ g2_ird_no_crc_read(struct panvk_cmd_buffer *cmdbuf)
          cfg = cur;
       }
    }
+   return true;
 }
 
 /* PANVK_G2_IRD bit 0: list what the pass writes (depth, stencil, CRC and
@@ -7543,8 +7547,9 @@ g2_emit_ird_state(struct cs_builder *b, struct panvk_cmd_buffer *cmdbuf)
       else
          ird->decision = G2_IRD_DRAIN;
    }
-   if ((ird->decision == G2_IRD_SKIP || ird->decision == G2_IRD_WB) && !(mode & 128))
-      g2_ird_no_crc_read(cmdbuf);
+   if ((ird->decision == G2_IRD_SKIP || ird->decision == G2_IRD_WB) && !(mode & 128) &&
+       !g2_ird_no_crc_read(cmdbuf))
+      ird->decision = G2_IRD_DRAIN;
    const bool wb_wait = !ird->started || ird->decision == G2_IRD_WB;
 
    struct mali_fragment_flags_3_packed flags3 = {0};
@@ -7715,9 +7720,22 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
                                        : PANVK_G2_REC_IRD_NOK);
          cs_wait_slots(b, dev->csf.sb.all_iters_mask);
          ird->set_any = false;
+         ird->crc_any = false;
+         ird->crc_n = 0;
          break;
       default:
          break;
+      }
+      struct pan_fb_crc_rt_info crc_info;
+      if (render_get_crc_info(cmdbuf, &crc_info)) {
+         unsigned k = 0;
+
+         while (k < ird->crc_n && ird->crc[k] != crc_info.header_addr)
+            k++;
+         if (k == ARRAY_SIZE(ird->crc))
+            ird->crc_any = true;
+         else if (k == ird->crc_n)
+            ird->crc[ird->crc_n++] = crc_info.header_addr;
       }
       if (!ird->set_any) {
          ird->set_self = false;
