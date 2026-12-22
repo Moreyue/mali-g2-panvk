@@ -555,8 +555,10 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_ird, "PANVK_G2_IRD", 59)
  * them again, as long as nothing in between or in it needs the first job done (see
  * panvk_cmd_buffer.h, g2_pm). Emulators end a pass for every constant buffer update: 71% of the
  * passes of Kirby and the Forgotten Land in Eden can go on with the one before.
+ * Default 1: a fifth fewer GPU cycles per frame there, +5% fps with the GPU clock pinned; TOTK
+ * hardly has such passes and does not change (2.70 §49).
  * Bit 1, unsafe, a negative control for tests: compute work does not wait for a held job. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_pass_merge, "PANVK_G2_PASS_MERGE", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_pass_merge, "PANVK_G2_PASS_MERGE", 1)
 
 unsigned
 panvk_per_arch(g2_pass_merge)(void)
