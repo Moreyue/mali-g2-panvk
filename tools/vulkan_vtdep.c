@@ -30,6 +30,10 @@
  *   whose fragment shader (storage buffer, at an offset the command stream cannot copy ahead) or vertex shader
  *   (vertex buffer) reads it, a barrier: a driver that
  *   lets the next pass go on with the one before must still keep each copy between the two.
+ *   ringvb, ringfs: the same with a place of its own in a large buffer for each copy, which itself waits for a
+ *   slow dispatch: here the passes can go on, and each has to see its copy all the same. store: the fragment
+ *   shader of one pass writes X, slowly, that of the next reads it. img: one pass draws the value, a copy takes
+ *   it from there into X, the next pass reads that.
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
  * argument 1 cuts at every such place, 2 also submits each command buffer on its own, with no wait
  * in between.
@@ -305,6 +309,8 @@ pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, 
 
 /* W_FILL writes buffers only, and the same word everywhere: only readers of word 8 take it. */
 enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_FILL, W_COUNT, W_IMG = W_FILL };
+enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_COUNT };
+static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img"};
 enum { R_VB, R_IB, R_IND, R_VSUBO, R_VSSSBO, R_FSUBO, R_BDA, R_BDAU, R_COUNT };
 static const char *wname[] = {"comp", "frag", "copy", "ximg", "fill"};
 static const char *rname[] = {"vb", "ib", "ind", "vsubo", "vsssbo", "fsubo", "bda", "bdau"};
@@ -410,6 +416,7 @@ main(int argc, char **argv)
    addr[0] = vkGetBufferDeviceAddress(device, &bai);
    memset(host, 0, X_SIZE);
    VkBuffer s = buffer(X_SIZE * STEPS, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, (void **)&staging);
+   VkBuffer ring = buffer(X_SIZE * STEPS, all, NULL);
    VkBuffer r = buffer(2 * X_SIZE + STEPS * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, (void **)&readback);
 
    VkAttachmentDescription att = {.format = VK_FORMAT_R32_UINT, .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -447,18 +454,23 @@ main(int argc, char **argv)
    VkPipelineLayoutCreateInfo pli = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
       .pSetLayouts = &sl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr};
    CHECK(vkCreatePipelineLayout(device, &pli, NULL, &layout));
-   VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2},
-                                 {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
-   VkDescriptorPoolCreateInfo dpi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1,
+   VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 * (STEPS + 1)},
+                                 {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2 * (STEPS + 1)},
+                                 {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, STEPS + 1},
+                                 {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, STEPS + 1}};
+   VkDescriptorPoolCreateInfo dpi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = STEPS + 1,
       .poolSizeCount = 4, .pPoolSizes = ps};
    VkDescriptorPool pool = VK_NULL_HANDLE;
    if (!push)
       CHECK(vkCreateDescriptorPool(device, &dpi, NULL, &pool));
    VkDescriptorSetAllocateInfo dai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
       .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &sl};
-   VkDescriptorSet set = VK_NULL_HANDLE;
+   /* ring_sets: binding 0 is the place of the step in the ring. */
+   VkDescriptorSet set = VK_NULL_HANDLE, ring_sets[STEPS] = {0};
    if (!push)
       CHECK(vkAllocateDescriptorSets(device, &dai, &set));
+   for (uint32_t k = 0; !push && k < STEPS; k++)
+      CHECK(vkAllocateDescriptorSets(device, &dai, &ring_sets[k]));
    VkDescriptorBufferInfo dbi[7] = {{x, 0, X_SIZE}, {x, 0, X_SIZE}, {y, 0, X_SIZE}, {0}, {0}, {p, 0, X_SIZE},
                                     {h, 0, X_SIZE}};
    VkSamplerCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -478,6 +490,14 @@ main(int argc, char **argv)
          writes[i].pBufferInfo = &dbi[i];
       if (!push)
          vkUpdateDescriptorSets(device, 1, &writes[i], 0, NULL);
+      for (uint32_t k = 0; !push && k < STEPS; k++) {
+         VkWriteDescriptorSet w = writes[i];
+         VkDescriptorBufferInfo place = {ring, k * X_SIZE, X_SIZE};
+         w.dstSet = ring_sets[k];
+         if (i == 0)
+            w.pBufferInfo = &place;
+         vkUpdateDescriptorSets(device, 1, &w, 0, NULL);
+      }
    }
 
 #define M(n) module(n##_spv, sizeof(n##_spv))
@@ -532,14 +552,14 @@ main(int argc, char **argv)
 #define CUT() do { if (cur + 1 < CMDS) { CHECK(vkEndCommandBuffer(cmd)); OPEN(++cur); } } while (0)
 
    /* Cases: writer * R_COUNT + reader, then war, chain, via, through, the three writers of an image, then dvs
-    * with a uniform buffer and with a vertex buffer, then mrg with a fragment shader storage buffer and with a
-    * vertex buffer. */
+    * with a uniform buffer and with a vertex buffer, then those of mrg. */
    const uint32_t dvs0 = W_COUNT * R_COUNT + 4 + W_IMG;
-   for (uint32_t c = 0; c < dvs0 + 4; c++) {
+   for (uint32_t c = 0; c < dvs0 + 2 + M_COUNT; c++) {
       const int mrg = c >= dvs0 + 2, dvs = c >= dvs0 && !mrg;
+      const uint32_t mk = mrg ? c - (dvs0 + 2) : 0;
       const int img = c >= W_COUNT * R_COUNT + 4 && !dvs && !mrg, through = c == W_COUNT * R_COUNT + 3;
       const uint32_t wr = dvs || mrg ? W_COPY : img ? c - (W_COUNT * R_COUNT + 4) : through ? W_FRAG : c / R_COUNT;
-      const uint32_t rd = dvs ? (c == dvs0 ? R_VSUBO : R_VB) : mrg ? (c == dvs0 + 2 ? R_FSUBO : R_VB) : c % R_COUNT;
+      const uint32_t rd = dvs ? (c == dvs0 ? R_VSUBO : R_VB) : mrg ? (mk == M_VB || mk == M_RINGVB ? R_VB : R_FSUBO) : c % R_COUNT;
       const int war = c == W_COUNT * R_COUNT, chain = c == W_COUNT * R_COUNT + 1,
          via = c == W_COUNT * R_COUNT + 2;
       uint32_t bad = 0, got0 = 0, want0 = 0;
@@ -601,17 +621,45 @@ main(int argc, char **argv)
                   vkCmdDraw(cmd, 3, 1, 0, 0);
                   vkCmdEndRenderPass(cmd);
                }
-               staging[k * X_SIZE / 4 + 8] = v;
-               VkBufferCopy region = {k * X_SIZE, 0, 64};
-               vkCmdCopyBuffer(cmd, s, x, 1, &region);
+               const int in_ring = mrg && (mk == M_RINGVB || mk == M_RINGFS);
+               const VkDeviceSize place = in_ring ? k * X_SIZE : 0;
+               if (in_ring) {
+                  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c_slow_y);
+                  PUSH(v);
+                  vkCmdDispatch(cmd, 1, 1, 1);
+                  barrier(cmd);
+               }
+               if (mrg && (mk == M_STORE || mk == M_IMG)) {
+                  PUSH(v);
+                  pass(cmd, out, STEPS, 1, k, 1, 1, mk == M_STORE ? g_write : g_tex);
+                  vkCmdDraw(cmd, 3, 1, 0, 0);
+                  vkCmdEndRenderPass(cmd);
+                  if (mk == M_IMG) {
+                     VkBufferImageCopy texel = {.bufferOffset = 32, .imageOffset = {k, 0, 0},
+                        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {1, 1, 1}};
+                     barrier(cmd);
+                     vkCmdCopyImageToBuffer(cmd, out_img, VK_IMAGE_LAYOUT_GENERAL, x, 1, &texel);
+                  }
+               } else {
+                  staging[k * X_SIZE / 4 + 8] = v;
+                  VkBufferCopy region = {k * X_SIZE, place, 64};
+                  vkCmdCopyBuffer(cmd, s, in_ring ? ring : x, 1, &region);
+               }
                barrier(cmd);
                if (cut_mid) CUT();
-               const VkDeviceSize vb_offset = 32;
+               const VkDeviceSize vb_offset = place + 32;
+               if (in_ring)
+                  dbi[0] = (VkDescriptorBufferInfo){ring, place, X_SIZE};
                PUSH(v);
+               if (in_ring && !push)
+                  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &ring_sets[k], 0, NULL);
                pass(cmd, out, STEPS, 1, k, 1, 1, mrg && rd == R_FSUBO ? g_load : g_use[rd]);
                if (rd == R_VB)
-                  vkCmdBindVertexBuffers(cmd, 0, 1, &x, &vb_offset);
+                  vkCmdBindVertexBuffers(cmd, 0, 1, in_ring ? &ring : &x, &vb_offset);
                vkCmdDraw(cmd, 3, 1, 0, 0);
+               dbi[0] = (VkDescriptorBufferInfo){x, 0, X_SIZE};
+               if (in_ring && !push)
+                  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
                vkCmdEndRenderPass(cmd);
                barrier(cmd);
                if (cut_end) CUT();
@@ -771,7 +819,7 @@ main(int argc, char **argv)
       }
       printf("%s%s%s bad=%u/%u", war ? "war" : chain ? "chain" : via ? "via" : through ? "through" : dvs ? "dvs" :
              mrg ? "mrg" : wname[wr], war || chain || via || through ? "" : "-",
-             war || chain || via || through ? "" : img ? "tex" : mrg && rd == R_FSUBO ? "fs" : rname[rd], bad,
+             war || chain || via || through ? "" : img ? "tex" : mrg ? mname[mk] : rname[rd], bad,
              chain ? frames : frames * STEPS);
       if (bad)
          printf(" got=%u want=%u", got0, want0);

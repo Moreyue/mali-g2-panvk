@@ -727,6 +727,7 @@ panvk_per_arch(CmdResetQueryPool)(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
 #if PAN_ARCH == 15
    g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
+   g2_pm_break(cmd, PANVK_G2_PM_CMD);
 #endif
 
    if (queryCount == 0)
@@ -763,6 +764,7 @@ panvk_per_arch(CmdBeginQueryIndexedEXT)(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
 #if PAN_ARCH == 15
    g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
+   g2_pm_break(cmd, PANVK_G2_PM_CMD);
 #endif
 
    /* TODO: transform feedback */
@@ -791,6 +793,7 @@ panvk_per_arch(CmdEndQueryIndexedEXT)(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
 #if PAN_ARCH == 15
    g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
+   g2_pm_break(cmd, PANVK_G2_PM_CMD);
 #endif
 
    /* TODO: transform feedback */
@@ -819,6 +822,7 @@ panvk_per_arch(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
 #if PAN_ARCH == 15
    g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
+   g2_pm_break(cmd, PANVK_G2_PM_CMD);
 #endif
 
 #if PAN_ARCH == 15
@@ -840,6 +844,7 @@ panvk_per_arch(CmdCopyQueryPoolResults)(
    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
 #if PAN_ARCH == 15
    g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
+   g2_pm_break(cmd, PANVK_G2_PM_CMD);
 #endif
    VK_FROM_HANDLE(panvk_buffer, dst_buffer, dstBuffer);
 

@@ -5872,6 +5872,47 @@ g2_track_begin_rendering(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo 
 }
 #endif
 
+#if PAN_ARCH == 15
+/* PANVK_G2_PASS_MERGE, before anything of a draw is recorded in a pass that goes on with the ones
+ * before: does it need their fragment job done? */
+static void
+g2_pm_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *fs, uint64_t verts)
+{
+   __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
+   struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   const struct panvk_descriptor_state *ds = &cmdbuf->state.gfx.desc_state;
+   const struct vk_dynamic_graphics_state *dyns = &cmdbuf->vk.dynamic_graphics_state;
+   const struct panvk_shader *vs = cmdbuf->state.gfx.vs.shader;
+   const struct panvk_shader_variant *fs_var = panvk_shader_only_variant(fs);
+   const enum u_tristate pv = cmdbuf->state.gfx.render.first_provoking_vertex;
+   int why = -1;
+
+   if (cmdbuf->state.gfx.occlusion_query.syncobj || cmdbuf->state.gfx.prims_generated_query.ptr)
+      why = PANVK_G2_PM_QUERY;
+   else if (!cmdbuf->state.gfx.vk_meta && pv != U_TRISTATE_UNSET &&
+            pv != u_tristate_make(dyns->rs.provoking_vertex ==
+                                  VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT))
+      why = PANVK_G2_PM_PV;
+   else if (panvk_shader_hw_variant(vs)->info.writes_global ||
+            g2_mem_writes(&vs->desc_info.g2_mem) ||
+            (fs_var && (fs_var->info.writes_global || g2_mem_writes(&fs->desc_info.g2_mem))))
+      why = PANVK_G2_PM_STORE;
+   else if (fs_var && (color_attachment_read_mask(fs_var, &dyns->ial, 0xff) ||
+                       z_attachment_read(fs_var, &dyns->ial) ||
+                       s_attachment_read(fs_var, &dyns->ial)))
+      why = PANVK_G2_PM_TILE;
+   else if (fs_var && g2_track_image_hits(dev, &pm->mem, ds, &fs->desc_info.g2_mem))
+      why = PANVK_G2_PM_TEX;
+   else if (fs_var && g2_track_shader_hits(dev, &pm->mem, &pm->mem, ds, &fs->desc_info.g2_mem,
+                                           true, true))
+      why = PANVK_G2_PM_BUF;
+
+   if (why >= 0)
+      panvk_per_arch(g2_pm_split)(cmdbuf, why, why != PANVK_G2_PM_QUERY && why != PANVK_G2_PM_PV);
+   pm->verts += verts;
+}
+#endif
+
 static void
 panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
 {
@@ -5969,6 +6010,15 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
    }
 
 #if PAN_ARCH == 15
+   {
+      const uint64_t verts = draw.indirect.buffer_dev_addr
+                                ? UINT32_MAX : (uint64_t)draw.vertex.count * draw.instance.count;
+
+      if (unlikely(cmdbuf->state.g2_pm.cont))
+         g2_pm_draw(cmdbuf, get_fs(cmdbuf), verts);
+      else
+         cmdbuf->state.g2_pm.verts += verts;
+   }
    {
       /* A wait on the fragment subqueue a barrier deferred has to be emitted
        * before vertex work that could see fragment output: textures or
@@ -6426,12 +6476,175 @@ invalidate_initial_attachment_crcs(struct panvk_cmd_buffer *cmdbuf,
    }
 }
 
+#if PAN_ARCH == 15
+/* PANVK_G2_PASS_MERGE: whether nothing about the pass keeps it from sharing its fragment job with
+ * the pass before or after it. */
+static bool
+g2_pm_plain(const struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
+{
+   const struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   uint32_t views = 0;
+
+   if (cmdbuf->vk.level != VK_COMMAND_BUFFER_LEVEL_PRIMARY ||
+       (cmdbuf->flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT) ||
+       (info->flags & ~VK_RENDERING_LOCAL_READ_CONCURRENT_ACCESS_CONTROL_BIT_KHR) || info->pNext ||
+       info->viewMask || info->layerCount != 1 || info->colorAttachmentCount > MAX_RTS ||
+       u_trace_enabled((struct u_trace_context *)&dev->utrace.utctx) ||
+       !debug_get_option_g2_shared_sb() || !(debug_get_option_g2_pass_nosig() & 1) ||
+       !panvk_per_arch(g2_pm_sync_ok)())
+      return false;
+
+   for (uint32_t i = 0; i < info->colorAttachmentCount + 2; i++) {
+      const VkRenderingAttachmentInfo *att =
+         i < info->colorAttachmentCount ? &info->pColorAttachments[i]
+         : i == info->colorAttachmentCount ? info->pDepthAttachment
+                                           : info->pStencilAttachment;
+      VK_FROM_HANDLE(vk_image_view, view, att ? att->imageView : VK_NULL_HANDLE);
+
+      if (!view)
+         continue;
+      views++;
+      if (att->resolveMode != VK_RESOLVE_MODE_NONE || vk_format_get_plane_count(view->format) > 1)
+         return false;
+      vk_foreach_struct_const(sType, ext, att->pNext) {
+         if (sType == VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_FLAGS_INFO_KHR) {
+            if (((const VkRenderingAttachmentFlagsInfoKHR *)ext)->flags)
+               return false;
+         } else if (sType !=
+                    VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INITIAL_LAYOUT_INFO_MESA) {
+            return false;
+         }
+      }
+   }
+   return views > 0;
+}
+
+static void
+g2_pm_remember(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
+{
+   __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
+   const uint32_t n = info->colorAttachmentCount;
+
+   pm->info = *info;
+   for (uint32_t i = 0; i < n + 2; i++) {
+      const VkRenderingAttachmentInfo *att = i < n ? &info->pColorAttachments[i]
+                                             : i == n ? info->pDepthAttachment
+                                                      : info->pStencilAttachment;
+
+      if (att)
+         pm->att[i] = *att;
+      else
+         pm->att[i] = (VkRenderingAttachmentInfo){
+            .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+         };
+      /* g2_pm_plain() has looked at it. */
+      pm->att[i].pNext = NULL;
+   }
+   pm->info.pColorAttachments = pm->att;
+   pm->info.pDepthAttachment = &pm->att[n];
+   pm->info.pStencilAttachment = &pm->att[n + 1];
+}
+
+/* Whether the pass renders to what the held one does, the same way, and clears nothing. */
+static bool
+g2_pm_same(const struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
+{
+   const __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
+   const uint32_t n = info->colorAttachmentCount;
+
+   if (n != pm->info.colorAttachmentCount || info->flags != pm->info.flags ||
+       memcmp(&info->renderArea, &pm->info.renderArea, sizeof(info->renderArea)))
+      return false;
+   for (uint32_t i = 0; i < n + 2; i++) {
+      const VkRenderingAttachmentInfo *a = &pm->att[i],
+                                      *b = i < n ? &info->pColorAttachments[i]
+                                           : i == n ? info->pDepthAttachment
+                                                    : info->pStencilAttachment;
+      const VkImageView view = b ? b->imageView : VK_NULL_HANDLE;
+
+      if (view != a->imageView)
+         return false;
+      if (view != VK_NULL_HANDLE &&
+          (a->imageLayout != b->imageLayout || a->storeOp != b->storeOp ||
+           b->loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR))
+         return false;
+   }
+   return true;
+}
+
+/* The pass goes on with the held one: everything vkCmdBeginRendering would set up is there. */
+static void
+g2_pm_continue(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
+{
+   __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
+   struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
+
+   pm->hold = false;
+   pm->cont = true;
+   render->tiler = pm->tiler;
+   render->fbds = pm->fbds;
+   render->flags = info->flags;
+   /* What the barriers since left to the next fragment job goes for the one they share, too. */
+   pm->owed |= cmdbuf->state.g2_ird.owed;
+   cmdbuf->state.g2_ird.owed = false;
+   /* For the load operations, should the rest of the pass need a job of its own. */
+   g2_pm_remember(cmdbuf, info);
+
+   cmdbuf->state.g2_lazy.in_render = true;
+   g2_track_begin_rendering(cmdbuf, info);
+   BITSET_SET(cmdbuf->state.gfx.dirty, PANVK_CMD_GRAPHICS_DIRTY_RENDER_STATE);
+
+   if (pm->passes == 1) {
+      g2_ranges_clear(&pm->mem);
+      for (uint32_t i = 0; i < info->colorAttachmentCount + 2; i++) {
+         VK_FROM_HANDLE(vk_image_view, view, pm->att[i].imageView);
+
+         if (!view)
+            continue;
+         const struct panvk_image *img = container_of(view->image, struct panvk_image, vk);
+         for (uint32_t k = 0; k < img->plane_count; k++) {
+            const struct pan_image_layout *layout = &img->planes[k].plane.layout;
+            const uint64_t start = img->planes[k].plane.base;
+
+            if (!start || img->sparse.device_address)
+               pm->mem.all = true;
+            else
+               g2_ranges_add(&pm->mem, start,
+                             start + layout->slices[0].offset_B + layout->data_size_B);
+         }
+      }
+   }
+   panvk_g2_rec_stat(PANVK_G2_REC_PM_CONT);
+   if (panvk_g2_diagnostics) {
+      memset(&cmdbuf->state.g2_passlog, 0, sizeof(cmdbuf->state.g2_passlog));
+      panvk_g2_trace("pass goes on, n=%u verts=%llu", pm->passes, (unsigned long long)pm->verts);
+      g2_merge_begin(cmdbuf, info);
+   }
+}
+#endif
+
 VKAPI_ATTR void VKAPI_CALL
 panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
                                   const VkRenderingInfo *pRenderingInfo)
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
 #if PAN_ARCH == 15
+   if (unlikely(panvk_per_arch(g2_pass_merge)() & 1)) {
+      __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
+      const bool plain = g2_pm_plain(cmdbuf, pRenderingInfo);
+
+      if (pm->hold && plain && g2_pm_same(cmdbuf, pRenderingInfo)) {
+         g2_pm_continue(cmdbuf, pRenderingInfo);
+         return;
+      }
+      g2_pm_break(cmdbuf, PANVK_G2_PM_KEY);
+      pm->cont = false;
+      pm->known = plain;
+      pm->verts = 0;
+      if (plain)
+         g2_pm_remember(cmdbuf, pRenderingInfo);
+   }
+
    /* First, as issuing a deferred clear records a whole pass of its own. */
    const int g2_clear_rt = g2_pending_clear_begin(cmdbuf, pRenderingInfo);
 
@@ -7158,7 +7371,9 @@ g2_emit_ird_state(struct cs_builder *b, struct panvk_cmd_buffer *cmdbuf)
                      !memcmp(ptrs, ird->set, n * sizeof(ptrs[0]));
    ird->decision = G2_IRD_NONE;
    if (ird->owed && jobs) {
-      if (ok && (same || (mode & 4)))
+      if (ird->force_drain)
+         ird->decision = G2_IRD_DRAIN;
+      else if (ok && (same || (mode & 4)))
          ird->decision = G2_IRD_SKIP;
       else if (ok && (mode & 8) && jobs == 1)
          ird->decision = G2_IRD_WB;
@@ -7349,6 +7564,7 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
       if (!ird->cur_ok)
          ird->need_drain = true;
       ird->owed = false;
+      ird->force_drain = false;
       ird->started = true;
    }
 #endif
@@ -7610,6 +7826,138 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
    return VK_SUCCESS;
 }
 
+#if PAN_ARCH == 15
+/* The fragment job of a group of passes was recorded: whoever still has to wait for work of theirs
+ * waits for a sync point past it. */
+static void
+g2_pm_recorded(struct panvk_cmd_buffer *cmdbuf)
+{
+   const __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
+   const uint32_t f = PANVK_SUBQUEUE_FRAGMENT;
+   const int32_t point = ++cmdbuf->state.cs[f].relative_sync_point;
+
+   for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
+      __typeof__(cmdbuf->state.g2_lazy) *lazy = &cmdbuf->state.g2_lazy;
+      int32_t *waited = &cmdbuf->state.g2_quiet.waited[i][f];
+      const bool pending = (lazy->mask[i] & BITFIELD_BIT(f)) && lazy->sync_point[i][f] > pm->base;
+
+      if (i == f)
+         continue;
+      if (pending)
+         lazy->sync_point[i][f] = point;
+      if (*waited > pm->base)
+         *waited = pending ? point : pm->base;
+   }
+   cmdbuf->state.g2_quiet.pos[f] = 0;
+}
+
+static void
+g2_pm_issue(struct panvk_cmd_buffer *cmdbuf)
+{
+   __typeof__(cmdbuf->state.g2_lazy) *lazy = &cmdbuf->state.g2_lazy;
+   const bool suppress = lazy->suppress, in_render = lazy->in_render;
+
+   /* As at the end of a pass: the fragment subqueue does the waits left pending for it, the
+    * vertex/tiler subqueue does not. */
+   lazy->suppress = false;
+   lazy->in_render = true;
+
+   const struct g2_unused_att u = g2_find_unused_attachments(cmdbuf);
+
+   if (u.zs_nostore || u.zs_nopreload || u.rt_nopreload || u.rt_nostore)
+      g2_skip_unused_attachments(cmdbuf, u);
+   flush_tiling(cmdbuf);
+   issue_fragment_jobs(cmdbuf);
+   g2_pm_recorded(cmdbuf);
+
+   cmdbuf->state.gfx.render.tiler = 0;
+   cmdbuf->state.gfx.render.fbds = (struct pan_ptr){0};
+   lazy->suppress = suppress;
+   lazy->in_render = in_render;
+}
+
+void
+panvk_per_arch(g2_pm_close)(struct panvk_cmd_buffer *cmdbuf, unsigned why)
+{
+   __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
+   __typeof__(cmdbuf->state.g2_ird) *ird = &cmdbuf->state.g2_ird;
+   const bool barrier_ok = pm->barrier_ok, owed = ird->owed;
+
+   assert(pm->hold && !pm->cont);
+   panvk_g2_rec_stat(PANVK_G2_REC_PM_CLOSE + why);
+   pm->hold = pm->barrier_ok = false;
+   cmdbuf->state.gfx.render.tiler = pm->tiler;
+   cmdbuf->state.gfx.render.fbds = pm->fbds;
+   /* What barriers after the passes left to the next job stays with that. */
+   ird->owed = pm->owed;
+   g2_pm_issue(cmdbuf);
+   ird->owed = owed;
+   pm->barrier_ok = barrier_ok;
+}
+
+void
+panvk_per_arch(g2_pm_split)(struct panvk_cmd_buffer *cmdbuf, unsigned why, bool after)
+{
+   __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
+   __typeof__(cmdbuf->state.g2_ird) *ird = &cmdbuf->state.g2_ird;
+   struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
+
+   assert(pm->cont && !pm->hold);
+   panvk_g2_rec_stat(PANVK_G2_REC_PM_SPLIT + why);
+   pm->cont = false;
+   pm->verts = 0;
+   ird->owed |= pm->owed;
+   g2_pm_issue(cmdbuf);
+
+   /* The rest of the pass begins as it would have, without the vkCmdBeginRendering of its own. */
+   panvk_per_arch(cmd_init_render_state)(cmdbuf, &pm->info);
+   render->g2_zs_dirty = render->g2_zs_used = render->g2_zs_read = false;
+   render->g2_rt_dirty = render->g2_rt_read = 0;
+   ird->owed = true;
+   ird->force_drain = after;
+}
+
+/* At the end of a render pass: hold its fragment job back for the next one to go on with? */
+static bool
+g2_pm_try_hold(struct panvk_cmd_buffer *cmdbuf)
+{
+   __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
+   struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
+
+   /* While the job is held, compute work can wait for the vertex/tiler subqueue, which may be out
+    * of tiler memory, and the fragment subqueue for that compute work, before it gets to where it
+    * frees tiler memory. So what a group has drawn has to fit in the tiler heap (64 chunks of
+    * 2 MB) for sure: 256 Ki indices with 16 bytes of position and 128 of varyings are 36 MB. */
+   if (!pm->known || !render->tiler || !render->fbds.gpu || !render->fbds.cpu ||
+       render->oq.chain || render->oq.last || cmdbuf->state.gfx.occlusion_query.syncobj ||
+       cmdbuf->state.deferred_timestamps || pm->verts > 256 * 1024 ||
+       (pm->cont && pm->passes >= 64))
+      return false;
+
+   if (!pm->cont) {
+      pm->passes = 0;
+      pm->owed = false;
+      pm->base = cmdbuf->state.cs[PANVK_SUBQUEUE_FRAGMENT].relative_sync_point;
+   }
+   pm->passes++;
+   pm->owed |= cmdbuf->state.g2_ird.owed;
+   cmdbuf->state.g2_ird.owed = false;
+   pm->tiler = render->tiler;
+   pm->fbds = render->fbds;
+   pm->hold = true;
+   pm->cont = false;
+   render->tiler = 0;
+   render->fbds = (struct pan_ptr){0};
+   render->flags = 0;
+   render->suspended = false;
+   /* The fragment subqueue has work the next barrier has to signal for, not recorded though. */
+   cmdbuf->state.g2_quiet.pos[PANVK_SUBQUEUE_FRAGMENT] = 0;
+   cmdbuf->state.g2_lazy.in_render = false;
+   panvk_g2_rec_stat(PANVK_G2_REC_PM_HOLD);
+   return true;
+}
+#endif
+
 static void
 handle_deferred_queries(struct panvk_cmd_buffer *cmdbuf)
 {
@@ -7720,6 +8068,15 @@ panvk_per_arch(CmdEndRendering2KHR)(
    }
 
 #if PAN_ARCH == 15
+   if (unlikely(cmdbuf->state.g2_pm.known) && g2_pm_try_hold(cmdbuf)) {
+      if (panvk_g2_diagnostics)
+         g2_merge_end(cmdbuf, true);
+      return;
+   }
+   const bool g2_pm_cont = cmdbuf->state.g2_pm.cont;
+   if (g2_pm_cont)
+      cmdbuf->state.g2_ird.owed |= cmdbuf->state.g2_pm.owed;
+
    const bool g2_drop_pass = !suspending && !inherits_render_ctx(cmdbuf) &&
                              cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY &&
                              (((debug_get_option_g2_empty_clear_opt() & 1) &&
@@ -7773,6 +8130,11 @@ panvk_per_arch(CmdEndRendering2KHR)(
 #endif
          flush_tiling(cmdbuf);
          issue_fragment_jobs(cmdbuf);
+#if PAN_ARCH == 15
+         if (g2_pm_cont)
+            g2_pm_recorded(cmdbuf);
+         cmdbuf->state.g2_pm.cont = false;
+#endif
 
          /* Deferred timestamps are only chained by timestamp writes inside a
           * render pass, here or in an executed secondary (which marks this
@@ -7895,6 +8257,8 @@ panvk_per_arch(cmd_draw_fullscreen)(struct vk_command_buffer *cmd,
    const bool fixed_func_depth_write =
       depth_write_enable && !(fs && fs->info.fs.writes_depth);
 #if PAN_ARCH == 15
+   if (unlikely(cmdbuf->state.g2_pm.cont))
+      g2_pm_draw(cmdbuf, fs ? cmdbuf->state.gfx.fs.shader : NULL, 4);
    if (panvk_per_arch(g2_vt_track)() & 2) {
       struct g2_track *t = &cmdbuf->state.g2_track;
 

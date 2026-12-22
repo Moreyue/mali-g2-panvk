@@ -306,6 +306,7 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
 
 #if PAN_ARCH == 15
+   g2_pm_break(cmdbuf, PANVK_G2_PM_END);
    panvk_per_arch(g2_flush_pending_clear)(cmdbuf);
    if (cmdbuf->state.g2_merge.held)
       panvk_g2_rec_stat(PANVK_G2_REC_MERGE_WHY + PANVK_G2_MERGE_END);
@@ -545,6 +546,31 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_owed_compute, "PANVK_G2_OWED_COMPUTE", 0)
  * Default 59 (bits 0, 1, 3, 4, 5): 0 failures in 48 loaded vulkan_unatt runs, LOR GPU time
  * per frame 4.3% below 11 and 1.5% above the unsafe 27, TOTK unchanged. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_ird, "PANVK_G2_IRD", 59)
+
+/* PANVK_G2_PASS_MERGE. Bit 0: a render pass on the attachments of the one before it goes on with
+ * that pass's tiler context and fragment job instead of writing the attachments back and loading
+ * them again, as long as nothing in between or in it needs the first job done (see
+ * panvk_cmd_buffer.h, g2_pm). Emulators end a pass for every constant buffer update: 71% of the
+ * passes of Kirby and the Forgotten Land in Eden can go on with the one before.
+ * Bit 1, unsafe, a negative control for tests: compute work does not wait for a held job. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_pass_merge, "PANVK_G2_PASS_MERGE", 0)
+
+unsigned
+panvk_per_arch(g2_pass_merge)(void)
+{
+   return debug_get_option_g2_pass_merge();
+}
+
+bool
+panvk_per_arch(g2_pm_sync_ok)(void)
+{
+   /* Waits stay pending until somebody needs them, tokens stand for any point, and barriers leave
+    * the order of fragment jobs to IRD even when other subqueues wait. */
+   return debug_get_option_g2_barrier_sb() &&
+          (debug_get_option_g2_lazy_waits() || (debug_get_option_g2_quiet_skip() & 2)) &&
+          !debug_get_option_g2_owed_compute() && (panvk_per_arch(g2_ird_mode)() & 16) &&
+          (panvk_per_arch(g2_vt_track)() & (2 | 2048)) == (2 | 2048);
+}
 
 unsigned
 panvk_per_arch(g2_ird_mode)(void)
@@ -1392,6 +1418,48 @@ g2_record_barrier(struct panvk_cmd_buffer *cmdbuf,
 #endif
 
 #if PAN_ARCH == 15
+/* PANVK_G2_PASS_MERGE: subqueue i is about to wait for the fragment subqueue. When that wait is
+ * for a job not recorded yet, record it: the wait would be for less than it stands for, and the
+ * vertex/tiler subqueue, which the job waits for, would never get to its end. */
+static void
+g2_pm_before_wait(struct panvk_cmd_buffer *cmdbuf, uint32_t i)
+{
+   const __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
+   const bool vt = i == PANVK_SUBQUEUE_VERTEX_TILER;
+
+   if ((!pm->hold && !pm->cont) ||
+       cmdbuf->state.g2_lazy.sync_point[i][PANVK_SUBQUEUE_FRAGMENT] <= pm->base)
+      return;
+   /* Negative control: compute work does not know about the job. */
+   if (!vt && (panvk_per_arch(g2_pass_merge)() & 2))
+      return;
+   if (pm->hold)
+      panvk_per_arch(g2_pm_close)(cmdbuf, vt ? PANVK_G2_PM_WAIT_VT : PANVK_G2_PM_WAIT_CS);
+   else
+      panvk_per_arch(g2_pm_split)(cmdbuf, vt ? PANVK_G2_PM_WAIT_VT : PANVK_G2_PM_WAIT_CS, false);
+}
+
+/* The barrier can be recorded with a fragment job held back: it leaves the order of fragment work
+ * to IRD (g2_ird_relax_barrier()), so that all it puts on the fragment subqueue are waits for the
+ * other subqueues, which the job needs anyway, and signals whose waiters come back for the job
+ * (g2_pm_before_wait()). */
+static bool g2_barrier_touches_host(const VkDependencyInfo *d);
+
+static bool
+g2_pm_barrier_ok(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info,
+                 const struct panvk_cs_deps *deps)
+{
+   const struct panvk_cache_flush_info *flush = &deps->src[PANVK_SUBQUEUE_FRAGMENT].cache_flush;
+
+   for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
+      if (deps->dst[i].conditional)
+         return false;
+   }
+   return !deps->crc.count && !cmdbuf->state.g2_ird.need_drain &&
+          flush->l2 == MALI_CS_FLUSH_MODE_NONE && flush->lsc == MALI_CS_FLUSH_MODE_NONE &&
+          !g2_barrier_touches_host(info);
+}
+
 void
 panvk_per_arch(g2_flush_lazy_waits)(struct panvk_cmd_buffer *cmdbuf,
                                     uint32_t i)
@@ -1475,6 +1543,8 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
    if ((mask & frag_bit) && i != PANVK_SUBQUEUE_FRAGMENT)
       g2_merge_note(cmdbuf, i == PANVK_SUBQUEUE_VERTEX_TILER ? PANVK_G2_MERGE_WAIT_VT
                                                              : PANVK_G2_MERGE_WAIT_CS);
+   if ((mask & frag_bit) && i != PANVK_SUBQUEUE_FRAGMENT)
+      g2_pm_before_wait(cmdbuf, i);
    const bool track = panvk_per_arch(g2_vt_track)() && i == PANVK_SUBQUEUE_COMPUTE;
    if (track)
       g2_track_check_compute(cmdbuf);
@@ -2135,6 +2205,10 @@ void
 panvk_per_arch(emit_barrier)(struct panvk_cmd_buffer *cmdbuf,
                              struct panvk_cs_deps deps)
 {
+#if PAN_ARCH == 15
+   if (!cmdbuf->state.g2_pm.barrier_ok)
+      g2_pm_break(cmdbuf, PANVK_G2_PM_BARRIER);
+#endif
    /* Execute CRC invalidation after all source work and before releasing any
     * destination subqueue. One subqueue performs the state writes.
     */
@@ -2398,6 +2472,20 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
                                                  crc_addrs);
 
 #if PAN_ARCH == 15
+   /* Before anything below looks at what the fragment subqueue has recorded. */
+   if (cmdbuf->state.g2_pm.hold) {
+      if (g2_pm_barrier_ok(cmdbuf, pDependencyInfo, &deps))
+         cmdbuf->state.g2_pm.barrier_ok = true;
+      else
+         panvk_per_arch(g2_pm_close)(cmdbuf, PANVK_G2_PM_BARRIER);
+   } else if (cmdbuf->state.g2_pm.cont) {
+      /* Signals emit the waits left pending, too late to begin the rest of the pass anew. */
+      for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
+         if (i != PANVK_SUBQUEUE_FRAGMENT &&
+             (cmdbuf->state.g2_lazy.mask[i] & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)))
+            g2_pm_before_wait(cmdbuf, i);
+      }
+   }
    if (panvk_per_arch(g2_ird_mode)() & 2)
       g2_ird_relax_barrier(cmdbuf, pDependencyInfo, &deps);
 
@@ -2449,6 +2537,7 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
 #if PAN_ARCH == 15
    cmdbuf->state.g2_lazy.vt_signal_covered = cmdbuf->state.g2_lazy.vt_open_covered = false;
    cmdbuf->state.g2_lazy.allow = false;
+   cmdbuf->state.g2_pm.barrier_ok = false;
 #endif
 
    STACK_ARRAY_FINISH(crc_addrs);
@@ -2814,6 +2903,10 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
 #if PAN_ARCH == 15
    primary->state.g2_write_gen++;
    g2_merge_note(primary, PANVK_G2_MERGE_OTHER);
+   g2_pm_break(primary, PANVK_G2_PM_CMD);
+   if (primary->state.g2_pm.cont)
+      panvk_per_arch(g2_pm_split)(primary, PANVK_G2_PM_CMD, true);
+   primary->state.g2_pm.known = false;
    if (!primary->state.g2_lazy.in_render)
       panvk_per_arch(g2_flush_pending_clear)(primary);
 #endif

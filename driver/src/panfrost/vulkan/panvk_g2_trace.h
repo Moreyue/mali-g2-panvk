@@ -143,6 +143,14 @@ enum panvk_g2_rec_stat {
     * also count in REAL if nothing in them needed the attachments written (in_why). */
    PANVK_G2_REC_MERGE_HIST = PANVK_G2_REC_MERGE_WHY + 12,
    PANVK_G2_REC_MERGE_REAL = PANVK_G2_REC_MERGE_HIST + 8,
+   /* PANVK_G2_PASS_MERGE: passes whose fragment job was held back at their end, passes that went
+    * on with the one held, and what made a held job (CLOSE) or one being gone on with (SPLIT)
+    * be recorded (enum panvk_g2_pm_why). */
+   PANVK_G2_REC_PM_HOLD,
+   PANVK_G2_REC_PM_CONT,
+   PANVK_G2_REC_PM_CLOSE,
+   PANVK_G2_REC_PM_SPLIT = PANVK_G2_REC_PM_CLOSE + 16,
+   PANVK_G2_REC_PM_END = PANVK_G2_REC_PM_SPLIT + 15,
    PANVK_G2_REC_COUNT,
 };
 
@@ -162,6 +170,22 @@ enum panvk_g2_merge_why {
    PANVK_G2_MERGE_IN_WAIT, /* the vertex/tiler or compute subqueue waited for fragment work */
    PANVK_G2_MERGE_IN_TEX,  /* a fragment shader reads a texture in its attachments, or one not known */
    PANVK_G2_MERGE_END,     /* the command buffer ended after a pass that could have been held */
+};
+
+enum panvk_g2_pm_why {
+   PANVK_G2_PM_KEY,     /* the next pass is a different one, or it clears */
+   PANVK_G2_PM_WAIT_VT, /* the vertex/tiler subqueue has to wait for the job */
+   PANVK_G2_PM_WAIT_CS, /* the compute subqueue does */
+   PANVK_G2_PM_BARRIER, /* a barrier the fragment subqueue has to drain at */
+   PANVK_G2_PM_BUILDER, /* something else is recorded on the fragment subqueue */
+   PANVK_G2_PM_CMD,     /* events, queries, secondary command buffers */
+   PANVK_G2_PM_END,     /* the command buffer ends */
+   PANVK_G2_PM_TEX,     /* a fragment shader may read the attachments as a texture */
+   PANVK_G2_PM_BUF,     /* or as a buffer */
+   PANVK_G2_PM_STORE,   /* a shader writes memory */
+   PANVK_G2_PM_TILE,    /* a fragment shader reads the attachments in the tile */
+   PANVK_G2_PM_PV,      /* another provoking vertex mode */
+   PANVK_G2_PM_QUERY,   /* a query is active */
 };
 
 extern unsigned long panvk_g2_rec_stats[PANVK_G2_REC_COUNT];

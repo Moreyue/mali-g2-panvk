@@ -819,6 +819,9 @@ struct panvk_cmd_buffer {
          /* A barrier dropped the fragment self-wait since the last fragment
           * job, which has to drain itself unless it has IRD buffers. */
          bool owed;
+         /* IRD does not order the job being recorded after the ones before it: it reads its
+          * targets outside the tile, or its shaders write memory. */
+         bool force_drain;
       } g2_ird;
 
       /* g2_bda_push_widen_dst(): subqueues the vertex/tiler subqueue has waited for at a
@@ -852,6 +855,35 @@ struct panvk_cmd_buffer {
          uint64_t key;
          struct g2_ranges att;
       } g2_merge;
+      /* PANVK_G2_PASS_MERGE: a render pass whose fragment job is held back at its end, so that the
+       * next one on the same attachments can go on with its tiler context and frame descriptors.
+       * Nothing but plain barriers and work on the other subqueues may come in between: whoever
+       * has to wait for the job, or records anything else on the fragment subqueue, records the
+       * job first (g2_pm_close()). */
+      struct {
+         /* a pass has ended, its job is held */
+         bool hold;
+         /* the pass being recorded goes on with the ones before it */
+         bool cont;
+         /* the barrier being recorded leaves the held job where it is */
+         bool barrier_ok;
+         /* info is the pass recorded last, and it can take part */
+         bool known;
+         /* g2_ird.owed, for the job */
+         bool owed;
+         uint32_t passes;
+         /* vertices or indices drawn so far, see g2_pm_try_hold() */
+         uint64_t verts;
+         /* The sync point the fragment subqueue had reached when the first of the passes ended:
+          * who waits for a later one waits for the job, too. */
+         int32_t base;
+         uint64_t tiler;
+         struct pan_ptr fbds;
+         VkRenderingInfo info;
+         VkRenderingAttachmentInfo att[MAX_RTS + 2];
+         /* memory of the attachments, known while cont is set */
+         struct g2_ranges mem;
+      } g2_pm;
 
       struct panvk_cond_render_state cond_render;
    } state;
@@ -872,6 +904,21 @@ g2_merge_note(struct panvk_cmd_buffer *cmdbuf, enum panvk_g2_merge_why why)
    else if (m->cand && (why == PANVK_G2_MERGE_WAIT_VT || why == PANVK_G2_MERGE_WAIT_CS ||
                         why == PANVK_G2_MERGE_BARRIER))
       m->in_why |= BITFIELD_BIT(PANVK_G2_MERGE_IN_WAIT);
+}
+#endif
+
+#if PAN_ARCH == 15
+/* PANVK_G2_PASS_MERGE: record the fragment job held back now, or the one of the passes so far
+ * while another goes on with them (the rest of it then gets a job of its own). why: enum
+ * panvk_g2_pm_why. after: the rest needs the first job done everywhere, not just where it draws. */
+void panvk_per_arch(g2_pm_close)(struct panvk_cmd_buffer *cmdbuf, unsigned why);
+void panvk_per_arch(g2_pm_split)(struct panvk_cmd_buffer *cmdbuf, unsigned why, bool after);
+
+static inline void
+g2_pm_break(struct panvk_cmd_buffer *cmdbuf, unsigned why)
+{
+   if (cmdbuf->state.g2_pm.hold)
+      panvk_per_arch(g2_pm_close)(cmdbuf, why);
 }
 #endif
 
@@ -959,6 +1006,9 @@ void panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
 bool panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
                                  uint32_t src, int32_t point);
 unsigned panvk_per_arch(g2_ird_mode)(void);
+/* Whether waits and signals are set up the way PANVK_G2_PASS_MERGE relies on. */
+bool panvk_per_arch(g2_pm_sync_ok)(void);
+unsigned panvk_per_arch(g2_pass_merge)(void);
 unsigned panvk_per_arch(g2_vt_split)(void);
 unsigned panvk_per_arch(g2_vt_follow_buffers)(void);
 unsigned panvk_per_arch(g2_vt_track)(void);
@@ -982,6 +1032,8 @@ static inline struct cs_builder *
 panvk_get_cs_builder(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue)
 {
 #if PAN_ARCH == 15
+   if (subqueue == PANVK_SUBQUEUE_FRAGMENT && !cmdbuf->state.g2_pm.barrier_ok)
+      g2_pm_break(cmdbuf, PANVK_G2_PM_BUILDER);
    /* Recording on a subqueue first emits the waits barriers deferred for it
     * (PANVK_G2_LAZY_WAITS); inside a render pass the draw path decides for
     * the vertex/tiler subqueue. */

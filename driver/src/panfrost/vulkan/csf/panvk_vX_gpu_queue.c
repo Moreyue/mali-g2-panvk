@@ -1715,6 +1715,20 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                         rec[PANVK_G2_REC_MERGE_HIST + 3] / secs, rec[PANVK_G2_REC_MERGE_HIST + 4] / secs,
                         rec[PANVK_G2_REC_MERGE_HIST + 5] / secs, rec[PANVK_G2_REC_MERGE_HIST + 6] / secs,
                         rec[PANVK_G2_REC_MERGE_HIST + 7] / secs, rec[PANVK_G2_REC_MERGE_REAL] / secs);
+
+         const unsigned long *c = &rec[PANVK_G2_REC_PM_CLOSE], *sp = &rec[PANVK_G2_REC_PM_SPLIT];
+         panvk_g2_trace("recstat passmerge per_s hold=%.0f cont=%.0f close key=%.0f vt=%.0f cs=%.0f "
+                        "barrier=%.0f builder=%.0f cmd=%.0f end=%.0f split vt=%.0f cs=%.0f cmd=%.0f "
+                        "tex=%.0f buf=%.0f store=%.0f tile=%.0f pv=%.0f query=%.0f",
+                        rec[PANVK_G2_REC_PM_HOLD] / secs, rec[PANVK_G2_REC_PM_CONT] / secs,
+                        c[PANVK_G2_PM_KEY] / secs, c[PANVK_G2_PM_WAIT_VT] / secs,
+                        c[PANVK_G2_PM_WAIT_CS] / secs, c[PANVK_G2_PM_BARRIER] / secs,
+                        c[PANVK_G2_PM_BUILDER] / secs, c[PANVK_G2_PM_CMD] / secs,
+                        c[PANVK_G2_PM_END] / secs, sp[PANVK_G2_PM_WAIT_VT] / secs,
+                        sp[PANVK_G2_PM_WAIT_CS] / secs, sp[PANVK_G2_PM_CMD] / secs,
+                        sp[PANVK_G2_PM_TEX] / secs, sp[PANVK_G2_PM_BUF] / secs,
+                        sp[PANVK_G2_PM_STORE] / secs, sp[PANVK_G2_PM_TILE] / secs,
+                        sp[PANVK_G2_PM_PV] / secs, sp[PANVK_G2_PM_QUERY] / secs);
       }
       panvk_g2_trace("bufwstat per_s widen=%.0f/%.0f dispatch=%.0f draw=%.0f draw_writes=%.0f "
                      "noatest=%.0f/a2c%.0f/late%.0f nofs=%.0f/new%.0f clrmerge=%.0f ubobufs=%u/stor%u",
