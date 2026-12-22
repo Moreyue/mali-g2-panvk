@@ -1310,7 +1310,8 @@ g2_promote_ubo_consts(nir_shader *nir, struct panvk_shader_variant *shader,
 
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
    struct util_dynarray loads = UTIL_DYNARRAY_INIT;
-   unsigned seen = 0;
+   unsigned seen = 0, why_hist[9] = {0};
+   char first_fail[32] = "";
    bool writes = nir->info.writes_memory;
 
    nir_foreach_block(block, impl) {
@@ -1333,15 +1334,57 @@ g2_promote_ubo_consts(nir_shader *nir, struct panvk_shader_variant *shader,
          if (intr->intrinsic != nir_intrinsic_load_ubo)
             continue;
          seen++;
-         if (intr->def.bit_size != 32 || intr->def.num_components > 4 ||
-             !nir_src_is_const(intr->src[0]) || !nir_src_is_const(intr->src[1]) ||
-             (nir_intrinsic_access(intr) & (ACCESS_VOLATILE | ACCESS_COHERENT)))
+         /* why_hist: 1 size, 2 handle not constant, 3 offset not constant, 4 access,
+          * 5 offset range, 6 dynamic buffer, 7 set not host readable, 8 index range */
+         if (intr->def.bit_size != 32 || intr->def.num_components > 4) {
+            why_hist[1]++;
             continue;
+         }
+         if (!nir_src_is_const(intr->src[0])) {
+            why_hist[2]++;
+            if (!first_fail[0]) {
+               nir_instr *p = intr->src[0].ssa->parent_instr;
+               snprintf(first_fail, sizeof(first_fail), "h:%s",
+                        p->type == nir_instr_type_intrinsic
+                           ? nir_intrinsic_infos[nir_instr_as_intrinsic(p)->intrinsic].name
+                           : p->type == nir_instr_type_alu
+                              ? nir_op_infos[nir_instr_as_alu(p)->op].name : "other");
+            }
+            continue;
+         }
+         if (!nir_src_is_const(intr->src[1])) {
+            why_hist[3]++;
+            if (!first_fail[0]) {
+               nir_instr *p = intr->src[1].ssa->parent_instr;
+               snprintf(first_fail, sizeof(first_fail), "o:%s",
+                        p->type == nir_instr_type_intrinsic
+                           ? nir_intrinsic_infos[nir_instr_as_intrinsic(p)->intrinsic].name
+                           : p->type == nir_instr_type_alu
+                              ? nir_op_infos[nir_instr_as_alu(p)->op].name : "other");
+            }
+            continue;
+         }
+         if (nir_intrinsic_access(intr) & (ACCESS_VOLATILE | ACCESS_COHERENT)) {
+            why_hist[4]++;
+            continue;
+         }
          const uint32_t handle = nir_src_as_uint(intr->src[0]);
          const uint64_t off = nir_src_as_uint(intr->src[1]);
          struct panvk_g2_promo_run probe;
-         if ((off % 4) || off >= 32768 - 64 || !g2_ubo_handle_src(desc_info, handle, off, &probe))
+         if ((off % 4) || off >= 32768 - 64) {
+            why_hist[5]++;
             continue;
+         }
+         if (!g2_ubo_handle_src(desc_info, handle, off, &probe)) {
+            const unsigned table = handle >> 24;
+            why_hist[table == 0 || table == 62 ? 6
+                     : table - 1 >= MAX_SETS || !(desc_info->g2_host_sets & BITFIELD_BIT(table - 1))
+                        ? 7 : 8]++;
+            if (!first_fail[0])
+               snprintf(first_fail, sizeof(first_fail), "t%u:i%u", table,
+                        handle & BITFIELD_MASK(24));
+            continue;
+         }
          struct g2_ubo_load l = {intr, ((uint64_t)handle << 32) | (off / 4)};
          util_dynarray_append(&loads, l);
       }
@@ -1460,9 +1503,11 @@ g2_promote_ubo_consts(nir_shader *nir, struct panvk_shader_variant *shader,
 
    if (panvk_g2_diagnostics)
       panvk_g2_trace("ubopush stage=%u ubo_loads=%u cand=%u promoted=%u words=%u runs=%u "
-                     "base=%u keys=%u writes=%u",
+                     "base=%u keys=%u writes=%u why=%u/%u/%u/%u/%u/%u/%u/%u first=%s",
                      nir->info.stage, seen, nloads, promoted, nwords,
-                     shader->fau.promo_count - first_run, base_word, nkeys, writes);
+                     shader->fau.promo_count - first_run, base_word, nkeys, writes,
+                     why_hist[1], why_hist[2], why_hist[3], why_hist[4], why_hist[5],
+                     why_hist[6], why_hist[7], why_hist[8], first_fail);
 
    util_dynarray_fini(&loads);
 }
