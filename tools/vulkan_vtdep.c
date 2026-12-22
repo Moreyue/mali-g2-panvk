@@ -30,10 +30,11 @@
  *   whose fragment shader (storage buffer, at an offset the command stream cannot copy ahead) or vertex shader
  *   (vertex buffer) reads it, a barrier: a driver that
  *   lets the next pass go on with the one before must still keep each copy between the two.
- *   ringvb, ringfs: the same with a place of its own in a large buffer for each copy, which itself waits for a
- *   slow dispatch: here the passes can go on, and each has to see its copy all the same. store: the fragment
+ *   ringvb, ringfs: the same with a place of its own in a large buffer for each copy, which is long and has the
+ *   value at its end: here the passes can go on, and each has to see its copy all the same. store: the fragment
  *   shader of one pass writes X, slowly, that of the next reads it. img: one pass draws the value, a copy takes
- *   it from there into X, the next pass reads that.
+ *   it from there into X, the next pass reads that. war: a slow fragment shader reads X, a barrier from it to
+ *   vertex shaders and one to compute and copies, the command buffer ends, and the next one overwrites X.
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
  * argument 1 cuts at every such place, 2 also submits each command buffer on its own, with no wait
  * in between.
@@ -66,6 +67,8 @@
 #define CMDS (2 * STEPS + 2)
 #define X_SIZE 256
 #define DUMMY 64
+/* mrg-ring: what each copy moves; its last X_SIZE bytes are what the pass is given. */
+#define SLOT (512 * 1024)
 
 #define CHECK(call) do { VkResult r_ = (call); if (r_ != VK_SUCCESS) { \
    fprintf(stderr, "%s failed: %d\n", #call, r_); exit(1); } } while (0)
@@ -309,8 +312,8 @@ pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, 
 
 /* W_FILL writes buffers only, and the same word everywhere: only readers of word 8 take it. */
 enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_FILL, W_COUNT, W_IMG = W_FILL };
-enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_COUNT };
-static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img"};
+enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_WAR, M_COUNT };
+static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img", "war"};
 enum { R_VB, R_IB, R_IND, R_VSUBO, R_VSSSBO, R_FSUBO, R_BDA, R_BDAU, R_COUNT };
 static const char *wname[] = {"comp", "frag", "copy", "ximg", "fill"};
 static const char *rname[] = {"vb", "ib", "ind", "vsubo", "vsssbo", "fsubo", "bda", "bdau"};
@@ -416,7 +419,9 @@ main(int argc, char **argv)
    addr[0] = vkGetBufferDeviceAddress(device, &bai);
    memset(host, 0, X_SIZE);
    VkBuffer s = buffer(X_SIZE * STEPS, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, (void **)&staging);
-   VkBuffer ring = buffer(X_SIZE * STEPS, all, NULL);
+   uint32_t *ring_staging;
+   VkBuffer ring = buffer(SLOT * STEPS, all, NULL);
+   VkBuffer ring_s = buffer(SLOT * STEPS, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, (void **)&ring_staging);
    VkBuffer r = buffer(2 * X_SIZE + STEPS * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, (void **)&readback);
 
    VkAttachmentDescription att = {.format = VK_FORMAT_R32_UINT, .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -492,7 +497,7 @@ main(int argc, char **argv)
          vkUpdateDescriptorSets(device, 1, &writes[i], 0, NULL);
       for (uint32_t k = 0; !push && k < STEPS; k++) {
          VkWriteDescriptorSet w = writes[i];
-         VkDescriptorBufferInfo place = {ring, k * X_SIZE, X_SIZE};
+         VkDescriptorBufferInfo place = {ring, (k + 1) * SLOT - X_SIZE, X_SIZE};
          w.dstSet = ring_sets[k];
          if (i == 0)
             w.pBufferInfo = &place;
@@ -622,13 +627,7 @@ main(int argc, char **argv)
                   vkCmdEndRenderPass(cmd);
                }
                const int in_ring = mrg && (mk == M_RINGVB || mk == M_RINGFS);
-               const VkDeviceSize place = in_ring ? k * X_SIZE : 0;
-               if (in_ring) {
-                  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c_slow_y);
-                  PUSH(v);
-                  vkCmdDispatch(cmd, 1, 1, 1);
-                  barrier(cmd);
-               }
+               const VkDeviceSize place = in_ring ? (k + 1) * SLOT - X_SIZE : 0;
                if (mrg && (mk == M_STORE || mk == M_IMG)) {
                   PUSH(v);
                   pass(cmd, out, STEPS, 1, k, 1, 1, mk == M_STORE ? g_write : g_tex);
@@ -640,12 +639,31 @@ main(int argc, char **argv)
                      barrier(cmd);
                      vkCmdCopyImageToBuffer(cmd, out_img, VK_IMAGE_LAYOUT_GENERAL, x, 1, &texel);
                   }
+               } else if (in_ring) {
+                  ring_staging[place / 4 + 8] = v;
+                  VkBufferCopy region = {k * SLOT, k * SLOT, SLOT};
+                  vkCmdCopyBuffer(cmd, ring_s, ring, 1, &region);
                } else {
                   staging[k * X_SIZE / 4 + 8] = v;
-                  VkBufferCopy region = {k * X_SIZE, place, 64};
-                  vkCmdCopyBuffer(cmd, s, in_ring ? ring : x, 1, &region);
+                  VkBufferCopy region = {k * X_SIZE, 0, 64};
+                  vkCmdCopyBuffer(cmd, s, x, 1, &region);
                }
                barrier(cmd);
+               if (mrg && mk == M_WAR) {
+                  PUSH(v);
+                  pass(cmd, out, STEPS, 1, k, 1, 1, g_slow);
+                  vkCmdDraw(cmd, 3, 1, 0, 0);
+                  vkCmdEndRenderPass(cmd);
+                  stage_barrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT);
+                  stage_barrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT);
+                  CUT();
+                  staging[k * X_SIZE / 4 + 24] = 0xdead;
+                  VkBufferCopy over = {k * X_SIZE + 64, 0, 64};
+                  vkCmdCopyBuffer(cmd, s, x, 1, &over);
+                  barrier(cmd);
+                  continue;
+               }
                if (cut_mid) CUT();
                const VkDeviceSize vb_offset = place + 32;
                if (in_ring)

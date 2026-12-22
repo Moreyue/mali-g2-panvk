@@ -2121,8 +2121,21 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
                /* Most of these waits never happen: the token would only pile up. */
                if (k == PANVK_SUBQUEUE_VERTEX_TILER && (panvk_per_arch(g2_vt_track)() & 2))
                   continue;
-               if (k != i && (deps.dst[k].wait_subqueue_mask & BITFIELD_BIT(i)))
-                  g2_sbw_give(cmdbuf, i, k, deps.g2_signal_defer_sb[i]);
+               if (k != i && (deps.dst[k].wait_subqueue_mask & BITFIELD_BIT(i))) {
+                  const __typeof__(cmdbuf->state.g2_sbw) *sbw = &cmdbuf->state.g2_sbw;
+                  const __typeof__(cmdbuf->state.g2_lazy) *lazy = &cmdbuf->state.g2_lazy;
+                  const uint16_t iters = dev->csf.sb.all_iters_mask;
+                  uint16_t defer_sb = deps.g2_signal_defer_sb[i];
+
+                  /* Taking a token covers every earlier point of i. One of a barrier that does
+                   * not wait for the iterators (finish_queries()) must not stand for a point k
+                   * still has to wait for and has no token of yet. */
+                  if ((lazy->mask[k] & BITFIELD_BIT(i)) &&
+                      lazy->sync_point[k][i] > MAX2(sbw->tok_point[i][k], sbw->covered[k][i]) &&
+                      ((deps.src[i].wait_sb_mask | defer_sb) & iters) != iters)
+                     defer_sb |= iters | SB_MASK(DEFERRED_FLUSH);
+                  g2_sbw_give(cmdbuf, i, k, defer_sb);
+               }
             }
             g2_signaled |= BITFIELD_BIT(i);
             continue;
