@@ -60,7 +60,8 @@
  * 3: like 2, and the command buffer resets the events at the end of the frame, after compute (the other
  *   modes reset them on the host);
  * 4: like 2 with vkCmdSetEvent / vkCmdWaitEvents, which the runtime turns into a wait on the event for the
- *   source stages and a pipeline barrier from there to the destination stages.
+ *   source stages and a pipeline barrier from there to the destination stages;
+ * 5, 6: like 2 and 4, but the event goes from everything to everything (Eden's wait for idle).
  * VTDEP_ONLY=<n> runs case n alone (they count from 0 in the order printed, skipped ones included) and prints
  *   every wrong step.
  * Prints one line per case: "<writer>-<reader> bad=<wrong steps>/<steps>", then VTDEP_RESULT.
@@ -287,14 +288,16 @@ event_step(VkCommandBuffer cmd, int mode, VkEvent ev)
    }
    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
                         1, &b, 0, NULL, 0, NULL);
-   if (mode == 4) {
-      vkCmdSetEvent(cmd, ev, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-      vkCmdWaitEvents(cmd, 1, &ev, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+   if (mode == 4 || mode == 6) {
+      const VkPipelineStageFlags from = mode == 6 ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT :
+                                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+      vkCmdSetEvent(cmd, ev, from);
+      vkCmdWaitEvents(cmd, 1, &ev, from, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                       1, &b, 0, NULL, 0, NULL);
       return;
    }
    VkMemoryBarrier2 b2 = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
-      .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+      .srcStageMask = mode == 5 ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
       .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT,
       .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
       .dstAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT};
@@ -392,7 +395,7 @@ main(int argc, char **argv)
       .pQueuePriorities = &prio};
    VkPhysicalDeviceBufferDeviceAddressFeatures bda = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, .bufferDeviceAddress = VK_TRUE};
-   const int sync2 = evmode == 2 || evmode == 3;
+   const int sync2 = evmode == 2 || evmode == 3 || evmode == 5;
    VkPhysicalDeviceSynchronization2FeaturesKHR s2f = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR, .synchronization2 = VK_TRUE};
    const char *exts[2];

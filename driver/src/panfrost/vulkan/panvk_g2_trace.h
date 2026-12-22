@@ -134,6 +134,8 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_IDVS_EARLY,
    /* one of the CF_OVER_W: only because earlier command buffers may have touched anything */
    PANVK_G2_REC_CF_OVER_ALL,
+   /* source subqueues of an event that kept the waits left pending (PANVK_G2_EVENT_LAZY bit 2) */
+   PANVK_G2_REC_EV_KEPT,
    /* tokens left out because the entry was full (PANVK_G2_SBW_LEAVE) */
    PANVK_G2_REC_SBW_LEFT,
    /* SBW_CAP by source * 3 + the subqueue that had to wait */

@@ -16,7 +16,7 @@
 #endif
 
 #if PAN_ARCH == 15
-/* PANVK_G2_EVENT_LAZY (debug.mesa.panvk.g2.event.lazy), default 1. Events touch nothing but their
+/* PANVK_G2_EVENT_LAZY (debug.mesa.panvk.g2.event.lazy), default 5. Events touch nothing but their
  * own sync words. vkCmdSetEvent2 and vkCmdResetEvent2 first emit the waits barriers left deferred
  * only on the subqueues of their source scope: the word of such a subqueue is written after its
  * work, and a deferred wait can be part of the dependency chain that work starts. The other
@@ -24,24 +24,44 @@
  * waits stay deferred, and nothing of it counts as compute work that wrote memory
  * (PANVK_G2_VT_TRACK). 0: every subqueue emits its deferred waits first, as before.
  * Bit 1, unsafe, only the negative control of vulkan_vtdep VTDEP_EVENT=2: the source subqueues
- * keep theirs too. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_event_lazy, "PANVK_G2_EVENT_LAZY", 1)
+ * keep theirs too.
+ * Bit 2: a source subqueue keeps a deferred wait on another subqueue of the source scope. Whoever
+ * waits for the event, the host included, waits for the words of all its source subqueues, and
+ * that of the other one is only written after all its work so far, which is at least what the
+ * deferred wait asks for. An event from everything to everything, in place of a wait for idle
+ * (Eden sets ~70 per frame), then no longer makes every subqueue catch up with the others. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_event_lazy, "PANVK_G2_EVENT_LAZY", 5)
 
 struct g2_event_scope {
    bool on, suppress;
 };
 
 static void
-g2_event_begin(struct panvk_cmd_buffer *cmdbuf, uint32_t src_mask, struct g2_event_scope *s)
+g2_event_begin(struct panvk_cmd_buffer *cmdbuf, uint32_t src_mask, const struct panvk_cs_deps *deps,
+               struct g2_event_scope *s)
 {
    const unsigned mode = debug_get_option_g2_event_lazy();
+   const uint32_t iters = to_panvk_device(cmdbuf->vk.base.device)->csf.sb.all_iters_mask;
+   uint32_t done = 0;
 
    s->on = mode != 0;
    if (!s->on)
       return;
    if (!(mode & 2)) {
-      u_foreach_bit(i, src_mask)
-         (void)panvk_get_cs_builder(cmdbuf, i);
+      /* The subqueues whose word stands for all their work so far. */
+      u_foreach_bit(i, (mode & 4) ? src_mask : 0) {
+         if ((deps->src[i].wait_sb_mask & iters) == iters)
+            done |= BITFIELD_BIT(i);
+      }
+      u_foreach_bit(i, src_mask) {
+         const uint32_t open = i == PANVK_SUBQUEUE_VERTEX_TILER ? cmdbuf->state.g2_track.open : 0;
+
+         if (done && !cmdbuf->state.g2_lazy.suppress &&
+             !((cmdbuf->state.g2_lazy.mask[i] | open) & ~done))
+            panvk_g2_rec_stat(PANVK_G2_REC_EV_KEPT);
+         else
+            (void)panvk_get_cs_builder(cmdbuf, i);
+      }
    }
    panvk_per_arch(g2_track_own_compute_ex)(cmdbuf, true, false);
    s->suppress = cmdbuf->state.g2_lazy.suppress;
@@ -89,7 +109,7 @@ panvk_per_arch(CmdResetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
    struct g2_event_scope g2s;
 
    panvk_g2_rec_stat(PANVK_G2_REC_EV_SRC + g2_src);
-   g2_event_begin(cmdbuf, g2_src, &g2s);
+   g2_event_begin(cmdbuf, g2_src, &deps, &g2s);
 #endif
    for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
       struct cs_builder *b = panvk_get_cs_builder(cmdbuf, i);
@@ -205,7 +225,7 @@ panvk_per_arch(CmdSetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
    struct g2_event_scope g2s;
 
    panvk_g2_rec_stat(PANVK_G2_REC_EV_SRC + g2_src);
-   g2_event_begin(cmdbuf, g2_src, &g2s);
+   g2_event_begin(cmdbuf, g2_src, &deps, &g2s);
 #endif
    for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
       struct cs_builder *b = panvk_get_cs_builder(cmdbuf, i);
@@ -288,7 +308,7 @@ cmd_wait_event(struct panvk_cmd_buffer *cmdbuf, struct panvk_event *event,
    struct g2_event_scope g2s;
 
    panvk_g2_rec_stat(PANVK_G2_REC_EV_DST + dst_mask);
-   g2_event_begin(cmdbuf, 0, &g2s);
+   g2_event_begin(cmdbuf, 0, &deps, &g2s);
 #endif
    for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
       struct cs_builder *b = panvk_get_cs_builder(cmdbuf, i);
