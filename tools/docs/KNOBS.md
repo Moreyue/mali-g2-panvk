@@ -145,7 +145,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PAN_G2_MEDIUMP` | 1 | 带 `RelaxedPrecision` 的 SPIR-V ALU 结果按 16 位算（spirv_to_nir 的 `mediump_16bit_alu`）：位 0 片元，位 1 其他阶段。原厂同样处理。TOTK 发射 −1%、`GPU_ACTIVE` −0.5%（2.69 §72–73） |
 | `PAN_G2_UNROLL` | 0 | 片元 shader 里带采样的循环不展开：位 0 行程数不确定（有提前 break）的，位 1 全部；行程数 < 3 和为避免 scratch 必须展开的不动。TOTK 标题画面：412.8 MHz 无收益（2.69 §14）；238.74 MHz 按每个 quad 算的发射也没有差别（2.69 §80） |
 | `PAN_G2_AFBC_YTR` | **1**（2.69 起） | AFBC 图像不用 YUV 变换：位 0 R11G11B10F，位 1 其他浮点格式，位 2 全部。位 0：TOTK −1.7%，LOR 持平（2.69） |
-| `PANVK_G2_AFBC_CRC` | **1**（2.69 §46 起） | 1 时 v15 的 AFBC 渲染目标也开 CRC（transaction elimination）。早期单开 TOTK 略慢；和 `CRC_INTERSECT`、`UNUSED_ATT=3` 一起 TOTK 约 −1%、LOR −2%（2.6、2.14、2.29、2.69） |
+| `PANVK_G2_AFBC_CRC` | **1**（2.69 §46 起） | 1 时 v15 的 AFBC 渲染目标也开 CRC（transaction elimination）。早期单开 TOTK 略慢；和 `CRC_INTERSECT`、`UNUSED_ATT=3` 一起 TOTK 约 −1%、LOR −2%（2.6、2.14、2.29、2.69）。exp361 以前清除色的签名会撞，换一种颜色清除时没画到的 tile 可能留着旧颜色（2.70 §49） |
 | `PANVK_G2_CRC_BPP` | 4 | 建 CRC 表的像素字节数上限。8 时 RGBA16F 目标也有 CRC（AFBC 目标还要 `AFBC_CRC=1`）。合成测试持平原厂，LOR 整帧 +2.8%（2.28、2.29） |
 | `PANVK_G2_CRC_INTERSECT` | **1**（2.69 §46 起） | 1 时 `force_clean_tile` 不再因为有 CRC 把 INTERSECT 改成 ALWAYS（去掉 `has_crc` 项）；只和 `PANVK_G2_AFBC_CRC=1`、`PANVK_G2_CRC_BPP=8` 一起开才有意义。2.69 起默认开。上机结果见 2.43 A |
 | `PANVK_G2_ZS_EXP` | 0 | 写深度的 shader 保留 early kill：位 0 按声明的保守深度方向，位 1 无条件（**不安全**，只测量）（2.12） |
