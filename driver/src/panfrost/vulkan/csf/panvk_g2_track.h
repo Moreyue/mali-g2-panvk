@@ -26,58 +26,66 @@
 
 #if PAN_ARCH == 15
 
+/* First of the ranges, which are sorted and lie apart, that ends at pos or after it. */
+static inline uint32_t
+g2_ranges_find(const struct g2_ranges *r, uint64_t pos)
+{
+   uint32_t a = 0, b = r->count;
+
+   while (a < b) {
+      const uint32_t m = (a + b) / 2;
+
+      if (r->r[m].hi < pos)
+         a = m + 1;
+      else
+         b = m;
+   }
+   return a;
+}
+
 static inline void
 g2_ranges_add(struct g2_ranges *r, uint64_t lo, uint64_t hi)
 {
    if (r->all || hi <= lo)
       return;
 
-   if (r->hint < r->count && lo >= r->r[r->hint].lo && hi <= r->r[r->hint].hi)
+   uint8_t *hint = &r->hint[((lo >> 20) ^ (lo >> 24) ^ (lo >> 28)) % ARRAY_SIZE(r->hint)];
+   if (*hint < r->count && lo >= r->r[*hint].lo && hi <= r->r[*hint].hi)
       return;
 
-   /* One pass, newest entries first (rings move forward): an entry that holds the range ends
-    * it, else the first one it touches grows, else the new entry goes in, or when full the
-    * entry that grows least takes it. */
-   int32_t touch = -1;
-   uint32_t best = 0;
-   uint64_t best_growth = UINT64_MAX;
-   for (uint32_t k = r->count; k-- > 0;) {
-      const uint64_t klo = r->r[k].lo, khi = r->r[k].hi;
+   uint32_t k = g2_ranges_find(r, lo);
+   if (k < r->count && r->r[k].lo <= hi) {
+      /* It touches this one, and maybe some after it: they become one. */
+      if (lo < r->r[k].lo || hi > r->r[k].hi) {
+         uint32_t e = k + 1;
 
-      if (lo >= klo && hi <= khi) {
-         r->hint = k;
-         return;
+         lo = MIN2(lo, r->r[k].lo);
+         hi = MAX2(hi, r->r[k].hi);
+         for (; e < r->count && r->r[e].lo <= hi; e++)
+            hi = MAX2(hi, r->r[e].hi);
+         r->r[k].lo = lo;
+         r->r[k].hi = hi;
+         if (e > k + 1) {
+            memmove(&r->r[k + 1], &r->r[e], (r->count - e) * sizeof(r->r[0]));
+            r->count -= e - (k + 1);
+         }
+         r->buf_gen[0] = r->buf_gen[1] = 0;
       }
-      if (touch >= 0)
-         continue;
-      if (lo <= khi && hi >= klo) {
-         touch = k;
-         continue;
+   } else {
+      if (r->count < G2_TRACK_RANGES) {
+         memmove(&r->r[k + 1], &r->r[k], (r->count - k) * sizeof(r->r[0]));
+         r->count++;
+         r->r[k].lo = lo;
+         r->r[k].hi = hi;
+      } else if (k == r->count || (k && hi - r->r[k - 1].hi < r->r[k].lo - lo)) {
+         /* Full: cover the gap to the nearer neighbour as well. */
+         r->r[--k].hi = hi;
+      } else {
+         r->r[k].lo = lo;
       }
-      const uint64_t growth = MAX2(khi, hi) - MIN2(klo, lo) - (khi - klo);
-      if (growth < best_growth) {
-         best_growth = growth;
-         best = k;
-      }
+      r->buf_gen[0] = r->buf_gen[1] = 0;
    }
-   r->buf_gen[0] = r->buf_gen[1] = 0;
-
-   if (touch >= 0) {
-      r->r[touch].lo = MIN2(r->r[touch].lo, lo);
-      r->r[touch].hi = MAX2(r->r[touch].hi, hi);
-      r->hint = touch;
-      return;
-   }
-   if (r->count < G2_TRACK_RANGES) {
-      r->hint = r->count;
-      r->r[r->count].lo = lo;
-      r->r[r->count++].hi = hi;
-      return;
-   }
-   /* Full: cover the gap to the nearest one as well. */
-   r->r[best].lo = MIN2(r->r[best].lo, lo);
-   r->r[best].hi = MAX2(r->r[best].hi, hi);
-   r->hint = best;
+   *hint = k;
 }
 
 static inline bool
@@ -87,11 +95,8 @@ g2_ranges_hit(const struct g2_ranges *r, uint64_t lo, uint64_t hi)
       return false;
    if (r->all)
       return true;
-   for (uint32_t k = 0; k < r->count; k++) {
-      if (lo < r->r[k].hi && hi > r->r[k].lo)
-         return true;
-   }
-   return false;
+   const uint32_t k = g2_ranges_find(r, lo + 1);
+   return k < r->count && r->r[k].lo < hi;
 }
 
 static inline bool
@@ -111,7 +116,7 @@ g2_ranges_merge(struct g2_ranges *dst, const struct g2_ranges *src)
    if (!dst->count) {
       memcpy(dst->r, src->r, src->count * sizeof(src->r[0]));
       dst->count = src->count;
-      dst->hint = src->hint;
+      memcpy(dst->hint, src->hint, sizeof(dst->hint));
       dst->buf_gen[0] = dst->buf_gen[1] = 0;
       return;
    }
