@@ -367,6 +367,7 @@ static inline void
 g2_track_settle(struct g2_track *t)
 {
    t->pend = 0;
+   t->c_through = false;
    for (uint32_t x = 0; x < PANVK_SUBQUEUE_COUNT; x++) {
       g2_ranges_clear(&t->w[x][0]);
       g2_ranges_clear(&t->a[x][0]);
@@ -382,6 +383,11 @@ g2_track_barrier(struct g2_track *t, uint32_t mask)
    if (!mask)
       return;
    t->pend |= mask;
+   if (mask & BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE))
+      t->c_through = false;
+   else if (!g2_ranges_empty(&t->w[PANVK_SUBQUEUE_COMPUTE][1]) ||
+            !g2_ranges_empty(&t->a[PANVK_SUBQUEUE_COMPUTE][1]))
+      t->c_through = true;
    for (uint32_t x = 0; x < PANVK_SUBQUEUE_COUNT; x++) {
       /* Slot 0 holds what render passes write (g2_track_attachment()). */
       const bool direct = mask & BITFIELD_BIT(x ? x : PANVK_SUBQUEUE_FRAGMENT);
@@ -460,6 +466,15 @@ g2_track_cf_waited(struct g2_track *t)
    g2_ranges_clear(&t->cw[0]);
    g2_ranges_clear(&t->ca[0]);
    g2_ranges_clear(&t->cv[0]);
+   t->cf_for_vt = false;
+}
+
+/* PANVK_G2_VT_ASYNC bit 2: and for the vertex/tiler work in [0]. */
+static inline void
+g2_track_cv_waited(struct g2_track *t)
+{
+   g2_ranges_clear(&t->vr[0]);
+   t->cv_for_frag = false;
 }
 
 /* Bit 11: whether a copy that writes [w0, w1) and reads [r0, r1) can go ahead of the fragment
@@ -467,7 +482,7 @@ g2_track_cf_waited(struct g2_track *t)
 static inline bool
 g2_track_cf_clear(const struct g2_track *t, const uint64_t *w, const uint64_t *r)
 {
-   return !g2_ranges_hit(&t->ca[0], w[0], w[1]) && !g2_ranges_hit(&t->cv[0], w[0], w[1]) &&
+   return !t->cf_for_vt && !g2_ranges_hit(&t->ca[0], w[0], w[1]) && !g2_ranges_hit(&t->cv[0], w[0], w[1]) &&
           !g2_ranges_hit(&t->cw[0], r[0], r[1]);
 }
 

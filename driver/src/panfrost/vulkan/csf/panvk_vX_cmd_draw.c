@@ -5649,10 +5649,10 @@ g2_track_draw_needs(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_inf
       return PANVK_G2_TRACK_TEX;
    if (w->all || g2_track_aliased(dev))
       return PANVK_G2_TRACK_UNKNOWN;
-   /* The fragment subqueue may still shade varyings of earlier draws (g2_track_frag_vertex()),
-    * whose reads a does not list: a vertex shader that writes memory waits for it. */
-   if (x == PANVK_SUBQUEUE_FRAGMENT && (t->pend & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)) &&
-       panvk_per_arch(g2_idvs_early)() != 1 && g2_mem_writes(&cmdbuf->state.gfx.vs.shader->desc_info.g2_mem))
+   /* What earlier vertex shaders read is not listed, and the fragment subqueue may still shade
+    * varyings with it (g2_track_frag_vertex()). Any wait left may stand for that: a vertex shader
+    * that writes memory takes them all. */
+   if (x == PANVK_SUBQUEUE_FRAGMENT && g2_mem_writes(&cmdbuf->state.gfx.vs.shader->desc_info.g2_mem))
       return PANVK_G2_TRACK_VS_WRITE;
    if (vs->info.reads_images && !(opts & 16) &&
        g2_track_image_hits(dev, w, ds, &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem))
@@ -5734,7 +5734,7 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
    /* Bit 11: a wait on the compute subqueue alone leaves a deferred one on the fragment subqueue
     * for a later draw. The fragment work stays listed; what the compute work waited for in
     * between only makes those lists larger than needed. */
-   if (need == BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE) && (opts & 2048)) {
+   if (need == BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE) && (opts & 2048) && !t->c_through) {
       g2_track_settle_some(t, need);
       panvk_g2_rec_stat(PANVK_G2_REC_CF_VT_COMPUTE);
    } else if (need) {
@@ -5756,6 +5756,7 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
          g2_track_add_shader(&t->cw[1], &t->ca[1], &cmdbuf->state.gfx.desc_state,
                              &fs->desc_info.g2_mem);
    }
+   t->vt_new = true;
    if (opts & 2048)
       g2_track_frag_vertex(cmdbuf, draw);
    if (panvk_per_arch(g2_vt_async)() & 4)
@@ -8433,6 +8434,7 @@ panvk_per_arch(cmd_draw_fullscreen)(struct vk_command_buffer *cmd,
       if (fs && (panvk_per_arch(g2_vt_track)() & 2048))
          g2_track_add_shader(&t->cw[1], &t->ca[1], &cmdbuf->state.gfx.desc_state,
                              &fs_desc_info->g2_mem);
+      t->vt_new = true;
       if (panvk_per_arch(g2_vt_track)() & 2048)
          g2_track_frag_vertex(cmdbuf, &draw);
       if (panvk_per_arch(g2_vt_async)() & 4)

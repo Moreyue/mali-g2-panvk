@@ -31,7 +31,9 @@ export VTDEP_COPYBAR=1
 setprop $A 7; neg async7 mrg-vswar; setprop $K 64; neg async7,skip64 mrg-vswr; setprop $A "$va"
 neg skip64 mrg-vscopy mrg-vsrc mrg-cpvb mrg-cpvsubo mrg-cpvsssbo mrg-cpbda
 # With early varyings only: late ones are listed with the fragment work, which is waited for.
-setprop $P.g2.idvs.early 1; neg early,skip64 mrg-vfcp; setprop $K ""; setprop $A 7; neg early,async7 mrg-vfwar; setprop $A "$va"
+setprop $P.g2.idvs.early 1; setprop $K 128; neg early,skip128 mrg-vfcp mrg-vcol
+setprop $K 2; setprop $A 7; neg early,async7,skip2 mrg-vfwar mrg-cfv; setprop $K ""; setprop $A "$va"
 # Nothing invalidated; then varyings shaded late, but tracked as if they were not.
 setprop $P.g2.barrier.skip 8; neg early,skip8 mrg-vinv mrg-cinv; setprop $P.g2.barrier.skip ""
-setprop $P.g2.idvs.early 5; neg early5 mrg-vslate
+setprop $P.g2.idvs.early 5; neg early5 mrg-vslate; setprop $P.g2.idvs.early ""
+setprop $K 64; neg late,skip64 mrg-fvcp
