@@ -124,7 +124,7 @@
    F(vkCmdEndRenderPass) F(vkCmdBindPipeline) F(vkCmdPushConstants) F(vkCmdDraw) \
    F(vkCmdDrawIndexed) F(vkCmdDrawIndirect) F(vkCmdBindVertexBuffers) F(vkCmdBindIndexBuffer) \
    F(vkCmdSetScissor) F(vkCmdSetViewport) F(vkCmdCopyImageToBuffer) F(vkCmdBindDescriptorSets) \
-   F(vkCmdDispatch) F(vkCreateSampler) F(vkCmdCopyBufferToImage) F(vkCmdCopyImage) F(vkCreateFence) F(vkResetFences) F(vkWaitForFences) F(vkQueueSubmit) \
+   F(vkCmdDispatch) F(vkCreateQueryPool) F(vkCmdResetQueryPool) F(vkCmdCopyQueryPoolResults) F(vkCreateSampler) F(vkCmdCopyBufferToImage) F(vkCmdCopyImage) F(vkCreateFence) F(vkResetFences) F(vkWaitForFences) F(vkQueueSubmit) \
    F(vkGetBufferDeviceAddress) F(vkCreateEvent) F(vkCmdSetEvent) F(vkCmdWaitEvents) F(vkResetEvent)
 #define F(n) static PFN_##n n;
 DEVICE_FUNCS(F)
@@ -380,10 +380,10 @@ pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, 
 /* W_FILL writes buffers only, and the same word everywhere: only readers of word 8 take it. */
 enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_FILL, W_COUNT, W_IMG = W_FILL };
 enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_WAR, M_IMGCS, M_IMGCS2, M_IMGTWO, M_WARFS, M_IMGFS, M_IMGFS2, M_SELF,
-       M_SELFWAR, M_IMGWAR, M_FULL, M_VSWR, M_VSWAR, M_VSCOPY, M_VSRC, M_VFWAR, M_VFCP, M_VSLATE, M_VINV, M_CINV, M_CFV, M_VCOL, M_VCV, M_FVCP, M_CP, M_COUNT = M_CP + 8 };
+       M_SELFWAR, M_IMGWAR, M_FULL, M_VSWR, M_VSWAR, M_VSCOPY, M_VSRC, M_VFWAR, M_VFCP, M_VSLATE, M_VINV, M_CINV, M_CFV, M_VCOL, M_VCV, M_FVCP, M_TSCOPY, M_EVFLUSH, M_CP, M_COUNT = M_CP + 8 };
 static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img", "war", "imgcs", "imgcs2", "imgtwo", "warfs",
                               "imgfs", "imgfs2", "self", "selfwar", "imgwar", "full", "vswr", "vswar", "vscopy", "vsrc", "vfwar", "vfcp",
-                              "vslate", "vinv", "cinv", "cfv", "vcol", "vcv", "fvcp",
+                              "vslate", "vinv", "cinv", "cfv", "vcol", "vcv", "fvcp", "tscopy", "evflush",
                               "cpvb", "cpib", "cpind", "cpvsubo", "cpvsssbo", "cpfsubo", "cpbda", "cpbdau"};
 enum { R_VB, R_IB, R_IND, R_VSUBO, R_VSSSBO, R_FSUBO, R_BDA, R_BDAU, R_COUNT };
 static const char *wname[] = {"comp", "frag", "copy", "ximg", "fill"};
@@ -447,7 +447,7 @@ main(int argc, char **argv)
       .pQueuePriorities = &prio};
    VkPhysicalDeviceBufferDeviceAddressFeatures bda = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, .bufferDeviceAddress = VK_TRUE};
-   const int sync2 = evmode == 2 || evmode == 3 || evmode == 5;
+   const int sync2 = 1;
    VkPhysicalDeviceSynchronization2FeaturesKHR s2f = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR, .synchronization2 = VK_TRUE};
    const char *exts[2];
@@ -615,10 +615,15 @@ main(int argc, char **argv)
    VkFence fence;
    CHECK(vkCreateFence(device, &fi, NULL, &fence));
    VkEvent evs[STEPS] = {0};
-   for (uint32_t k = 0; evmode && k < STEPS; k++) {
+   for (uint32_t k = 0; k < STEPS; k++) {
       VkEventCreateInfo eci = {.sType = VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
       CHECK(vkCreateEvent(device, &eci, NULL, &evs[k]));
    }
+
+   VkQueryPoolCreateInfo qpi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+      .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 1};
+   VkQueryPool stamps; /* never written, only copied */
+   CHECK(vkCreateQueryPool(device, &qpi, NULL, &stamps));
 
    uint32_t serial = 100, total_bad = 0;
    struct { uint32_t value, iters, magic, step; VkDeviceAddress addr; } pc = {0, iters, 0, 0, addr[0]};
@@ -657,7 +662,7 @@ main(int argc, char **argv)
 
       /* ximg-tex reads the image that is no render target; nothing in flight uses the set now. */
       dii3 = (VkDescriptorImageInfo){sampler, img && wr == W_XIMG ? tex2_view
-                                              : mrg && (mk == M_IMGCS || mk == M_IMGCS2 || mk == M_IMGTWO || mk == M_IMGFS ||
+                                              : mrg && (mk == M_IMGCS || mk == M_IMGCS2 || mk == M_IMGTWO || mk == M_EVFLUSH || mk == M_IMGFS ||
                                                          mk == M_IMGFS2) ? strip_view
                                               : mrg && (mk == M_SELF || mk == M_SELFWAR || mk == M_IMGWAR) ? big_view
                                               : tex_view,
@@ -680,6 +685,10 @@ main(int argc, char **argv)
                               0, NULL, 0, NULL, 7, ib);
          if (chain) {
             vkCmdFillBuffer(cmd, x, 0, X_SIZE, serial);
+            barrier(cmd);
+         }
+         if (mrg && mk == M_TSCOPY) {
+            vkCmdResetQueryPool(cmd, stamps, 0, 1);
             barrier(cmd);
          }
          const uint32_t start = serial;
@@ -835,6 +844,24 @@ main(int argc, char **argv)
                vkCmdEndRenderPass(cmd);
                stage_barrier(cmd, vs, 0, copy);
                if (cut_end) CUT();
+               continue;
+            }
+            if (mrg && mk == M_TSCOPY) { /* the copy of the next step must not pass the read */
+               VkBufferCopy region = {k * X_SIZE, 0, 64};
+               VkMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                  .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT};
+
+               staging[k * X_SIZE / 4 + 8] = v;
+               vkCmdCopyBuffer(cmd, s, x, 1, &region);
+               barrier(cmd);
+               if (cut_mid) CUT();
+               PUSH(v);
+               pass(cmd, out, STEPS, 1, k, 1, 1, g_slow);
+               vkCmdDraw(cmd, 3, 1, 0, 0);
+               vkCmdEndRenderPass(cmd);
+               vkCmdCopyQueryPoolResults(cmd, stamps, 0, 1, y, 0, 8, VK_QUERY_RESULT_64_BIT);
+               vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                                    1, &b, 0, NULL, 0, NULL);
                continue;
             }
             if (mrg && (mk == M_CFV || mk == M_VCOL || mk == M_VCV || mk == M_FVCP)) {
@@ -1008,19 +1035,33 @@ main(int argc, char **argv)
                }
                const int in_ring = mrg && (mk == M_RINGVB || mk == M_RINGFS);
                const VkDeviceSize place = in_ring ? (k + 1) * SLOT - X_SIZE : 0;
-               const int from_img = mrg && (mk == M_IMGCS || mk == M_IMGCS2 || mk == M_IMGTWO);
+               const int from_img = mrg && (mk == M_IMGCS || mk == M_IMGCS2 || mk == M_IMGTWO || mk == M_EVFLUSH);
                if (from_img) {
                   const VkPipelineStageFlags co = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                                              cs = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
                   VkMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                      .dstAccessMask = mk == M_IMGCS ? VK_ACCESS_SHADER_READ_BIT : 0};
+                  /* evflush: an event set before the pass, whose wait invalidates caches. */
+                  VkMemoryBarrier2 b2 = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                     .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, .srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT,
+                     .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                     .dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT};
+                  VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1,
+                     .pMemoryBarriers = &b2};
+                  if (mk == M_EVFLUSH)
+                     set_event2(cmd, evs[k], &di);
                   PUSH(v);
                   pass(cmd, strip, STEPS, 1, k, 1, 1, g_tex);
                   vkCmdDraw(cmd, 3, 1, 0, 0);
                   vkCmdEndRenderPass(cmd);
-                  vkCmdPipelineBarrier(cmd, co, mk == M_IMGTWO ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : cs, 0,
+                  vkCmdPipelineBarrier(cmd, co, mk == M_IMGTWO || mk == M_EVFLUSH ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : cs, 0,
                                        1, &b, 0, NULL, 0, NULL);
+                  if (mk == M_EVFLUSH) {
+                     b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                     vkCmdPipelineBarrier(cmd, co, cs, 0, 1, &b, 0, NULL, 0, NULL);
+                     wait_events2(cmd, 1, &evs[k], &di);
+                  }
                   if (mk == M_IMGCS2) {
                      b.srcAccessMask = 0;
                      b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -1240,6 +1281,9 @@ main(int argc, char **argv)
             barrier(cmd);
             if (cut_end) CUT();
          }
+         /* Not every case ends with a barrier that covers what is read back. */
+         if (mrg)
+            barrier(cmd);
          VkBufferImageCopy copy = {.bufferOffset = X_SIZE, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
             .imageOffset = {mrg && mk == M_SELF ? BIG - STEPS : 0, 0, 0}, .imageExtent = {STEPS, 1, 1}};
          VkBufferCopy xcopy = {0, 0, X_SIZE};
@@ -1262,7 +1306,7 @@ main(int argc, char **argv)
          }
          CHECK(vkQueueSubmit(queue, 1, &si, fence));
          CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, 20ull * 1000 * 1000 * 1000));
-         for (uint32_t k = 0; evmode && evmode != 3 && k < STEPS; k++)
+         for (uint32_t k = 0; ((evmode && evmode != 3) || (mrg && mk == M_EVFLUSH)) && k < STEPS; k++)
             CHECK(vkResetEvent(device, evs[k]));
          if (chain) {
             if (readback[8] != start + 3 * STEPS) {

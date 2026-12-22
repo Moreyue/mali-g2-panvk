@@ -784,11 +784,14 @@ struct panvk_cmd_buffer {
       /* PANVK_G2_BARRIER_SB: tokens in the shared scoreboard entry of an ordered pair of
        * subqueues. out[src][dst]: put there by src, not taken by dst yet. tok_point[src][dst]:
        * the relative sync point of src the newest one stands for. covered[dst][src]: the sync
-       * point of src that dst has waited up to. */
+       * point of src that dst has waited up to. partial: pairs (src * 3 + dst) whose newest token
+       * only waited for part of what src did (g2_partial_signal()): it stands for no more than
+       * the older ones, and tok_point stays what it was. */
       struct {
          uint16_t out[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT];
          int32_t tok_point[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT];
          int32_t covered[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT];
+         uint16_t partial;
          /* PANVK_G2_SBW_PARTIAL: the point of each token not taken yet, oldest at head, and
           * the defer slots of every token put in the entry in this command buffer. */
          int32_t fifo[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT][16];

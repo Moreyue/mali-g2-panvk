@@ -1358,6 +1358,7 @@ g2_sbw_take_n(struct panvk_cmd_buffer *cmdbuf, uint32_t dst, uint32_t src, uint3
       *h = (*h + n) % 16;
    } else {
       sbw->head[src][dst] = 0;
+      sbw->partial &= ~BITFIELD_BIT(src * PANVK_SUBQUEUE_COUNT + dst);
    }
    sbw->out[src][dst] -= n;
    sbw->covered[dst][src] = MAX2(sbw->covered[dst][src], point);
@@ -1371,9 +1372,10 @@ g2_sbw_take(struct panvk_cmd_buffer *cmdbuf, uint32_t dst, uint32_t src)
 }
 
 /* src puts a token there for dst, once its scoreboard slots in defer_mask are idle. The token
- * stands for the current relative sync point of src. */
+ * stands for the current relative sync point of src, unless the signal is a partial one. */
 static void
-g2_sbw_give(struct panvk_cmd_buffer *cmdbuf, uint32_t src, uint32_t dst, uint16_t defer_mask)
+g2_sbw_give(struct panvk_cmd_buffer *cmdbuf, uint32_t src, uint32_t dst, uint16_t defer_mask,
+            bool partial_signal)
 {
    __typeof__(cmdbuf->state.g2_sbw) *sbw = &cmdbuf->state.g2_sbw;
    struct cs_builder *b = &cmdbuf->state.cs[src].builder;
@@ -1429,11 +1431,17 @@ g2_sbw_give(struct panvk_cmd_buffer *cmdbuf, uint32_t src, uint32_t dst, uint16_
    if (sbw->out[src][dst] < 16) {
       const uint32_t t = (sbw->head[src][dst] + sbw->out[src][dst]) % 16;
 
-      sbw->fifo[src][dst][t] = cmdbuf->state.cs[src].relative_sync_point;
+      sbw->fifo[src][dst][t] = partial_signal ? sbw->tok_point[src][dst]
+                                              : cmdbuf->state.cs[src].relative_sync_point;
    }
    sbw->slots[src][dst] |= defer_mask;
    sbw->out[src][dst]++;
-   sbw->tok_point[src][dst] = cmdbuf->state.cs[src].relative_sync_point;
+   if (partial_signal) {
+      sbw->partial |= BITFIELD_BIT(src * PANVK_SUBQUEUE_COUNT + dst);
+   } else {
+      sbw->partial &= ~BITFIELD_BIT(src * PANVK_SUBQUEUE_COUNT + dst);
+      sbw->tok_point[src][dst] = cmdbuf->state.cs[src].relative_sync_point;
+   }
    panvk_g2_rec_stat(PANVK_G2_REC_SBW_TOKEN);
 }
 
@@ -1451,6 +1459,13 @@ panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
       return true;
    }
 
+   /* The wait for a partial signal itself. */
+   if ((sbw->partial & BITFIELD_BIT(src * PANVK_SUBQUEUE_COUNT + dst)) &&
+       point == cmdbuf->state.cs[src].relative_sync_point) {
+      g2_sbw_take(cmdbuf, dst, src);
+      return true;
+   }
+
    if (sbw->tok_point[src][dst] < point) {
       /* src signalled that point for somebody else. A token put where src stands now, once
        * its jobs are done, says at least as much. */
@@ -1463,7 +1478,7 @@ panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
                (dst == PANVK_SUBQUEUE_VERTEX_TILER && (panvk_per_arch(g2_vt_track)() & 2))
             ? SB_MASK(DEFERRED_FLUSH) : 0;
 
-      g2_sbw_give(cmdbuf, src, dst, dev->csf.sb.all_iters_mask | flush_sb);
+      g2_sbw_give(cmdbuf, src, dst, dev->csf.sb.all_iters_mask | flush_sb, false);
       panvk_g2_rec_stat(PANVK_G2_REC_SBW_ONDEMAND);
    }
    if (debug_get_option_g2_sbw_partial() & 1) {
@@ -1767,7 +1782,7 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
       lazy->suppress = true;
       int32_t point = ++cmdbuf->state.cs[frag].relative_sync_point;
       if (debug_get_option_g2_barrier_sb()) {
-         g2_sbw_give(cmdbuf, frag, i, dev->csf.sb.all_iters_mask);
+         g2_sbw_give(cmdbuf, frag, i, dev->csf.sb.all_iters_mask, false);
       } else {
          cs_load64_to(fb, sync_addr, cs_subqueue_ctx_reg(fb),
                       offsetof(struct panvk_cs_subqueue_context, syncobjs));
@@ -1919,6 +1934,18 @@ g2_quiet_need(const __typeof__(((struct panvk_cmd_buffer *)0)->state.g2_quiet) *
    plan->extra[i][x] = MAX2(plan->extra[i][x], point);
 }
 
+/* A few signals only wait for loads and stores of the command stream itself, or for a cache flush
+ * (vkCmdCopyQueryPoolResults of time stamps, vkCmdWaitEvents2), not for the jobs of the subqueue.
+ * Such a signal may come before an older one that does wait for them, so it says nothing about
+ * older sync points either, nor about the jobs to whoever comes later. */
+static bool
+g2_partial_signal(const struct panvk_cmd_buffer *cmdbuf, const struct panvk_cs_deps *deps, uint32_t i)
+{
+   const uint32_t iters = to_panvk_device(cmdbuf->vk.base.device)->csf.sb.all_iters_mask;
+
+   return ((deps->src[i].wait_sb_mask | deps->g2_signal_defer_sb[i]) & iters) != iters;
+}
+
 /* Called once the waits are normalized. Takes quiet sources out of the
  * barrier and lists the older sync points their waiters need instead. */
 static void
@@ -1941,6 +1968,8 @@ g2_quiet_prepare(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps *deps,
       return;
    }
 
+   const uint32_t iters = to_panvk_device(cmdbuf->vk.base.device)->csf.sb.all_iters_mask;
+
    plan->on = true;
    plan->defer = debug_get_option_g2_quiet_skip() & 2;
    uint32_t waited_on = 0;
@@ -1950,10 +1979,13 @@ g2_quiet_prepare(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps *deps,
    }
    for (uint32_t j = 0; j < PANVK_SUBQUEUE_COUNT; j++) {
       plan->start[j] = g2_cs_pos(&cmdbuf->state.cs[j].builder);
+      const uint32_t signal_sb = j == PANVK_SUBQUEUE_VERTEX_TILER ? q->vt_sb : q->sb[j];
+
       if (q->pos[j] && plan->start[j] == q->pos[j] &&
           q->point[j] == cmdbuf->state.cs[j].relative_sync_point &&
           !(deps->src[j].wait_sb_mask & ~q->sb[j]) &&
-          (j != PANVK_SUBQUEUE_VERTEX_TILER || !(deps->g2_signal_defer_sb[j] & ~q->vt_sb)) &&
+          /* The last signal was no partial one. */
+          (signal_sb & iters) == iters && !(deps->g2_signal_defer_sb[j] & ~signal_sb) &&
           !(deps->g2_defer_others[j] & ~q->flush[j].others) &&
           g2_flush_covered(&deps->src[j].cache_flush, &q->flush[j]))
          plan->quiet |= BITFIELD_BIT(j);
@@ -2062,7 +2094,7 @@ g2_quiet_defer(struct panvk_cmd_buffer *cmdbuf,
 static void
 g2_quiet_record(struct panvk_cmd_buffer *cmdbuf,
                 const struct panvk_cs_deps *deps,
-                const struct g2_quiet_plan *plan, uint32_t signaled)
+                const struct g2_quiet_plan *plan, uint32_t signaled, uint32_t partial)
 {
    __typeof__(cmdbuf->state.g2_quiet) *q = &cmdbuf->state.g2_quiet;
 
@@ -2070,7 +2102,7 @@ g2_quiet_record(struct panvk_cmd_buffer *cmdbuf,
       return;
 
    for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
-      u_foreach_bit(x, deps->dst[i].wait_subqueue_mask)
+      u_foreach_bit(x, deps->dst[i].wait_subqueue_mask & ~partial)
          q->waited[i][x] = cmdbuf->state.cs[x].relative_sync_point;
       for (uint32_t x = 0; x < PANVK_SUBQUEUE_COUNT; x++)
          q->waited[i][x] = MAX2(q->waited[i][x], plan->extra[i][x]);
@@ -2231,7 +2263,7 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
          g2_merge_note(cmdbuf, PANVK_G2_MERGE_BARRIER);
    }
    struct g2_quiet_plan g2_plan;
-   uint32_t g2_signaled = 0;
+   uint32_t g2_signaled = 0, g2_partial = 0;
 
    /* A barrier that lets compute work read through the texture cache, behind one that made it wait
     * for fragment work: the wait is still pending, and what is invalidated here may be filled
@@ -2330,6 +2362,8 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
          struct cs_async_op signal_async = cs_now();
 
 #if PAN_ARCH == 15
+         if (g2_partial_signal(cmdbuf, &deps, i))
+            g2_partial |= BITFIELD_BIT(i);
          if (deps.g2_signal_defer_sb[i] &&
              deps.g2_defer_others[i] != MALI_CS_OTHER_FLUSH_MODE_NONE) {
             struct cs_index flush_id = cs_scratch_reg32(b, 0);
@@ -2384,7 +2418,7 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
                   panvk_g2_rec_stat(PANVK_G2_REC_SBW_LEFT);
                   continue;
                }
-               g2_sbw_give(cmdbuf, i, k, deps.g2_signal_defer_sb[i]);
+               g2_sbw_give(cmdbuf, i, k, deps.g2_signal_defer_sb[i], g2_partial & BITFIELD_BIT(i));
             }
             g2_signaled |= BITFIELD_BIT(i);
             continue;
@@ -2453,7 +2487,7 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
 #if PAN_ARCH == 15
    if (debug_get_option_g2_flush_dedup())
       g2_record_barrier(cmdbuf, &deps, g2_adjacent);
-   g2_quiet_record(cmdbuf, &deps, &g2_plan, g2_signaled);
+   g2_quiet_record(cmdbuf, &deps, &g2_plan, g2_signaled, g2_partial);
    cmdbuf->state.g2_lazy.compute_pos =
       g2_cs_pos(&cmdbuf->state.cs[PANVK_SUBQUEUE_COMPUTE].builder);
    cmdbuf->state.g2_lazy.suppress = g2_suppress;

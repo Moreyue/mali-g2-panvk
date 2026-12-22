@@ -6693,6 +6693,12 @@ g2_pm_continue(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
    __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
    struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
 
+   /* Before any of this pass is tiled: a wait on the vertex/tiler subqueue that only gets its
+    * token when it is emitted would stand for that as well, and comes before the handler that
+    * frees tiler memory (issue_fragment_jobs()). */
+   if (cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_FRAGMENT])
+      panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, PANVK_SUBQUEUE_FRAGMENT);
+
    pm->hold = false;
    pm->cont = true;
    render->tiler = pm->tiler;
