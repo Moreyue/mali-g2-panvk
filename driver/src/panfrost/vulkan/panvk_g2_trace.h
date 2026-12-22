@@ -137,7 +137,13 @@ enum panvk_g2_rec_stat {
     * (G2_MERGE_OK) and why the others could not (enum panvk_g2_merge_why). */
    PANVK_G2_REC_MERGE_OK = PANVK_G2_REC_EV_DST + 8,
    PANVK_G2_REC_MERGE_WHY,
-   PANVK_G2_REC_COUNT = PANVK_G2_REC_MERGE_WHY + 12,
+   /* Passes with the key of the one held before them, by what came in between apart from
+    * barriers that asked for fragment waits: bit 0 the vertex/tiler subqueue waited for fragment
+    * work, bit 1 the compute subqueue did, bit 2 events, queries or secondaries. Bin 0 passes
+    * also count in REAL if nothing in them needed the attachments written (in_why). */
+   PANVK_G2_REC_MERGE_HIST = PANVK_G2_REC_MERGE_WHY + 12,
+   PANVK_G2_REC_MERGE_REAL = PANVK_G2_REC_MERGE_HIST + 8,
+   PANVK_G2_REC_COUNT,
 };
 
 /* Why a render pass could not go on with the pass ended before it, had the end been held back

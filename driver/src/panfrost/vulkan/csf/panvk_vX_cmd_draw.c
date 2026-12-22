@@ -5793,12 +5793,22 @@ g2_merge_begin(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
       panvk_g2_rec_stat(PANVK_G2_REC_MERGE_WHY + PANVK_G2_MERGE_FIRST);
    } else if (key != m->key || clears) {
       panvk_g2_rec_stat(PANVK_G2_REC_MERGE_WHY + PANVK_G2_MERGE_KEY);
-   } else if (m->why) {
-      u_foreach_bit(b, m->why)
-         panvk_g2_rec_stat(PANVK_G2_REC_MERGE_WHY + b);
    } else {
-      panvk_g2_rec_stat(PANVK_G2_REC_MERGE_OK);
-      m->cand = true;
+      const unsigned bin =
+         (m->why & BITFIELD_BIT(PANVK_G2_MERGE_WAIT_VT) ? 1 : 0) |
+         (m->why & BITFIELD_BIT(PANVK_G2_MERGE_WAIT_CS) ? 2 : 0) |
+         (m->why & (BITFIELD_BIT(PANVK_G2_MERGE_EVSET) | BITFIELD_BIT(PANVK_G2_MERGE_EVWAIT) |
+                    BITFIELD_BIT(PANVK_G2_MERGE_QUERY) | BITFIELD_BIT(PANVK_G2_MERGE_OTHER))
+             ? 4 : 0);
+
+      panvk_g2_rec_stat(PANVK_G2_REC_MERGE_HIST + bin);
+      if (m->why) {
+         u_foreach_bit(b, m->why)
+            panvk_g2_rec_stat(PANVK_G2_REC_MERGE_WHY + b);
+      } else {
+         panvk_g2_rec_stat(PANVK_G2_REC_MERGE_OK);
+      }
+      m->cand = bin == 0;
    }
    m->why = 0;
    m->key = key;
@@ -5834,6 +5844,8 @@ g2_merge_end(struct panvk_cmd_buffer *cmdbuf, bool held)
 
    u_foreach_bit(b, m->in_why)
       panvk_g2_rec_stat(PANVK_G2_REC_MERGE_WHY + b);
+   if (m->cand && !m->in_why)
+      panvk_g2_rec_stat(PANVK_G2_REC_MERGE_REAL);
    m->in_why = 0;
    m->cand = false;
    m->why = 0;
