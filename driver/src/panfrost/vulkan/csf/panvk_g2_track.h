@@ -34,31 +34,39 @@ g2_ranges_add(struct g2_ranges *r, uint64_t lo, uint64_t hi)
 
    if (r->hint < r->count && lo >= r->r[r->hint].lo && hi <= r->r[r->hint].hi)
       return;
+
+   /* One pass, newest entries first (rings move forward): an entry that holds the range ends
+    * it, else the first one it touches grows, else the new entry goes in, or when full the
+    * entry that grows least takes it. */
+   int32_t touch = -1;
+   uint32_t best = 0;
+   uint64_t best_growth = UINT64_MAX;
    for (uint32_t k = r->count; k-- > 0;) {
-      if (lo >= r->r[k].lo && hi <= r->r[k].hi) {
+      const uint64_t klo = r->r[k].lo, khi = r->r[k].hi;
+
+      if (lo >= klo && hi <= khi) {
          r->hint = k;
          return;
+      }
+      if (touch >= 0)
+         continue;
+      if (lo <= khi && hi >= klo) {
+         touch = k;
+         continue;
+      }
+      const uint64_t growth = MAX2(khi, hi) - MIN2(klo, lo) - (khi - klo);
+      if (growth < best_growth) {
+         best_growth = growth;
+         best = k;
       }
    }
    r->buf_gen[0] = r->buf_gen[1] = 0;
 
-   /* The last entries are the likeliest to match: rings move forward. */
-   uint32_t best = 0;
-   uint64_t best_growth = UINT64_MAX;
-   for (uint32_t k = r->count; k-- > 0;) {
-      const uint64_t l = MIN2(r->r[k].lo, lo), h = MAX2(r->r[k].hi, hi);
-      const uint64_t size = r->r[k].hi - r->r[k].lo;
-
-      if (lo <= r->r[k].hi && hi >= r->r[k].lo) {
-         r->r[k].lo = l;
-         r->r[k].hi = h;
-         r->hint = k;
-         return;
-      }
-      if (h - l - size < best_growth) {
-         best_growth = h - l - size;
-         best = k;
-      }
+   if (touch >= 0) {
+      r->r[touch].lo = MIN2(r->r[touch].lo, lo);
+      r->r[touch].hi = MAX2(r->r[touch].hi, hi);
+      r->hint = touch;
+      return;
    }
    if (r->count < G2_TRACK_RANGES) {
       r->hint = r->count;
@@ -97,6 +105,16 @@ g2_ranges_merge(struct g2_ranges *dst, const struct g2_ranges *src)
 {
    if (src->all)
       dst->all = true;
+   if (dst->all || !src->count)
+      return;
+   /* Into an empty set the adds would rebuild src entry by entry. */
+   if (!dst->count) {
+      memcpy(dst->r, src->r, src->count * sizeof(src->r[0]));
+      dst->count = src->count;
+      dst->hint = src->hint;
+      dst->buf_gen[0] = dst->buf_gen[1] = 0;
+      return;
+   }
    for (uint32_t k = 0; k < src->count; k++)
       g2_ranges_add(dst, src->r[k].lo, src->r[k].hi);
 }
