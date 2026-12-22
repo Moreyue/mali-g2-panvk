@@ -477,6 +477,19 @@ panvk_per_arch(g2_vt_track)(void)
    return v;
 }
 
+/* PANVK_G2_IDVS_EARLY (exp320): 1 shades varyings with positions, on the vertex/tiler subqueue,
+ * instead of when the fragment subqueue gets to the draw. Then the fragment work reads no memory of
+ * the vertex shader, and a copy that goes ahead of it (VT_TRACK bit 11) need not avoid that memory.
+ * 2 (exp339): only for draws that read memory such a copy had to wait for before: applications that
+ * update constants in place between draws otherwise make the next draw wait for all fragment work. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_idvs_early, "PANVK_G2_IDVS_EARLY", 0)
+
+unsigned
+panvk_per_arch(g2_idvs_early)(void)
+{
+   return debug_get_option_g2_idvs_early();
+}
+
 /* PANVK_G2_BARRIER_SB (debug.mesa.panvk.g2.barrier.sb), default 3, 0 turns it off. N > 0: a subqueue
  * that has to wait for another one at a barrier takes a token from a shared scoreboard entry
  * instead of waiting on the other's sync object, the way the vendor driver orders its queues
@@ -1507,6 +1520,11 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
          panvk_g2_rec_stat(PANVK_G2_REC_CF_NOT_BUF);
       } else if (g2_ranges_hit(&t->ca[0], w[0], w[1])) {
          panvk_g2_rec_stat(PANVK_G2_REC_CF_OVER_W);
+      } else if (g2_ranges_hit(&t->cv[0], w[0], w[1])) {
+         panvk_g2_rec_stat(PANVK_G2_REC_CF_OVER_V);
+         if (panvk_per_arch(g2_idvs_early)() == 2)
+            g2_track_hot_add(to_panvk_device(cmdbuf->vk.base.device), &cmdbuf->state.g2_track, w[0],
+                             w[1]);
       } else if (g2_ranges_hit(&t->cw[0], r[0], r[1])) {
          panvk_g2_rec_stat(PANVK_G2_REC_CF_OVER_R);
       } else {
@@ -2873,6 +2891,9 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
    /* Bit 11: barriers make the compute subqueue wait for fragment work of earlier command buffers
     * too, whatever bit 6 does for the vertex/tiler subqueue. */
    cmdbuf->state.g2_track.cw[1].all = cmdbuf->state.g2_track.ca[1].all = true;
+   cmdbuf->state.g2_idvs_early = panvk_per_arch(g2_idvs_early)() == 1;
+   if (panvk_per_arch(g2_idvs_early)() == 2)
+      g2_track_hot_begin(to_panvk_device(cmdbuf->vk.base.device), &cmdbuf->state.g2_track);
 #endif
 
    if (PANVK_DEBUG(FORCE_SIMULTANEOUS)) {

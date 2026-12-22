@@ -170,6 +170,16 @@ struct panvk_device {
       uint32_t gen;
       bool lost;
    } g2_bufs[2];
+   /* PANVK_G2_IDVS_EARLY=2: buffer memory copies rewrite while draws still have varyings to shade from
+    * it. unknown: vertex shaders whose reads are not known are in the way as well. */
+   struct {
+      simple_mtx_t lock;
+      bool unknown;
+      uint32_t count;
+      struct {
+         uint64_t lo, hi;
+      } r[48];
+   } g2_hot;
    /* Memory objects imported from host pointers alive now. Two may cover the same pages at two
     * addresses, so address comparisons do not count while there is more than one. */
    uint32_t g2_host_imports;

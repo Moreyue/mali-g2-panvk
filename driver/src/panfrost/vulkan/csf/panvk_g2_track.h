@@ -432,8 +432,10 @@ g2_track_cf_defer(struct g2_track *t)
 {
    g2_ranges_merge(&t->cw[0], &t->cw[1]);
    g2_ranges_merge(&t->ca[0], &t->ca[1]);
+   g2_ranges_merge(&t->cv[0], &t->cv[1]);
    g2_ranges_clear(&t->cw[1]);
    g2_ranges_clear(&t->ca[1]);
+   g2_ranges_clear(&t->cv[1]);
 }
 
 /* Bit 11: the compute subqueue waits for the fragment work in [0]. */
@@ -442,6 +444,7 @@ g2_track_cf_waited(struct g2_track *t)
 {
    g2_ranges_clear(&t->cw[0]);
    g2_ranges_clear(&t->ca[0]);
+   g2_ranges_clear(&t->cv[0]);
 }
 
 /* Bit 11: whether a copy that writes [w0, w1) and reads [r0, r1) can go ahead of the fragment
@@ -449,7 +452,44 @@ g2_track_cf_waited(struct g2_track *t)
 static inline bool
 g2_track_cf_clear(const struct g2_track *t, const uint64_t *w, const uint64_t *r)
 {
-   return !g2_ranges_hit(&t->ca[0], w[0], w[1]) && !g2_ranges_hit(&t->cw[0], r[0], r[1]);
+   return !g2_ranges_hit(&t->ca[0], w[0], w[1]) && !g2_ranges_hit(&t->cv[0], w[0], w[1]) &&
+          !g2_ranges_hit(&t->cw[0], r[0], r[1]);
+}
+
+/* PANVK_G2_IDVS_EARLY=2: starts from what the command buffers so far have found. */
+static inline void
+g2_track_hot_begin(struct panvk_device *dev, struct g2_track *t)
+{
+   STATIC_ASSERT(ARRAY_SIZE(dev->g2_hot.r) == G2_TRACK_RANGES &&
+                 sizeof(dev->g2_hot.r) == sizeof(t->hot.r));
+   simple_mtx_lock(&dev->g2_hot.lock);
+   t->hot_unknown = dev->g2_hot.unknown;
+   t->hot.count = dev->g2_hot.count;
+   memcpy(t->hot.r, dev->g2_hot.r, t->hot.count * sizeof(t->hot.r[0]));
+   simple_mtx_unlock(&dev->g2_hot.lock);
+}
+
+/* PANVK_G2_IDVS_EARLY=2: a copy to [lo, hi) had to wait for nothing but draws whose varyings are
+ * not shaded yet. From now on draws that read this memory shade them early. */
+static inline void
+g2_track_hot_add(struct panvk_device *dev, struct g2_track *t, uint64_t lo, uint64_t hi)
+{
+   simple_mtx_lock(&dev->g2_hot.lock);
+   if (t->cv[0].all) {
+      dev->g2_hot.unknown = true;
+   } else {
+      struct g2_ranges r = {.count = dev->g2_hot.count};
+
+      memcpy(r.r, dev->g2_hot.r, r.count * sizeof(r.r[0]));
+      /* Full: it may hold buffers long gone. What still matters comes back. */
+      if (r.count == G2_TRACK_RANGES && !g2_ranges_hit(&r, lo, hi))
+         g2_ranges_clear(&r);
+      g2_ranges_add(&r, lo, hi);
+      dev->g2_hot.count = r.count;
+      memcpy(dev->g2_hot.r, r.r, r.count * sizeof(r.r[0]));
+   }
+   simple_mtx_unlock(&dev->g2_hot.lock);
+   g2_track_hot_begin(dev, t);
 }
 
 /* Bit 11: the vertex/tiler subqueue waits for the subqueues in mask only; what it still defers

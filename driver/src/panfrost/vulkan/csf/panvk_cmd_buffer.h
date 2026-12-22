@@ -633,8 +633,12 @@ struct g2_track {
    struct g2_ranges w[PANVK_SUBQUEUE_COUNT][2], a[PANVK_SUBQUEUE_COUNT][2];
    /* Bit 11: fragment work the compute subqueue has not waited for, what it wrote (cw) and all it
     * touched (ca), render pass attachments included: [0] up to the sync point the deferred wait
-    * of the compute subqueue on it stands for, [1] since. */
-   struct g2_ranges cw[2], ca[2];
+    * of the compute subqueue on it stands for, [1] since. cv: what the vertex shaders of draws read
+    * that shade their varyings when the fragment subqueue gets to them. */
+   struct g2_ranges cw[2], ca[2], cv[2];
+   /* PANVK_G2_IDVS_EARLY=2: panvk_device::g2_hot as this command buffer knows it. */
+   struct g2_ranges hot;
+   bool hot_unknown;
 };
 
 struct panvk_cmd_buffer {
@@ -851,6 +855,8 @@ struct panvk_cmd_buffer {
       bool g2_xfer_bufonly;
       uint64_t g2_xfer_w[2], g2_xfer_r[2];
       struct g2_track g2_track;
+      /* PANVK_G2_IDVS_EARLY: the draw being recorded shades its varyings with its positions. */
+      bool g2_idvs_early;
       uint8_t g2_meta_compute;
       /* The meta entry point that last opened such a bracket (G2_META_SITE()). */
       uint8_t g2_meta_site;
@@ -1044,6 +1050,7 @@ unsigned panvk_per_arch(g2_pass_merge)(void);
 unsigned panvk_per_arch(g2_vt_split)(void);
 unsigned panvk_per_arch(g2_vt_follow_buffers)(void);
 unsigned panvk_per_arch(g2_vt_track)(void);
+unsigned panvk_per_arch(g2_idvs_early)(void);
 uintptr_t panvk_per_arch(g2_compute_pos)(struct panvk_cmd_buffer *cmdbuf);
 /* Around what the driver records on the compute subqueue for itself and no shader can see. */
 void panvk_per_arch(g2_track_own_compute)(struct panvk_cmd_buffer *cmdbuf, bool begin);
