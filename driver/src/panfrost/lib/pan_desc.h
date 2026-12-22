@@ -370,15 +370,17 @@ pan_effective_tile_block_size(unsigned tile_size)
 static inline uint64_t
 pan_crc_clear_color_hash_rt(unsigned rt, const uint32_t clear[4])
 {
-   /* The prime number 16381 is carefully selected so that the 32 bits
-    * of each clear color channel take at most 46 bits after the mul (the next
-    * prime number 16411 takes at most 47 bits). The resulting hash value is
-    * guaranteed not to overflow and can safely be packed. */
-   static const uint64_t primes[4] = {16381ULL, 16369ULL, 16363ULL, 16361ULL};
-   uint64_t hash = 0;
+   /* Two clear colors with the same hash leave the old color in the tiles that
+    * nothing is drawn to, so every bit has to count. A XOR of the channels
+    * multiplied by similar primes does not do: formats of up to 32 bits repeat
+    * the packed color in all four words, and close values then cancel out
+    * (0x47c and 0x484; a third of the first two million values share theirs). */
+   uint64_t hash = rt + 1;
 
-   for (unsigned c = 0; c < 4; c++)
-      hash ^= primes[c] * clear[c] * (rt + 1);
+   for (unsigned c = 0; c < 4; c++) {
+      hash = (hash ^ clear[c]) * 0x9e3779b97f4a7c15ull;
+      hash ^= hash >> 32;
+   }
 
    return hash;
 }
@@ -386,8 +388,9 @@ pan_crc_clear_color_hash_rt(unsigned rt, const uint32_t clear[4])
 static inline uint64_t
 pan_crc_clear_color_pack(uint64_t hash)
 {
+   /* The low 16 bits are crc_init and bit 63 is the GPU's. */
    const uint64_t nonzero_base = 1ull << 46;
-   return (nonzero_base | hash) << 16;
+   return (nonzero_base | (hash & (nonzero_base - 1))) << 16;
 }
 #endif
 

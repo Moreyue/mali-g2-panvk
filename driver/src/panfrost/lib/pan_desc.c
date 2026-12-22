@@ -1247,9 +1247,8 @@ pan_crc_clear_color(const struct pan_fb_info *fb)
     * This leaves 46 bits in the crc_clear_base sub-field (bits 62:16). Clear
     * color changes on any RTs must be reflected into this field in order to
     * properly invalidate CRCs stored this way. This is done by hashing the
-    * clear value channels of each cleared RT. Each clear color channel value
-    * is multiplied with a prime number followed by a XOR to the destination
-    * hash. Clear values in pan_fb_info struct are expected to be packed with
+    * clear value channels of each cleared RT and combining the hashes with a
+    * XOR. Clear values in pan_fb_info struct are expected to be packed with
     * respect to the format and dithering of the underlying RTs so that a
     * change of format (without a clear color change) can generate a different
     * hash. */

@@ -335,6 +335,7 @@ model_item(Model *m, const Item *it)
 static uint32_t serial = 1000;
 static struct { Item it[MAX_ITEMS]; int n, max; Model m; int events, queries; uint32_t next_spot[IMAGES], last_spot[IMAGES], last_target; } g;
 static Model scratch;
+static bool no_vst; /* the driver has no stores in vertex shaders */
 
 static void
 emit(const Item *it)
@@ -536,7 +537,7 @@ make_op(Item *it, int slot)
          }
          if (CHANCE(q < 75 ? 15 : 60)) {
             d->dst = rnd(CELLS);
-            if (CHANCE(50)) d->vst = 1; else d->fst = 1;
+            if (CHANCE(50) && !no_vst) d->vst = 1; else d->fst = 1;
          }
          d->out = d->vsrc || d->fsrc || CHANCE(30) ? 255 : rnd(SHARED);
       }
@@ -1212,13 +1213,16 @@ main(int argc, char **argv)
    CHECK(create(&ici, NULL, &instance));
 #define I(n) PFN_##n n = (PFN_##n)get(instance, #n)
    I(vkEnumeratePhysicalDevices); I(vkGetPhysicalDeviceMemoryProperties); I(vkCreateDevice); I(vkGetDeviceProcAddr);
+   I(vkGetPhysicalDeviceFeatures);
    uint32_t n = 1;
    VkPhysicalDevice physical;
    VkResult en = vkEnumeratePhysicalDevices(instance, &n, &physical);
    if (en != VK_SUCCESS && en != VK_INCOMPLETE) return 1;
    vkGetPhysicalDeviceMemoryProperties(physical, &mp);
    VkPhysicalDeviceFeatures want = {.vertexPipelineStoresAndAtomics = VK_TRUE, .fragmentStoresAndAtomics = VK_TRUE,
-      .robustBufferAccess = VK_TRUE};
+      .robustBufferAccess = VK_TRUE}, has;
+   vkGetPhysicalDeviceFeatures(physical, &has);
+   if (!has.vertexPipelineStoresAndAtomics) { printf("no stores in vertex shaders here\n"); want.vertexPipelineStoresAndAtomics = VK_FALSE; no_vst = true; }
    float prio = 1.0f;
    VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &prio};
    VkPhysicalDeviceSynchronization2FeaturesKHR s2f = {
