@@ -348,6 +348,12 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
       if (i == PANVK_SUBQUEUE_VERTEX_TILER &&
           ((panvk_per_arch(g2_vt_track)() & 8) || cmdbuf->state.g2_track.carry))
          continue;
+      /* Bit 3, pricing only: nor does the compute subqueue make up for what it still owes. */
+      if (i == PANVK_SUBQUEUE_COMPUTE && (panvk_per_arch(g2_vt_track)() & 8)) {
+         cmdbuf->state.g2_lazy.mask[i] = 0;
+         cmdbuf->state.g2_lazy.flush[i] = (struct panvk_cache_flush_info){0};
+         continue;
+      }
       panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, 0, PANVK_G2_LAZY_SITE_END);
    }
    if (cmdbuf->state.g2_track.carry) {
@@ -480,7 +486,7 @@ panvk_per_arch(g2_vt_track)(void)
 /* PANVK_G2_IDVS_EARLY (exp320): 1 shades varyings with positions, on the vertex/tiler subqueue,
  * instead of when the fragment subqueue gets to the draw. Then the fragment work reads no memory of
  * the vertex shader, and a copy that goes ahead of it (VT_TRACK bit 11) need not avoid that memory.
- * 2, the default from exp341: only for draws that read memory such a copy had to wait for before: applications that
+ * 2, the default from exp344: once copies often wait for that and nothing else. Applications that
  * update constants in place between draws otherwise make the next draw wait for all fragment work.
  * 6, unsafe, a negative control for tests: as 2, but the hardware shades them late all the same. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_idvs_early, "PANVK_G2_IDVS_EARLY", 2)
@@ -489,6 +495,26 @@ unsigned
 panvk_per_arch(g2_idvs_early)(void)
 {
    return debug_get_option_g2_idvs_early();
+}
+
+/* PANVK_G2_IDVS_EARLY=2: early from the 16th such copy in 64 command buffers on. With varyings
+ * shaded early there is none left to count, so every 8192 command buffers it is found out anew. */
+#define G2_EARLY_WAITS 16
+
+static bool
+g2_early_begin(struct panvk_device *dev)
+{
+   const unsigned mode = panvk_per_arch(g2_idvs_early)() & 3;
+
+   if (mode != 2)
+      return mode == 1;
+
+   const uint32_t n = p_atomic_inc_return(&dev->g2_early.begun);
+   if (n % 64 == 0)
+      p_atomic_set(&dev->g2_early.waits, 0);
+   if (n % 8192 == 0)
+      p_atomic_set(&dev->g2_early.on, false);
+   return p_atomic_read(&dev->g2_early.on);
 }
 
 /* PANVK_G2_BARRIER_SB (debug.mesa.panvk.g2.barrier.sb), default 3, 0 turns it off. N > 0: a subqueue
@@ -1270,6 +1296,7 @@ g2_sbw_give(struct panvk_cmd_buffer *cmdbuf, uint32_t src, uint32_t dst, uint16_
          else
             g2_sbw_take(cmdbuf, dst, src);
          panvk_g2_rec_stat(PANVK_G2_REC_SBW_CAP);
+         panvk_g2_rec_stat(PANVK_G2_REC_SBW_CAP_PAIR + src * PANVK_SUBQUEUE_COUNT + dst);
       } else {
          panvk_g2_rec_stat(PANVK_G2_REC_SBW_OVER);
       }
@@ -1514,6 +1541,7 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
    if (i == PANVK_SUBQUEUE_COMPUTE && site == PANVK_G2_LAZY_SITE_BUILDER &&
        (lazy->mask[i] & ~keep & frag_bit) && cmdbuf->state.g2_meta_compute &&
        (panvk_per_arch(g2_vt_track)() & 2048)) {
+      struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
       const struct g2_track *t = &cmdbuf->state.g2_track;
       const uint64_t *w = cmdbuf->state.g2_xfer_w, *r = cmdbuf->state.g2_xfer_r;
 
@@ -1525,9 +1553,8 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
             panvk_g2_rec_stat(PANVK_G2_REC_CF_OVER_ALL);
       } else if (g2_ranges_hit(&t->cv[0], w[0], w[1])) {
          panvk_g2_rec_stat(PANVK_G2_REC_CF_OVER_V);
-         if (panvk_per_arch(g2_idvs_early)() & 2)
-            g2_track_hot_add(to_panvk_device(cmdbuf->vk.base.device), &cmdbuf->state.g2_track, w[0],
-                             w[1]);
+         if (p_atomic_inc_return(&dev->g2_early.waits) == G2_EARLY_WAITS)
+            p_atomic_set(&dev->g2_early.on, true);
       } else if (g2_ranges_hit(&t->cw[0], r[0], r[1])) {
          panvk_g2_rec_stat(PANVK_G2_REC_CF_OVER_R);
       } else {
@@ -2895,9 +2922,7 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
     * too, whatever bit 6 does for the vertex/tiler subqueue. */
    cmdbuf->state.g2_track.cw[1].all = cmdbuf->state.g2_track.ca[1].all =
       !(panvk_per_arch(g2_vt_track)() & 4);
-   cmdbuf->state.g2_idvs_early = (panvk_per_arch(g2_idvs_early)() & 3) == 1;
-   if (panvk_per_arch(g2_idvs_early)() & 2)
-      g2_track_hot_begin(to_panvk_device(cmdbuf->vk.base.device), &cmdbuf->state.g2_track, true);
+   cmdbuf->state.g2_idvs_early = g2_early_begin(to_panvk_device(cmdbuf->vk.base.device));
 #endif
 
    if (PANVK_DEBUG(FORCE_SIMULTANEOUS)) {

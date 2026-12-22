@@ -63,28 +63,6 @@ panvk_g2_bufs_hit(const struct panvk_g2_buf_list *l, uint64_t lo, uint64_t hi)
    return l->lost || (k && l->r[k - 1].top > lo);
 }
 
-/* Grows a range to the smallest of the buffers it lies in, as far as a few steps find one. */
-void
-panvk_g2_bufs_around(struct panvk_g2_buf_list *l, uint64_t *lo, uint64_t *hi)
-{
-   uint64_t blo = *lo, bhi = *hi;
-   bool found = false;
-
-   simple_mtx_lock(&l->lock);
-   for (uint32_t k = g2_bufs_find(l, *lo + 1), n = 0; k && n < 32 && l->r[k - 1].top > *lo; k--, n++) {
-      const struct panvk_g2_buf_range *r = &l->r[k - 1];
-
-      if (r->hi >= *hi && (!found || r->hi - r->lo < bhi - blo)) {
-         blo = r->lo;
-         bhi = r->hi;
-         found = true;
-      }
-   }
-   simple_mtx_unlock(&l->lock);
-   *lo = blo;
-   *hi = bhi;
-}
-
 static void
 g2_bufs_add(struct panvk_device *dev, struct panvk_buffer *buffer, unsigned which)
 {

@@ -134,6 +134,9 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_IDVS_EARLY,
    /* one of the CF_OVER_W: only because earlier command buffers may have touched anything */
    PANVK_G2_REC_CF_OVER_ALL,
+   /* SBW_CAP by source * 3 + the subqueue that had to wait */
+   PANVK_G2_REC_SBW_CAP_PAIR,
+   PANVK_G2_REC_SBW_CAP_PAIR_END = PANVK_G2_REC_SBW_CAP_PAIR + 8,
    /* vkCmdSetEvent2 / vkCmdResetEvent2 by the subqueues of their source scope (mask), and
     * vkCmdWaitEvents2 by those of its destination scope (PANVK_G2_EVENT_LAZY) */
    PANVK_G2_REC_EV_SRC,

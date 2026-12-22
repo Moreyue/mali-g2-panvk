@@ -456,47 +456,6 @@ g2_track_cf_clear(const struct g2_track *t, const uint64_t *w, const uint64_t *r
           !g2_ranges_hit(&t->cw[0], r[0], r[1]);
 }
 
-/* PANVK_G2_IDVS_EARLY=2: starts from what the command buffers so far have found. */
-static inline void
-g2_track_hot_begin(struct panvk_device *dev, struct g2_track *t, bool fresh)
-{
-   STATIC_ASSERT(ARRAY_SIZE(dev->g2_hot.r) == G2_TRACK_RANGES &&
-                 sizeof(dev->g2_hot.r) == sizeof(t->hot.r));
-   simple_mtx_lock(&dev->g2_hot.lock);
-   /* Buffers come and go, and what an application does changes. What still matters is back after
-    * one wait per buffer. */
-   if (fresh && ++dev->g2_hot.begun % 8192 == 0) {
-      dev->g2_hot.unknown = false;
-      dev->g2_hot.count = 0;
-   }
-   t->hot_unknown = dev->g2_hot.unknown;
-   t->hot.count = dev->g2_hot.count;
-   memcpy(t->hot.r, dev->g2_hot.r, t->hot.count * sizeof(t->hot.r[0]));
-   simple_mtx_unlock(&dev->g2_hot.lock);
-}
-
-/* PANVK_G2_IDVS_EARLY=2: a copy to [lo, hi) had to wait for nothing but draws whose varyings are
- * not shaded yet. From now on draws that read the buffer it lies in shade them early: Eden rewrites
- * hundreds of places in a few buffers. */
-static inline void
-g2_track_hot_add(struct panvk_device *dev, struct g2_track *t, uint64_t lo, uint64_t hi)
-{
-   panvk_g2_bufs_around(&dev->g2_bufs[0], &lo, &hi);
-   simple_mtx_lock(&dev->g2_hot.lock);
-   if (t->cv[0].all) {
-      dev->g2_hot.unknown = true;
-   } else {
-      struct g2_ranges r = {.count = dev->g2_hot.count};
-
-      memcpy(r.r, dev->g2_hot.r, r.count * sizeof(r.r[0]));
-      g2_ranges_add(&r, lo, hi);
-      dev->g2_hot.count = r.count;
-      memcpy(dev->g2_hot.r, r.r, r.count * sizeof(r.r[0]));
-   }
-   simple_mtx_unlock(&dev->g2_hot.lock);
-   g2_track_hot_begin(dev, t, false);
-}
-
 /* Bit 11: the vertex/tiler subqueue waits for the subqueues in mask only; what it still defers
  * stays listed. Slot 0 (render pass writes) goes with the fragment subqueue. */
 static inline void

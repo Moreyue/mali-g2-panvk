@@ -45,6 +45,5 @@ void panvk_g2_bufs_init(struct panvk_g2_buf_list *l);
 void panvk_g2_bufs_finish(struct panvk_g2_buf_list *l);
 /* Whether a listed buffer overlaps the range; the caller holds the lock. */
 bool panvk_g2_bufs_hit(const struct panvk_g2_buf_list *l, uint64_t lo, uint64_t hi);
-void panvk_g2_bufs_around(struct panvk_g2_buf_list *l, uint64_t *lo, uint64_t *hi);
 
 #endif

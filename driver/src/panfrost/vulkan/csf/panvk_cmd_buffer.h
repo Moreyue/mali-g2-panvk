@@ -636,9 +636,6 @@ struct g2_track {
     * of the compute subqueue on it stands for, [1] since. cv: what the vertex shaders of draws read
     * that shade their varyings when the fragment subqueue gets to them. */
    struct g2_ranges cw[2], ca[2], cv[2];
-   /* PANVK_G2_IDVS_EARLY=2: panvk_device::g2_hot as this command buffer knows it. */
-   struct g2_ranges hot;
-   bool hot_unknown;
 };
 
 struct panvk_cmd_buffer {
@@ -855,7 +852,7 @@ struct panvk_cmd_buffer {
       bool g2_xfer_bufonly;
       uint64_t g2_xfer_w[2], g2_xfer_r[2];
       struct g2_track g2_track;
-      /* PANVK_G2_IDVS_EARLY: the draw being recorded shades its varyings with its positions. */
+      /* PANVK_G2_IDVS_EARLY: draws shade their varyings with their positions. */
       bool g2_idvs_early;
       uint8_t g2_meta_compute;
       /* The meta entry point that last opened such a bracket (G2_META_SITE()). */

@@ -5548,43 +5548,6 @@ g2_track_early_reads(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_in
    }
 }
 
-/* PANVK_G2_IDVS_EARLY: whether a draw shades its varyings with its positions. Either way is right as
- * long as g2_track_frag_vertex() knows which. */
-static bool
-g2_draw_early(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw)
-{
-   const struct g2_ranges *hot = &cmdbuf->state.g2_track.hot;
-   const unsigned mode = panvk_per_arch(g2_idvs_early)() & 3;
-
-   if (mode != 2)
-      return mode == 1;
-
-   const struct panvk_g2_mem_info *m = &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem;
-   if (!m->valid || m->unknown_w || m->unknown_r || m->global_r)
-      return cmdbuf->state.g2_track.hot_unknown;
-   if (!hot->count)
-      return false;
-   for (uint32_t k = 0; k < m->count; k++) {
-      for (uint32_t e = 0; e < m->use[k].count; e++) {
-         uint64_t lo, hi;
-
-         if (g2_track_use_range(&cmdbuf->state.gfx.desc_state, &m->use[k], e, &lo, &hi) &&
-             g2_ranges_hit(hot, lo, hi))
-            return true;
-      }
-   }
-   const struct vk_vertex_input_state *vi = cmdbuf->vk.dynamic_graphics_state.vi;
-   u_foreach_bit(i, vi->bindings_valid) {
-      const struct panvk_attrib_buf *vb = &cmdbuf->state.gfx.vb.bufs[i];
-
-      if (i < cmdbuf->state.gfx.vb.count && g2_ranges_hit(hot, vb->address, vb->address + vb->size))
-         return true;
-   }
-   return draw->index.index_size &&
-          g2_ranges_hit(hot, draw->index.buffer_dev_addr,
-                        draw->index.buffer_dev_addr + draw->index.buffer_size);
-}
-
 /* PANVK_G2_VT_TRACK bit 11: v15 shades varyings late (PANVK_IDVS_SHADING_MODE deferred), when
  * the fragment subqueue gets to the draw, and that fetches the vertex attributes again. What the
  * vertex shader and its vertex and index buffers touch counts with the fragment work, so a copy
@@ -5594,7 +5557,6 @@ g2_track_frag_vertex(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_in
 {
    struct g2_track *t = &cmdbuf->state.g2_track;
 
-   cmdbuf->state.g2_idvs_early = g2_draw_early(cmdbuf, draw);
    if (cmdbuf->state.g2_idvs_early) {
       panvk_g2_rec_stat(PANVK_G2_REC_IDVS_EARLY);
       return;
