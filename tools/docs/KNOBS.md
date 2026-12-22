@@ -72,7 +72,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 
 | 开关 | 默认 | 含义 |
 | --- | --- | --- |
-| `PANVK_G2_DIAGNOSTICS` | 0 | 1 时记录事件日志到 `Download/panvk-g2-driver-events.log`（文件要预先建好，8 MiB 上限），每 5 s 输出一行 `submitstat`（含 `extwait_ms`：提交在 CPU 上等外来 fence 的时间）和 `acqstat`（每秒 acquire 数、fence 未触发的次数、release 到下一次 acquire 的时间，2.26），每 2 万次绘制输出一次 early-ZS 直方图，并转储大 shader 的 NIR。这时 `PANVK_DEBUG` 才会被解析 |
+| `PANVK_G2_DIAGNOSTICS` | 0 | 1 时记录事件日志到 `Download/panvk-g2-driver-events.log`（文件要预先建好，8 MiB 上限），每 5 s 输出一行 `submitstat`（含 `extwait_ms`：提交在 CPU 上等外来 fence 的时间）和 `acqstat`（每秒 acquire 数、fence 未触发的次数、release 到下一次 acquire 的时间，2.26），`gapstat`（exp336 起：GPU 每秒空多久、几次、按长短分布；exp338 起空档前后等的是谁才有效，2 ms 以上的空档另写一行 `kbase gap:`，2.70 §49），每 2 万次绘制输出一次 early-ZS 直方图，并转储大 shader 的 NIR。这时 `PANVK_DEBUG` 才会被解析 |
 | `PANVK_G2_HSR` | 0 | 0/1/2，见 2.2 和 2.23。LOR 无收益，TOTK 变慢 |
 | `PANVK_G2_HSR_PASS` | 0 | 配合 `PANVK_G2_HSR`：哪些 pass 开预处理。0 全部，1 带颜色附件，2 带颜色和深度，3 带颜色无深度，4 纯深度（2.58） |
 | `PANVK_G2_DUMP_SPV` | 0 | 把翻译的 SPIR-V 模块写到 `Download/panvk-spv/`，`map.txt` 记二进制哈希到模块的对应（2.58） |
@@ -161,7 +161,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_VARY_NOFS` | 0 | 1：没有 FS 的 draw 报 `VARY_SIZE` 0。LOR 上 DVS 再翻倍，帧时间不变（2.22） |
 | `PANVK_G2_ADPF` | 0 | 目标帧率。0 关。给提交和 present 的线程建 Android performance hint 会话，每次 present 上报帧间隔（2.20）。**默认待用户决定（0.6）** |
 | `PANVK_G2_ADPF_THREADS` | 0 | 和 `PANVK_G2_ADPF` 一起用：每约 4 s 把本进程最忙的 k 个线程（最多 6）放进会话。LOR 979 MHz 锁频约 +19%，不锁频 19.7 → 36.5 fps（2.20） |
-| `PANVK_G2_TRACE_AFTER_S` | 0 | 诊断日志在启动多少秒后才开始写逐条事件（`submitstat`/`recstat` 不受影响） |
+| `PANVK_G2_TRACE_AFTER_S` | 0 | 诊断日志在启动多少秒后才开始写逐条事件（`submitstat`/`recstat` 不受影响）。开诊断量帧率时一定要设大（如 100000），否则逐条事件让录制慢约三倍（卡比掉到 23 fps） |
 | `PANVK_G2_TRACE_FILE` | — | 诊断日志路径；TOTK 要指向应用自己的外部目录并预先建好文件（见 `tools/work/chain-rec.sh`） |
 | `PANVK_G2_DUMP_BIN` | 0 | 1：把加载的着色器写到 `Download/panvk-bin`，用 `tools/v15_bin_stats.py` 解码（2.2） |
 | `PAN_G2_RESCHED` | 1 | 编译器的重新调度开关，进编译器 key（151c40e 修了 key 漏掉它的问题，见 2.18） |

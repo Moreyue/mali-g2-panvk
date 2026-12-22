@@ -4,7 +4,7 @@
 
 Policy marker: biblioklept
 
-## 1. 现状（2026-12-21）
+## 1. 现状（2026-12-22）
 
 **目标**：XRing O3 的 Mali-G2-Ultra-NX（Valhall v15）上，TOTK 达到原厂驱动的 150%–200%（用户 2026-12-19 定的；之前是追平）。世界里已远超这个目标，用户 2026-12-20 提出之后只专注优化我们自己的驱动：TOTK 的速度不再和原厂比，只和自己的上一版比，看绝对帧率和每帧耗时。原厂驱动只用来核对画面和指令编码，以及给 TOTK 以外的游戏做对照。主测 TOTK（TOTKDroid 重编译版 `com.totkrecompandroid`），兼顾 LOR（`io.github.freefrank.lostodyssey`）。只改驱动。
 
@@ -90,11 +90,13 @@ Policy marker: biblioklept
    - 已改成所有应用的默认值：exp305 push set 进地址追踪，exp309 push set 参与 UBO 提升，exp311 事件命令不再冲掉所有子队列推迟的等待，exp312 `VT_TRACK` 2274（计算队列上的缓冲拷贝按范围决定是否等片元队列），exp314 `KBASE_INFLIGHT_FRAMES` 2。卡比站立帧率：exp305 28.5 → 2274 约 35 → 两帧在途约 38（2.70 §47–§49）。TOTK 上 2274 不回退（chain428）。
    - 卡比的瓶颈（§49）：两帧在途后录制 CPU 不在关键路径上（k434 空转不掉帧）。GPU 忙碌九成是调频维持的，少干活时先降频：k438 给附件定价，G-buffer pass 不预载也不写回颜色 −21% 周期只 +4% 帧，所有 pass 不载入不写回 −63% 周期 +23%（深度测试随之变了，不是干净的上限）。每帧约 300 个 pass，大多 1–2 个 draw，pass 之间是 Eden 就地更新常量缓冲的 4 KB 拷贝（计算队列）和几道屏障。
    - 发布的默认值有同步问题，exp318 起修了（§49）：v15 的 `RUN_IDVS2` 用 Deferred 模式，varying 在片元队列处理到 draw 时才着色，`VT_TRACK` 位 11 让拷贝跳过片元等待时没算顶点着色器读的内存。`vulkan_vtdep` 的 `dvs-vb` 在 exp316 上 85 / 192 错（c440），exp320 上 0 错（c441）。修后卡比帧率不变（k440，38.21 对 38.15），但每秒约 1050 次拷贝重新等片元；`PANVK_G2_IDVS_EARLY=1` 不用等，却慢 2.6%，默认不开。
-   - pass 合并（现在在做，`PANVK_G2_PASS_MERGE`，默认 0，写法见 [KNOBS.md](KNOBS.md)，数字见 §49）：卡比七成多的 pass（每帧约 255 个）能接着前一个的片元作业做。合成测试里拆一个 pass 的 12.4 µs 降到 0.4–0.5 µs（原厂同样付 12 µs）。exp326 修好了合并后读到旧像素的错误（屏障的只读缓存失效录在被留住的作业前面）。还差：卡比 A/B（`tools/device/chains/k451.sh`）、TOTK 不回退，然后决定默认值。预期锁频 +5–10%，系统调频下个位数低段。
-   - 默认设置里另外五个同步错误（§49，和合并无关，每个都有 `vulkan_vtdep` 用例）：计算、顶点着色器采样刚画的图读到旧像素（三种屏障写法，exp328 修）；片元着色器写前面 pass 还在读的内存（exp328）；pass 采样自己的目标时后一个 pass 先改写了（exp329）。exp323 及更早的驱动都有，推荐驱动要换成 exp329 或 exp330。
-   - 正在跑（平板 12-22）：exp329 的验收（`tools/device/chains/gates.sh`，输出 `sgtotk/seq453.txt`）→ 卡比合并 A/B（`k451.sh`）→ exp330 的验收和录制线程 CPU 剖析（`seq456.sh`，exp330 = exp329 加有序的范围登记，见 §49）。之后：TOTK 不回退（`chain386.sh`，exp323 对新版合并关 / 开），再定 `PASS_MERGE` 的默认值。
-   - 试过不用的：驱动录制线程（`record.thread=2`，Eden 里更慢）；计算队列上的拷贝不等顶点队列（`skip.pairs=64` 定价没有收益）；`idvs.early`（上面）。
-   - 推荐驱动换成 exp323（`3029b7d7af43bbf29e4ea0cdb5ac051a`，含 exp320 的 DVS 同步修复；合成全过，卡比 38.19 fps）。exp320 在 TOTK 上和 exp314 的差距不超过约 2%，没有分辨出来（chain442）。
+   - pass 合并（`PANVK_G2_PASS_MERGE`，exp337 起默认 1，写法见 [KNOBS.md](KNOBS.md)）：卡比每帧片元作业 380 → 115，GPU 周期少 15%（锁频）到 21%（系统调频）；锁 1593.6 MHz 帧率 39.5 → 41.6，系统调频下帧率不变、GPU 频率低两成。TOTK 几乎没有能合并的 pass，不变。
+   - 默认设置里六个同步错误都修了（§49，和合并无关，每个都有合成用例）：计算、顶点着色器采样刚画的图（三种屏障写法）、片元着色器写前面 pass 还在读的内存（exp328），pass 采样自己的目标（exp329），复制查询结果之后的读不等它（exp335）。exp323 及更早的驱动都有。
+   - **推荐驱动 exp338**（`71ffb2c0129fa822f562b017b75ae8ad`，包 `panvk-mali-g2-exp338-9a5b8a6-1b8a5a13.zip`，代码 `9a5b8a6`）：验收正在跑（平板 `sgtotk/gates338.txt`），之后是卡比默认设置对关合并（`sgtotk/k338.txt`）。
+   - 卡比不锁频时停在 38 fps 左右，限制是 Eden 自己的 GPU 线程（驱动只占它 0.9%）和 CPU 频率，GPU 每秒空约 0.12 s 等它（§49）。再省 GPU 时间只会换成更低的 GPU 频率，比较 GPU 侧的改动要锁频。
+   - 试过不用的：驱动录制线程（`record.thread=2`，Eden 里更慢）；计算队列上的拷贝不等顶点队列（`skip.pairs=64` 定价没有收益）；`idvs.early`（上面）；把线程绑到大核（慢 11%）；查询结果的复制挪到计算队列（上限约 2%）；在途三帧、轮询等待（空档不变）。
+   - 还可以做的：采样自己目标的 pass（每秒约 815 个，现在每次都要拆开）；录制线程 CPU（很平，最大单项不到 3%）；`vkGetCalibratedTimestamps` 的设备时间可能和 GPU 时间戳差一个固定值（只影响分析工具，没有验证）；大纹理的 BC5 / BC7 重测（§50）；换一个 GPU 更重的游戏。
+   - exp320 在 TOTK 上和 exp314 的差距不超过约 2%，没有分辨出来（chain442）。exp335 对 exp323 在 TOTK 上不回退。
    - UBO 提升这条线不用再做：剩下没提升的都是动态下标的读（k441）。BC1–BC7 是 v15 原生解码，速度见 2.70 §50。
    - 测完要恢复 Eden：清 `debug.mesa.*`，`sh edenback.sh` 换回用户的 `test62`（库 md5 `dba5ef1e5fbd24d0e24c5fb3c9b27d89`），`edenpad.sh stop`，`eden-before` 改名留底，删掉平板上的截图和 `eden/exp3*.zip`。
    - 编译耗时（§46）：剩下的大头是稀疏冲突数组的二分查找和 `g2_try_slack` 的多次整编，再做要先在语料上证明输出不变（`tools/cttry.sh`）。

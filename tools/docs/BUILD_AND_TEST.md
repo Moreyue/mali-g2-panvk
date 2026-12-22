@@ -86,6 +86,9 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - ROM 只用 Syncthing 传：复制进 PC 的 `mali-g2-sync/rom/`，等平板上出现完整文件（不再是 `.syncthing.*.tmp`）并核对 md5，再在平板上移到 `/storage/emulated/0/SwitchDroid/rom/`。平板不在家里的局域网时走 Tailscale，约 0.5–1 MB/s，连接会断，Syncthing 会续传。
 - 金手指放 `Android/data/com.miHoYo.Yuanshen.nightly/files/load/<TitleID>/<名字>/cheats/<build ID 前 16 位>.txt`，同一文件里的段会一起加载（按目录开关，没有逐段开关），只放要用的那段。build ID 和版本的对应查 switch-cheats-db 的 `versions/<TitleID>.json`。
 - 《星之卡比 探索发现》（60 帧金手指）：[krun.sh](../device/eden/krun.sh) `<标签> [属性=值...]` 用现装的驱动跑一轮：启动后 45 s 按“继续”，25 s 后站 12 s、四个方向各走 3 s，打印 `averageFPS` 和 GPU 频率，截图放 `sgtotk/krun/`。[kdiag2.sh](../device/eden/kdiag2.sh) 同样进场，开诊断站 30 s，统计行（`recstat`、`irdstat`、`bufwstat`）写进 Eden 外部目录下的文件，再复制到 `sgtotk/krun/<标签>-ev.log`；不设 `trace.file` 时统计走 UDP，收不到。几个驱动比较时同一次里 ABCCBA 轮流跑，每次换驱动用 `edeninst.sh`。[kprof.sh](../device/eden/kprof.sh) `<标签> [线程数] [属性=值...]` 同样进场，量 4 s 内每个线程的 CPU 占比（`<标签>-threads.txt`），再对最忙的几个线程同时跑 6 s `simpleperf`，按库和符号的报告与样本放 `sgtotk/krun/`。
+- 卡比比几个设置：[k462.sh](../device/eden/k462.sh) `<标签> <包> <名字> <设置>...`（设置是逗号分开的 `属性=值`，不带 `debug.mesa.panvk.` 前缀；默认锁 1593.6 MHz，`GOV=1` 用系统调频，`ROUNDS` 是轮数），每轮把设置轮流跑一遍，带计数器；用 `tools/analysis/kfront.py`、`kcnt.py` 读每帧的作业、tile 和周期。GPU 侧的改动只有锁频时能从帧率看出来。
+- 查 GPU 空档：[kgap.sh](../device/eden/kgap.sh) 只收 `gapstat`；[ksched.sh](../device/eden/ksched.sh) 同时记内核调度，用 `python tools/analysis/gapsched.py <目录>/<名字> [线程] [个数]` 看每个空档里谁在跑。两个都已经设了 `trace.after.s=100000`。
+- TOTK 链里要多张截图时给 `chain386.sh` 设 `SHOTS1="60 80 ..."`（每轮在这些秒数截图）和 `SMALL=6`（先缩小再存）。天气会变，单张截图的明暗差别要多跑几次再下结论。
 - 平板走 Tailscale 中继时 adb 会断，长链用 `nohup sh <链> > sgtotk/<名>.txt 2>&1 &` 在平板上后台跑，再读输出文件；断开不影响链本身（2.70 §47）。
 
 ## 回归和单项测试
