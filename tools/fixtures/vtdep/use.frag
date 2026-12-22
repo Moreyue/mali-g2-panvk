@@ -9,6 +9,8 @@ layout(std140, set = 0, binding = 1) uniform U { uvec4 w[4]; } u;
 layout(std430, set = 0, binding = 0) readonly buffer X { uint w[]; } x;
 #elif defined(SLOW_HOST)
 layout(std430, set = 0, binding = 6) volatile readonly buffer H { uint w[]; } h;
+#elif defined(FROM_TEX)
+layout(set = 0, binding = 3) uniform usampler2D from;
 #endif
 void main()
 {
@@ -23,6 +25,12 @@ void main()
    color = a == pc.magic ? 1u : 0u;
 #elif defined(VALUE)
    color = pc.value + slow(pc.value);
+#elif defined(FROM_TEX)
+#ifdef SLOW
+   color = texelFetch(from, ivec2(pc.step + slow(3u), 0), 0).x;
+#else
+   color = texelFetch(from, ivec2(pc.step, 0), 0).x;
+#endif
 #elif defined(LOAD)
    /* Not a constant offset, so it is never copied by the command stream. */
    color = x.w[8u + uint(gl_FragCoord.y)];

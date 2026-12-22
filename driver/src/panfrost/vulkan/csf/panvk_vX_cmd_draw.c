@@ -5873,6 +5873,50 @@ g2_track_begin_rendering(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo 
 #endif
 
 #if PAN_ARCH == 15
+/* g2_self: the attachments of a pass that begins, those it may sample. */
+static void
+g2_self_begin(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
+{
+   __typeof__(cmdbuf->state.g2_self) *self = &cmdbuf->state.g2_self;
+   const uint32_t n = info->colorAttachmentCount;
+
+   if (!(info->flags & VK_RENDERING_RESUMING_BIT))
+      self->read = 0;
+   g2_ranges_clear(&self->att[0]);
+   g2_ranges_clear(&self->att[1]);
+   for (uint32_t i = 0; i < n + 2; i++) {
+      const VkRenderingAttachmentInfo *att = i < n ? &info->pColorAttachments[i]
+                                             : i == n ? info->pDepthAttachment
+                                                      : info->pStencilAttachment;
+      VK_FROM_HANDLE(vk_image_view, view, att ? att->imageView : VK_NULL_HANDLE);
+
+      if (!view)
+         continue;
+      switch (att->imageLayout) {
+      case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+      case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+      case VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL:
+      case VK_IMAGE_LAYOUT_STENCIL_ATTACHMENT_OPTIMAL:
+      case VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL:
+         continue;
+      default:
+         break;
+      }
+
+      const struct panvk_image *img = container_of(view->image, struct panvk_image, vk);
+      struct g2_ranges *r = &self->att[i < n ? 0 : 1];
+      for (uint32_t p = 0; p < img->plane_count; p++) {
+         const struct pan_image_layout *layout = &img->planes[p].plane.layout;
+         const uint64_t base = img->planes[p].plane.base;
+
+         if (!base || img->sparse.device_address)
+            r->all = true;
+         else
+            g2_ranges_add(r, base, base + layout->slices[0].offset_B + layout->data_size_B);
+      }
+   }
+}
+
 /* PANVK_G2_PASS_MERGE, before anything of a draw is recorded in a pass that goes on with the ones
  * before: does it need their fragment job done? */
 static void
@@ -6091,6 +6135,11 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
          if (cmdbuf->state.g2_ird.owed)
             cmdbuf->state.g2_ird.force_drain = true;
       }
+      /* While the pass goes on with the ones before, g2_pm_draw() has looked at it. */
+      if (fs_var && cmdbuf->state.g2_self.read != 3 && !cmdbuf->state.g2_pm.cont)
+         cmdbuf->state.g2_self.read |=
+            g2_track_image_hits2(to_panvk_device(cmdbuf->vk.base.device), cmdbuf->state.g2_self.att,
+                                 &cmdbuf->state.gfx.desc_state, &get_fs(cmdbuf)->desc_info.g2_mem);
       if (fs_var && (fs_var->info.uses_global || fs_var->info.writes_global)) {
          lazy->fs_global_after = true;
          lazy->cfs_g_after = true;
@@ -6596,6 +6645,7 @@ g2_pm_continue(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
 
    cmdbuf->state.g2_lazy.in_render = true;
    g2_track_begin_rendering(cmdbuf, info);
+   g2_self_begin(cmdbuf, info);
    BITSET_SET(cmdbuf->state.gfx.dirty, PANVK_CMD_GRAPHICS_DIRTY_RENDER_STATE);
 
    if (pm->passes == 1) {
@@ -6664,6 +6714,7 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
    cmdbuf->state.g2_lazy.in_render = true;
    if (panvk_per_arch(g2_vt_track)())
       g2_track_begin_rendering(cmdbuf, pRenderingInfo);
+   g2_self_begin(cmdbuf, pRenderingInfo);
    /* The pass goes on with vertex/tiler work of an earlier command buffer. */
    if (cmdbuf->state.g2_track.open && (pRenderingInfo->flags & VK_RENDERING_RESUMING_BIT))
       cmdbuf->state.g2_track.early_all |= G2_EARLY_RESUME;
@@ -7371,7 +7422,7 @@ g2_emit_ird_state(struct cs_builder *b, struct panvk_cmd_buffer *cmdbuf)
    __typeof__(cmdbuf->state.g2_ird) *ird = &cmdbuf->state.g2_ird;
    const unsigned mode = panvk_per_arch(g2_ird_mode)();
    const unsigned jobs = ird->set_any ? ird->set_jobs : 0;
-   const bool same = ok && jobs && !ird->set_mixed && n == ird->set_n &&
+   const bool same = ok && jobs && !ird->set_mixed && !ird->set_self && n == ird->set_n &&
                      !memcmp(ptrs, ird->set, n * sizeof(ptrs[0]));
    ird->decision = G2_IRD_NONE;
    if (ird->owed && jobs) {
@@ -7555,6 +7606,7 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
          break;
       }
       if (!ird->set_any) {
+         ird->set_self = false;
          ird->set_any = true;
          ird->set_jobs = 1;
          ird->set_mixed = !ird->cur_ok;
@@ -7565,6 +7617,11 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
          if (!same)
             ird->set_mixed = true;
       }
+      const struct pan_fb_store *store = &cmdbuf->state.gfx.render.fb.store;
+      if ((cmdbuf->state.g2_self.read & 2) && (store->zs.store || store->s.store))
+         ird->set_self = true;
+      for (unsigned i = 0; (cmdbuf->state.g2_self.read & 1) && i < ARRAY_SIZE(store->rts); i++)
+         ird->set_self |= store->rts[i].store;
       if (!ird->cur_ok)
          ird->need_drain = true;
       ird->owed = false;
@@ -7945,6 +8002,8 @@ g2_pm_try_hold(struct panvk_cmd_buffer *cmdbuf)
     * frees tiler memory. So what a group has drawn has to fit in the tiler heap (64 chunks of
     * 2 MB) for sure: 256 Ki indices with 16 bytes of position and 128 of varyings are 36 MB. */
    if (!pm->known || !render->tiler || !render->fbds.gpu || !render->fbds.cpu ||
+       /* another pass of the group might write what this one samples, in another tile */
+       cmdbuf->state.g2_self.read ||
        render->oq.chain || render->oq.last || cmdbuf->state.gfx.occlusion_query.syncobj ||
        cmdbuf->state.deferred_timestamps || pm->verts > 256 * 1024 ||
        (pm->cont && pm->passes >= 64))

@@ -822,7 +822,18 @@ struct panvk_cmd_buffer {
          /* IRD does not order the job being recorded after the ones before it: it reads its
           * targets outside the tile, or its shaders write memory. */
          bool force_drain;
+         /* One of the set_jobs jobs samples a target it stores, in any tile: IRD orders that after
+          * the jobs before it, but not what a later job writes to the target after the read. */
+         bool set_self;
       } g2_ird;
+
+      /* The attachments of the render pass being recorded that its layouts let shaders sample,
+       * [0] colour, [1] depth and stencil, and which of the two a draw has sampled (or may have,
+       * where that is not known). */
+      struct {
+         struct g2_ranges att[2];
+         uint8_t read;
+      } g2_self;
 
       /* g2_bda_push_widen_dst(): subqueues the vertex/tiler subqueue has waited for at a
        * barrier since work that can write a buffer was last recorded on them (compute

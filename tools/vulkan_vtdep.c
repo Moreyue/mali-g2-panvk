@@ -39,7 +39,12 @@
  *   to compute shaders only; after one that makes nothing visible and a second one from compute to compute that
  *   does; after one to vertex shaders that makes nothing visible and then the usual one. The pass has loaded the
  *   old pixels through the texture cache. warfs: a slow fragment shader reads X, and after a barrier the one of
- *   the next pass on the same target, in a tile far away, overwrites X at once.
+ *   the next pass on the same target, in a tile far away, overwrites X at once. imgfs, imgfs2: like img, but the
+ *   fragment shader of the next pass samples the image, after a barrier from colour output to fragment shaders
+ *   only, or after the usual one. self: one pass draws the value, slowly, and the next one on the same target
+ *   samples it there from a tile far away (a feedback loop; panvk needs no usage or pipeline flag for it).
+ *   selfwar: a pass slowly samples its own target in a tile far away, and after a barrier the next pass on that
+ *   target overwrites that tile at once. imgwar: the same, but the pass that samples it draws to another target.
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
  * argument 1 cuts at every such place, 2 also submits each command buffer on its own, with no wait
  * in between.
@@ -320,8 +325,10 @@ pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, 
 
 /* W_FILL writes buffers only, and the same word everywhere: only readers of word 8 take it. */
 enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_FILL, W_COUNT, W_IMG = W_FILL };
-enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_WAR, M_IMGCS, M_IMGCS2, M_IMGTWO, M_WARFS, M_COUNT };
-static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img", "war", "imgcs", "imgcs2", "imgtwo", "warfs"};
+enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_WAR, M_IMGCS, M_IMGCS2, M_IMGTWO, M_WARFS, M_IMGFS, M_IMGFS2, M_SELF,
+       M_SELFWAR, M_IMGWAR, M_COUNT };
+static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img", "war", "imgcs", "imgcs2", "imgtwo", "warfs",
+                              "imgfs", "imgfs2", "self", "selfwar", "imgwar"};
 enum { R_VB, R_IB, R_IND, R_VSUBO, R_VSSSBO, R_FSUBO, R_BDA, R_BDAU, R_COUNT };
 static const char *wname[] = {"comp", "frag", "copy", "ximg", "fill"};
 static const char *rname[] = {"vb", "ib", "ind", "vsubo", "vsssbo", "fsubo", "bda", "bdau"};
@@ -446,9 +453,9 @@ main(int argc, char **argv)
    VkImageView tex_view;
    VkFramebuffer out = target(STEPS, 1, 0, &out_img, NULL), dummy = target(DUMMY, DUMMY, 0, &dummy_img, NULL);
    VkImage big_img, strip_img;
-   VkImageView strip_view;
+   VkImageView strip_view, big_view;
    VkFramebuffer strip = target(STEPS, 1, VK_IMAGE_USAGE_SAMPLED_BIT, &strip_img, &strip_view);
-   VkFramebuffer big = target(BIG, DUMMY, 0, &big_img, NULL);
+   VkFramebuffer big = target(BIG, DUMMY, VK_IMAGE_USAGE_SAMPLED_BIT, &big_img, &big_view);
    VkFramebuffer tex = target(DUMMY, DUMMY, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
                               VK_IMAGE_USAGE_TRANSFER_DST_BIT, &tex_img, &tex_view);
    VkImageView tex2_view;
@@ -533,6 +540,8 @@ main(int argc, char **argv)
    g_use[R_FSUBO] = graphics(plain, M(fs_ubo), 0);
    g_use[R_BDA] = graphics(M(vs_bda), fs, 0);
    g_use[R_BDAU] = graphics(M(vs_bdau), fs, 0);
+   VkPipeline g_from_tex = graphics(plain, M(fs_from_tex), 0);
+   VkPipeline g_from_slow = graphics(plain, M(fs_from_tex_slow), 0);
    VkPipeline c_from_tex = compute(M(comp_from_tex)), c_load = compute(M(comp_load)), g_host = graphics(M(vs_host), fs, 0), g_slow_host = graphics(plain, M(fs_host), 0);
 
    VkCommandPoolCreateInfo cpi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -589,7 +598,9 @@ main(int argc, char **argv)
 
       /* ximg-tex reads the image that is no render target; nothing in flight uses the set now. */
       dii3 = (VkDescriptorImageInfo){sampler, img && wr == W_XIMG ? tex2_view
-                                              : mrg && (mk == M_IMGCS || mk == M_IMGCS2 || mk == M_IMGTWO) ? strip_view
+                                              : mrg && (mk == M_IMGCS || mk == M_IMGCS2 || mk == M_IMGTWO || mk == M_IMGFS ||
+                                                         mk == M_IMGFS2) ? strip_view
+                                              : mrg && (mk == M_SELF || mk == M_SELFWAR || mk == M_IMGWAR) ? big_view
                                               : tex_view,
                                      VK_IMAGE_LAYOUT_GENERAL};
       if (!push)
@@ -635,6 +646,48 @@ main(int argc, char **argv)
                vkCmdDraw(cmd, 3, 1, 0, 0);
                vkCmdEndRenderPass(cmd);
                barrier(cmd);
+               continue;
+            }
+            if (mrg && (mk == M_SELFWAR || mk == M_IMGWAR)) {
+               pc.step = BIG - 1;
+               for (uint32_t i = 0; i < 3; i++) { /* the value, the pass that samples it, something over it */
+                  pc.iters = i == 1 ? iters * 4 : 0;
+                  PUSH(i == 2 ? 0xdead : v);
+                  if (i == 1 && mk == M_IMGWAR)
+                     pass(cmd, out, STEPS, 1, k, 1, 1, g_from_slow);
+                  else
+                     pass(cmd, big, BIG, DUMMY, i == 1 ? k : BIG - 1, 1, 1, i == 1 ? g_from_slow : g_tex);
+                  vkCmdDraw(cmd, 3, 1, 0, 0);
+                  vkCmdEndRenderPass(cmd);
+                  barrier(cmd);
+                  if (i == 0 && cut_mid) CUT();
+               }
+               pc.iters = iters;
+               if (cut_end) CUT();
+               continue;
+            }
+            if (mrg && (mk == M_IMGFS || mk == M_IMGFS2 || mk == M_SELF)) {
+               const int self = mk == M_SELF;
+               VkMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                  .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT};
+
+               pc.step = k;
+               PUSH(v);
+               pass(cmd, self ? big : strip, self ? BIG : STEPS, self ? DUMMY : 1, k, 1, 1, g_tex);
+               vkCmdDraw(cmd, 3, 1, 0, 0);
+               vkCmdEndRenderPass(cmd);
+               if (mk == M_IMGFS)
+                  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &b, 0, NULL, 0, NULL);
+               else
+                  barrier(cmd);
+               if (cut_mid) CUT();
+               PUSH(v);
+               pass(cmd, self ? big : out, self ? BIG : STEPS, self ? DUMMY : 1, self ? BIG - STEPS + k : k, 1, 1, g_from_tex);
+               vkCmdDraw(cmd, 3, 1, 0, 0);
+               vkCmdEndRenderPass(cmd);
+               barrier(cmd);
+               if (cut_end) CUT();
                continue;
             }
             if (dvs || mrg) {
@@ -856,9 +909,10 @@ main(int argc, char **argv)
             if (cut_end) CUT();
          }
          VkBufferImageCopy copy = {.bufferOffset = X_SIZE, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-            .imageExtent = {STEPS, 1, 1}};
+            .imageOffset = {mrg && mk == M_SELF ? BIG - STEPS : 0, 0, 0}, .imageExtent = {STEPS, 1, 1}};
          VkBufferCopy xcopy = {0, 0, X_SIZE};
-         vkCmdCopyImageToBuffer(cmd, mrg && mk == M_WARFS ? big_img : out_img, VK_IMAGE_LAYOUT_GENERAL, r, 1, &copy);
+         vkCmdCopyImageToBuffer(cmd, mrg && (mk == M_WARFS || mk == M_SELF || mk == M_SELFWAR) ? big_img : out_img, VK_IMAGE_LAYOUT_GENERAL, r, 1,
+                                &copy);
          vkCmdCopyBuffer(cmd, x, r, 1, &xcopy);
          xcopy.dstOffset = X_SIZE + STEPS * 4;
          vkCmdCopyBuffer(cmd, y, r, 1, &xcopy);

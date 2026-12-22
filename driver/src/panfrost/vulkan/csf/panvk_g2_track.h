@@ -297,6 +297,33 @@ g2_track_image_hits(struct panvk_device *dev, const struct g2_ranges *w,
    return hit;
 }
 
+/* Which of the two range sets a texture of a shader lies in, bit 0 and bit 1; both when not known. */
+static inline uint8_t
+g2_track_image_hits2(struct panvk_device *dev, const struct g2_ranges w[2],
+                     const struct panvk_descriptor_state *ds, const struct panvk_g2_mem_info *m)
+{
+   const uint8_t want = (g2_ranges_empty(&w[0]) ? 0 : 1) | (g2_ranges_empty(&w[1]) ? 0 : 2);
+
+   if (!want || (m->valid && !m->img_unknown && !m->img_count))
+      return 0;
+   if (!m->valid || m->img_unknown || !dev->g2_views.ht)
+      return want;
+
+   uint8_t hit = 0;
+   simple_mtx_lock(&dev->g2_views.lock);
+   for (uint32_t k = 0; k < m->img_count && hit != want; k++) {
+      const struct panvk_image_view *view = g2_track_view(dev, ds, m, k);
+
+      for (unsigned i = 0; i < 2; i++) {
+         if ((want & BITFIELD_BIT(i)) &&
+             (!view || g2_ranges_hit(&w[i], view->g2_mem.lo, view->g2_mem.hi)))
+            hit |= BITFIELD_BIT(i);
+      }
+   }
+   simple_mtx_unlock(&dev->g2_views.lock);
+   return hit;
+}
+
 /* Bit 6: what the vertex shader of a draw touches although the vertex/tiler subqueue has not
  * waited for everything before this command buffer yet. Buffers it reads are not listed. */
 static inline void
