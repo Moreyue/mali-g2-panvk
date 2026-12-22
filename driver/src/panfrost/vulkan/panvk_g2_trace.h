@@ -151,6 +151,9 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_PM_CLOSE,
    PANVK_G2_REC_PM_SPLIT = PANVK_G2_REC_PM_CLOSE + 16,
    PANVK_G2_REC_PM_END = PANVK_G2_REC_PM_SPLIT + 15,
+   /* why a pass was not held (enum panvk_g2_pm_no) */
+   PANVK_G2_REC_PM_NO,
+   PANVK_G2_REC_PM_NO_END = PANVK_G2_REC_PM_NO + 15,
    PANVK_G2_REC_COUNT,
 };
 
@@ -186,6 +189,19 @@ enum panvk_g2_pm_why {
    PANVK_G2_PM_TILE,    /* a fragment shader reads the attachments in the tile */
    PANVK_G2_PM_PV,      /* another provoking vertex mode */
    PANVK_G2_PM_QUERY,   /* a query is active */
+};
+
+/* Why the fragment job of a pass was not held at its end. */
+enum panvk_g2_pm_no {
+   PANVK_G2_PM_NO_CMDBUF, /* secondary, simultaneous use, or a setting it needs is off */
+   PANVK_G2_PM_NO_INFO,   /* flags, extensions, layers or views of the pass */
+   PANVK_G2_PM_NO_ATT,    /* resolves, planes, extensions of an attachment, or none at all */
+   PANVK_G2_PM_NO_EMPTY,  /* nothing drawn */
+   PANVK_G2_PM_NO_SELF,   /* it may sample its attachments */
+   PANVK_G2_PM_NO_QUERY,  /* occlusion queries, timestamps */
+   PANVK_G2_PM_NO_SIZE,   /* too many vertices or passes */
+   PANVK_G2_PM_NO_COUNT,
+   PANVK_G2_PM_OK = PANVK_G2_PM_NO_COUNT,
 };
 
 extern unsigned long panvk_g2_rec_stats[PANVK_G2_REC_COUNT];

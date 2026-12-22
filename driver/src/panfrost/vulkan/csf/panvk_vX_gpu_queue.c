@@ -1729,6 +1729,14 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                         sp[PANVK_G2_PM_TEX] / secs, sp[PANVK_G2_PM_BUF] / secs,
                         sp[PANVK_G2_PM_STORE] / secs, sp[PANVK_G2_PM_TILE] / secs,
                         sp[PANVK_G2_PM_PV] / secs, sp[PANVK_G2_PM_QUERY] / secs);
+
+         const unsigned long *no = &rec[PANVK_G2_REC_PM_NO];
+         panvk_g2_trace("recstat passhold per_s hold=%.0f not cmdbuf=%.0f info=%.0f att=%.0f empty=%.0f "
+                        "self=%.0f query=%.0f size=%.0f", rec[PANVK_G2_REC_PM_HOLD] / secs,
+                        no[PANVK_G2_PM_NO_CMDBUF] / secs, no[PANVK_G2_PM_NO_INFO] / secs,
+                        no[PANVK_G2_PM_NO_ATT] / secs, no[PANVK_G2_PM_NO_EMPTY] / secs,
+                        no[PANVK_G2_PM_NO_SELF] / secs, no[PANVK_G2_PM_NO_QUERY] / secs,
+                        no[PANVK_G2_PM_NO_SIZE] / secs);
       }
       panvk_g2_trace("bufwstat per_s widen=%.0f/%.0f dispatch=%.0f draw=%.0f draw_writes=%.0f "
                      "noatest=%.0f/a2c%.0f/late%.0f nofs=%.0f/new%.0f clrmerge=%.0f ubobufs=%u/stor%u",

@@ -6532,7 +6532,7 @@ invalidate_initial_attachment_crcs(struct panvk_cmd_buffer *cmdbuf,
 #if PAN_ARCH == 15
 /* PANVK_G2_PASS_MERGE: whether nothing about the pass keeps it from sharing its fragment job with
  * the pass before or after it. */
-static bool
+static enum panvk_g2_pm_no
 g2_pm_plain(const struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
 {
    const struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
@@ -6540,12 +6540,13 @@ g2_pm_plain(const struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
 
    if (cmdbuf->vk.level != VK_COMMAND_BUFFER_LEVEL_PRIMARY ||
        (cmdbuf->flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT) ||
-       (info->flags & ~VK_RENDERING_LOCAL_READ_CONCURRENT_ACCESS_CONTROL_BIT_KHR) || info->pNext ||
-       info->viewMask || info->layerCount != 1 || info->colorAttachmentCount > MAX_RTS ||
        u_trace_enabled((struct u_trace_context *)&dev->utrace.utctx) ||
        !debug_get_option_g2_shared_sb() || !(debug_get_option_g2_pass_nosig() & 1) ||
        !panvk_per_arch(g2_pm_sync_ok)())
-      return false;
+      return PANVK_G2_PM_NO_CMDBUF;
+   if ((info->flags & ~VK_RENDERING_LOCAL_READ_CONCURRENT_ACCESS_CONTROL_BIT_KHR) || info->pNext ||
+       info->viewMask || info->layerCount != 1 || info->colorAttachmentCount > MAX_RTS)
+      return PANVK_G2_PM_NO_INFO;
 
    for (uint32_t i = 0; i < info->colorAttachmentCount + 2; i++) {
       const VkRenderingAttachmentInfo *att =
@@ -6558,18 +6559,18 @@ g2_pm_plain(const struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
          continue;
       views++;
       if (att->resolveMode != VK_RESOLVE_MODE_NONE || vk_format_get_plane_count(view->format) > 1)
-         return false;
+         return PANVK_G2_PM_NO_ATT;
       vk_foreach_struct_const(sType, ext, att->pNext) {
          if (sType == VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_FLAGS_INFO_KHR) {
             if (((const VkRenderingAttachmentFlagsInfoKHR *)ext)->flags)
-               return false;
+               return PANVK_G2_PM_NO_ATT;
          } else if (sType !=
                     VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INITIAL_LAYOUT_INFO_MESA) {
-            return false;
+            return PANVK_G2_PM_NO_ATT;
          }
       }
    }
-   return views > 0;
+   return views ? PANVK_G2_PM_OK : PANVK_G2_PM_NO_ATT;
 }
 
 static void
@@ -6685,13 +6686,16 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
 #if PAN_ARCH == 15
    if (unlikely(panvk_per_arch(g2_pass_merge)() & 1)) {
       __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
-      const bool plain = g2_pm_plain(cmdbuf, pRenderingInfo);
+      const enum panvk_g2_pm_no no = g2_pm_plain(cmdbuf, pRenderingInfo);
+      const bool plain = no == PANVK_G2_PM_OK;
 
       if (pm->hold && plain && g2_pm_same(cmdbuf, pRenderingInfo)) {
          g2_pm_continue(cmdbuf, pRenderingInfo);
          return;
       }
       g2_pm_break(cmdbuf, PANVK_G2_PM_KEY);
+      if (!plain)
+         panvk_g2_rec_stat(PANVK_G2_REC_PM_NO + no);
       pm->cont = false;
       pm->known = plain;
       pm->verts = 0;
@@ -8001,13 +8005,21 @@ g2_pm_try_hold(struct panvk_cmd_buffer *cmdbuf)
     * of tiler memory, and the fragment subqueue for that compute work, before it gets to where it
     * frees tiler memory. So what a group has drawn has to fit in the tiler heap (64 chunks of
     * 2 MB) for sure: 256 Ki indices with 16 bytes of position and 128 of varyings are 36 MB. */
-   if (!pm->known || !render->tiler || !render->fbds.gpu || !render->fbds.cpu ||
-       /* another pass of the group might write what this one samples, in another tile */
-       cmdbuf->state.g2_self.read ||
-       render->oq.chain || render->oq.last || cmdbuf->state.gfx.occlusion_query.syncobj ||
-       cmdbuf->state.deferred_timestamps || pm->verts > 256 * 1024 ||
-       (pm->cont && pm->passes >= 64))
+   enum panvk_g2_pm_no no = PANVK_G2_PM_OK;
+   if (!render->tiler || !render->fbds.gpu || !render->fbds.cpu)
+      no = PANVK_G2_PM_NO_EMPTY;
+   else if (cmdbuf->state.g2_self.read) /* another pass might write what this samples in some tile */
+      no = PANVK_G2_PM_NO_SELF;
+   else if (render->oq.chain || render->oq.last || cmdbuf->state.gfx.occlusion_query.syncobj ||
+            cmdbuf->state.deferred_timestamps)
+      no = PANVK_G2_PM_NO_QUERY;
+   else if (pm->verts > 256 * 1024 || (pm->cont && pm->passes >= 64))
+      no = PANVK_G2_PM_NO_SIZE;
+   if (!pm->known || no != PANVK_G2_PM_OK) {
+      if (pm->known)
+         panvk_g2_rec_stat(PANVK_G2_REC_PM_NO + no);
       return false;
+   }
 
    if (!pm->cont) {
       pm->passes = 0;
