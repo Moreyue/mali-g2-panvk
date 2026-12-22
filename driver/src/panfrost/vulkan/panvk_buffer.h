@@ -16,7 +16,8 @@ struct panvk_priv_bo;
 struct panvk_device;
 struct panvk_image;
 
-/* A bound image or buffer in panvk_device::g2_alias. crc: the image, if it may have CRCs. */
+/* A bound image (or plane of a disjoint one) or buffer in panvk_device::g2_alias. crc: the image,
+ * if it may have CRCs. */
 struct panvk_g2_alias_entry {
    struct uinterval_node node;
    uint64_t lo, hi;

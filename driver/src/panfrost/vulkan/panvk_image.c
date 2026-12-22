@@ -808,30 +808,36 @@ panvk_image_get_total_size(const struct panvk_image *image)
  * the image is cleared to what it held before, tiles are dropped and keep what the other one left.
  * Nor may the CRCs be cleared when the image is bound: the other one can be in use.
  * VK_IMAGE_CREATE_ALIAS_BIT, which says so, is not needed for this. So keep all bound memory in a
- * tree and take the CRCs away from images that share theirs.
+ * tree. An image bound to memory in use gets no CRCs; one whose memory something else is bound to
+ * later does not rely on them any more (passes being recorded count on it having them, and command
+ * buffers recorded before still read them, so they have to stay right).
  * PANVK_G2_CRC_ALIAS (debug.mesa.panvk.g2.crc.alias), default true. */
 DEBUG_GET_ONCE_BOOL_OPTION(g2_crc_alias, "PANVK_G2_CRC_ALIAS", true)
 
 static void
-g2_alias_no_crc(struct panvk_image *image)
+g2_alias_no_crc(struct panvk_image *image, bool bound)
 {
    if (!image)
       return;
-   for (uint8_t plane = 0; plane < image->plane_count; plane++) {
-      struct pan_image *img = &image->planes[plane].image;
 
-      if (img->props.crc && !img->props.crc_external) {
-         p_atomic_set(&img->props.crc, false);
-         panvk_g2_trace("crcalias %ux%u format %d", image->vk.extent.width,
-                        image->vk.extent.height, image->vk.format);
-      }
-   }
+   /* Only plane 0 can have them. */
+   struct pan_image_props *props = &image->planes[0].image.props;
+
+   if (!props->crc || props->crc_external || props->crc_shared)
+      return;
+   if (bound)
+      p_atomic_set(&props->crc_shared, true);
+   else
+      props->crc = false;
+   panvk_g2_trace("crcalias %ux%u format %d bound %d", image->vk.extent.width,
+                  image->vk.extent.height, image->vk.format, bound);
 }
 
-void
-panvk_g2_alias_add(struct panvk_device *dev, struct panvk_g2_alias_entry *e,
-                   struct panvk_image *image, uint64_t lo, uint64_t size)
+static void
+g2_alias_add_locked(struct panvk_device *dev, struct panvk_g2_alias_entry *e,
+                    struct panvk_image *image, uint64_t lo, uint64_t size)
 {
+   simple_mtx_assert_locked(&dev->g2_alias.lock);
    if (!debug_get_option_g2_crc_alias() || e->listed || !lo || !size ||
        pan_arch(dev->kmod.dev->props.gpu_id) != 15)
       return;
@@ -843,16 +849,23 @@ panvk_g2_alias_add(struct panvk_device *dev, struct panvk_g2_alias_entry *e,
    e->crc = image;
    e->node.interval = (struct uinterval){lo >> 12, (lo + size - 1) >> 12};
 
-   simple_mtx_lock(&dev->g2_alias.lock);
    uinterval_tree_foreach(struct panvk_g2_alias_entry, o, e->node.interval,
                           &dev->g2_alias.tree, node) {
       if (o->lo >= e->hi || e->lo >= o->hi)
          continue;
-      g2_alias_no_crc(o->crc);
-      g2_alias_no_crc(e->crc);
+      g2_alias_no_crc(o->crc, true);
+      g2_alias_no_crc(e->crc, false);
    }
    uinterval_tree_insert(&dev->g2_alias.tree, &e->node);
    e->listed = true;
+}
+
+void
+panvk_g2_alias_add(struct panvk_device *dev, struct panvk_g2_alias_entry *e,
+                   struct panvk_image *image, uint64_t lo, uint64_t size)
+{
+   simple_mtx_lock(&dev->g2_alias.lock);
+   g2_alias_add_locked(dev, e, image, lo, size);
    simple_mtx_unlock(&dev->g2_alias.lock);
 }
 
@@ -1188,7 +1201,8 @@ panvk_DestroyImage(VkDevice _device, VkImage _image,
 #endif
 
    panvk_bc_emu_untrack_image(device, image);
-   panvk_g2_alias_remove(device, &image->g2_alias);
+   for (uint8_t plane = 0; plane < PANVK_MAX_PLANES; plane++)
+      panvk_g2_alias_remove(device, &image->g2_alias[plane]);
 
    if (image->vk.create_flags &
        VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT) {
@@ -1721,10 +1735,11 @@ panvk_image_bind(struct panvk_device *dev,
          vk_find_struct_const(bind_info->pNext, BIND_IMAGE_PLANE_MEMORY_INFO);
       const uint8_t plane =
          panvk_plane_index(image, plane_info->planeAspect);
-      /* The first plane stands for the image; none of them has CRCs. */
-      panvk_g2_alias_add(dev, &image->g2_alias, image, mem->addr.dev + offset,
-                         panvk_image_plane_size(image, plane));
+      simple_mtx_lock(&dev->g2_alias.lock);
+      g2_alias_add_locked(dev, &image->g2_alias[plane], image, mem->addr.dev + offset,
+                          panvk_image_plane_size(image, plane));
       panvk_image_plane_bind_mem(dev, &image->planes[plane], mem, offset);
+      simple_mtx_unlock(&dev->g2_alias.lock);
       /* Disjoint planes are bound one per call, so report just this one to
        * avoid re-emitting a BIND for planes bound by earlier calls.
        */
@@ -1733,10 +1748,13 @@ panvk_image_bind(struct panvk_device *dev,
                                    panvk_image_plane_size(image, plane),
                                    VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
    } else {
-      panvk_g2_alias_add(dev, &image->g2_alias, image, mem->addr.dev + offset,
-                         panvk_image_get_total_size(image));
+      /* Binding clears the CRCs. Keep others from binding, and then using, the memory till then. */
+      simple_mtx_lock(&dev->g2_alias.lock);
+      g2_alias_add_locked(dev, &image->g2_alias[0], image, mem->addr.dev + offset,
+                          panvk_image_get_total_size(image));
       for (unsigned plane = 0; plane < image->plane_count; plane++)
          panvk_image_plane_bind_mem(dev, &image->planes[plane], mem, offset);
+      simple_mtx_unlock(&dev->g2_alias.lock);
       panvk_image_report_binding(dev, image,
                                  VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
    }

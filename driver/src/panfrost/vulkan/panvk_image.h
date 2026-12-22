@@ -53,7 +53,7 @@ struct panvk_image {
    /* If an image can track validity of CRC even when external access is
     * possible. */
    bool crc_safe_external;
-   struct panvk_g2_alias_entry g2_alias;
+   struct panvk_g2_alias_entry g2_alias[PANVK_MAX_PLANES];
    /* A linear image of an emulated BC format that shaders sample (panvk_bc_emu.h): on the
     * device's list once bound, with the submission that last refreshed it. */
    struct {

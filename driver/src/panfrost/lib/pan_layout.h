@@ -112,6 +112,9 @@ struct pan_image_props {
     * the layout gets its row stride and size, with offsets relative to the CRC buffer, and the
     * owner points slices[0].crc at it once it knows both addresses. */
    bool crc_external;
+   /* Something else has been bound to the memory since the image was: CRCs are written and
+    * invalidated as before, but not relied on. */
+   bool crc_shared;
 };
 
 struct pan_image_layout {

@@ -4,6 +4,9 @@
  * reuse: image A is cleared, a smaller image B on the same memory is cleared to something else, A is cleared to what it
  *        held first (its layout undefined each time) and read back. A driver that leaves out tiles that have not
  *        changed since A last was written keeps what B left.
+ * late:  the same, but B is bound to the memory after A has been rendered to.
+ * replay: a command buffer that clears A, recorded and run; a buffer is bound to the memory of A (and not used); A gets
+ *        something else by a copy; the first command buffer runs again.
  * bind:  a buffer is filled, an image is bound to its memory and not used, the buffer is read back.
  * Prints ALIAS_RESULT bad=<n>.
  */
@@ -24,7 +27,7 @@
    F(vkMapMemory) F(vkCreateImage) F(vkGetImageMemoryRequirements) F(vkBindImageMemory) F(vkCreateImageView) \
    F(vkDestroyImage) F(vkCreateRenderPass) F(vkCreateFramebuffer) F(vkCreateCommandPool) F(vkAllocateCommandBuffers) \
    F(vkBeginCommandBuffer) F(vkEndCommandBuffer) F(vkCmdPipelineBarrier) F(vkCmdBeginRenderPass) F(vkCmdEndRenderPass) \
-   F(vkCmdCopyImageToBuffer) F(vkCmdCopyBuffer) F(vkCmdFillBuffer) F(vkQueueSubmit) F(vkQueueWaitIdle)
+   F(vkCmdCopyImageToBuffer) F(vkCmdCopyBufferToImage) F(vkCmdCopyBuffer) F(vkCmdFillBuffer) F(vkQueueSubmit) F(vkQueueWaitIdle)
 #define F(n) static PFN_##n n;
 FUNCS(F)
 #undef F
@@ -58,6 +61,7 @@ buffer(VkDeviceSize size)
    CHECK(vkCreateBuffer(device, &ci, NULL, &b));
    return b;
 }
+static VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 static Target
 target(uint32_t span, VkDeviceMemory m)
 {
@@ -65,7 +69,7 @@ target(uint32_t span, VkDeviceMemory m)
    VkImageCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
       .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = {span, span, 1}, .mipLevels = 1, .arrayLayers = 1,
       .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
-      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
+      .usage = usage};
    CHECK(vkCreateImage(device, &ici, NULL, &t.image));
    VkMemoryRequirements mr;
    vkGetImageMemoryRequirements(device, t.image, &mr);
@@ -110,6 +114,14 @@ clear(const Target *t, float r, float g, float b)
    all();
    vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
    vkCmdEndRenderPass(cmd);
+   all();
+}
+
+static void
+read_back(const Target *t, VkBuffer back)
+{
+   VkBufferImageCopy r = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {t->span, t->span, 1}};
+   vkCmdCopyImageToBuffer(cmd, t->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, back, 1, &r);
    all();
 }
 
@@ -176,14 +188,53 @@ main(int argc, char **argv)
       const Target a = target(A, m), b = target(span, m);
       begin(); clear(&a, 0, 0, 1); end();
       begin(); clear(&b, 1, 1, 0); end();
-      begin(); clear(&a, 0, 0, 1);
-      VkBufferImageCopy r = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {A, A, 1}};
-      vkCmdCopyImageToBuffer(cmd, a.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, back, 1, &r);
-      all(); end();
+      begin(); clear(&a, 0, 0, 1); read_back(&a, back); end();
       wrong = 0;
       for (uint32_t i = 0; i < A * A; i++) wrong += map[i] != 0xffff0000u;
       printf("reuse %u: %u of %u pixels wrong\n", span, wrong, A * A);
       bad += wrong != 0;
+   }
+   {
+      VkDeviceMemory m = memory(~0u, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, BYTES);
+      const Target a = target(A, m);
+      begin(); clear(&a, 0, 0, 1); end();
+      const Target b = target(128, m);
+      begin(); clear(&b, 1, 1, 0); end();
+      begin(); clear(&a, 0, 0, 1); read_back(&a, back); end();
+      wrong = 0;
+      for (uint32_t i = 0; i < A * A; i++) wrong += map[i] != 0xffff0000u;
+      printf("late: %u of %u pixels wrong\n", wrong, A * A);
+      bad += wrong != 0;
+   }
+   {
+      VkDeviceMemory m = memory(~0u, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, BYTES);
+      usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      const Target a = target(A, m);
+      VkCommandBuffer first = cmd;
+      begin(); clear(&a, 0, 0, 1); end();
+      CHECK(vkAllocateCommandBuffers(device, &cai, &cmd));
+      VkBuffer u = buffer(BYTES);
+      CHECK(vkBindBufferMemory(device, u, m, 0));
+      for (uint32_t i = 0; i < A * A; i++) map[i] = 0xff00ffffu;
+      begin(); all();
+      VkImageMemoryBarrier ib = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+         .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+         .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = a.image,
+         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &ib);
+      VkBufferImageCopy r = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {A, A, 1}};
+      vkCmdCopyBufferToImage(cmd, back, a.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+      all(); end();
+      VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &first};
+      CHECK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
+      CHECK(vkQueueWaitIdle(queue));
+      begin(); all(); read_back(&a, back); end();
+      wrong = 0;
+      for (uint32_t i = 0; i < A * A; i++) wrong += map[i] != 0xffff0000u;
+      printf("replay: %u of %u pixels wrong\n", wrong, A * A);
+      bad += wrong != 0;
+      usage &= ~VK_IMAGE_USAGE_TRANSFER_DST_BIT;
    }
    {
       VkDeviceMemory m = memory(~0u, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, BYTES);
