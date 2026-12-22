@@ -426,6 +426,54 @@ DEBUG_GET_ONCE_BOOL_OPTION(g2_flush_dedup, "PANVK_G2_FLUSH_DEDUP", false)
  * vertex/tiler and compute subqueues too, because their shaders could do the
  * same kind of read. */
 DEBUG_GET_ONCE_BOOL_OPTION(g2_inv_by_stage, "PANVK_G2_INV_BY_STAGE", true)
+/* PANVK_G2_INV_LAZY (debug.mesa.panvk.g2.inv.lazy). What a barrier invalidates for vertex or
+ * compute work are the read-only L1 caches, which only texture and image reads go through, and
+ * few of those shaders have any. Bit 0 for the vertex/tiler and bit 1 for the compute subqueue:
+ * leave it to the next draw or dispatch whose shader does. Needs PANVK_G2_INV_BY_STAGE. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_inv_lazy, "PANVK_G2_INV_LAZY", 0)
+
+#if PAN_ARCH == 15
+static uint32_t
+g2_inv_lazy_mask(void)
+{
+   const unsigned mode = debug_get_option_g2_inv_by_stage() ? debug_get_option_g2_inv_lazy() : 0;
+
+   return (mode & 1 ? BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER) : 0) |
+          (mode & 2 ? BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE) : 0);
+}
+
+/* Takes the flush of subqueue i over when it can be left for later. */
+static void
+g2_inv_defer(struct panvk_cmd_buffer *cmdbuf, uint32_t i, struct panvk_cache_flush_info *flush)
+{
+   if (!(g2_inv_lazy_mask() & BITFIELD_BIT(i)) || flush->others == MALI_CS_OTHER_FLUSH_MODE_NONE ||
+       flush->l2 != MALI_CS_FLUSH_MODE_NONE || flush->lsc != MALI_CS_FLUSH_MODE_NONE)
+      return;
+
+   flush->others = MALI_CS_OTHER_FLUSH_MODE_NONE;
+   cmdbuf->state.g2_inv_owed |= BITFIELD_BIT(i);
+   panvk_g2_rec_stat(PANVK_G2_REC_INV_DEFER);
+}
+
+/* Subqueue i is about to run a shader that reads images, and has done its waits. */
+void
+panvk_per_arch(g2_inv_now)(struct panvk_cmd_buffer *cmdbuf, uint32_t i)
+{
+   if (!(cmdbuf->state.g2_inv_owed & BITFIELD_BIT(i)))
+      return;
+
+   struct cs_builder *b = &cmdbuf->state.cs[i].builder;
+   struct cs_index flush_id = cs_scratch_reg32(b, 0);
+
+   cs_move32_to(b, flush_id, 0);
+   cs_flush_caches(b, MALI_CS_FLUSH_MODE_NONE, MALI_CS_FLUSH_MODE_NONE,
+                   MALI_CS_OTHER_FLUSH_MODE_INVALIDATE, flush_id,
+                   cs_defer(SB_IMM_MASK, SB_ID(IMM_FLUSH)));
+   cs_wait_slot(b, SB_ID(IMM_FLUSH));
+   cmdbuf->state.g2_inv_owed &= ~BITFIELD_BIT(i);
+   panvk_g2_rec_stat(PANVK_G2_REC_INV_NOW);
+}
+#endif
 /* Measurement only, unsafe: drop parts of pipeline barriers that don't involve
  * the host. Bit 0 cross-subqueue waits, bit 1 fragment self-waits, bit 2
  * vertex/tiler and compute self-waits, bit 3 cache flushes. */
@@ -882,7 +930,19 @@ collect_cs_deps(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info,
 {
    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
    uint32_t wait_masks[PANVK_SUBQUEUE_COUNT] = {0};
-   add_execution_dependency(wait_masks, src.stages, dst.stages);
+   VkPipelineStageFlags2 exec_src = src.stages;
+
+#if PAN_ARCH == 15
+   /* With varyings shaded late (PANVK_IDVS_SHADING_MODE) the vertex shaders of earlier draws are
+    * done, and through with their buffers, when the fragment jobs are. Whether that goes for a
+    * command buffer is decided when it begins, so ask what earlier ones may have used. */
+   if ((panvk_per_arch(g2_idvs_early)() & 3) != 1 && !cmdbuf->state.gfx.render.tiler &&
+       !inherits_render_ctx(cmdbuf) &&
+       (exec_src & (VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT |
+                    VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT)))
+      exec_src |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+#endif
+   add_execution_dependency(wait_masks, exec_src, dst.stages);
 
 #if PAN_ARCH == 15
    if ((src.stages & panvk_get_subqueue_stages(PANVK_SUBQUEUE_VERTEX_TILER)) &&
@@ -1647,6 +1707,7 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
          if (!lazy->mask[i]) {
             /* Keep the visibility half of the barriers that deferred it. */
             struct panvk_cache_flush_info cache_flush = lazy->flush[i];
+            g2_inv_defer(cmdbuf, i, &cache_flush);
             lazy->flush[i] = (struct panvk_cache_flush_info){0};
             if (!panvk_cache_flush_is_nop(&cache_flush)) {
                struct cs_builder *fb = &cmdbuf->state.cs[i].builder;
@@ -1756,6 +1817,7 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
 
    /* The visibility half of the barriers that deferred this. */
    struct panvk_cache_flush_info cache_flush = lazy->flush[i];
+   g2_inv_defer(cmdbuf, i, &cache_flush);
    if (!panvk_cache_flush_is_nop(&cache_flush)) {
       struct cs_index flush_id = cs_scratch_reg32(b, 0);
 
@@ -2726,6 +2788,9 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
 
 #if PAN_ARCH == 15
    g2_vt_chain_barrier(cmdbuf, g2_vf_open, &deps);
+   g2_inv_defer(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER,
+                &deps.src[PANVK_SUBQUEUE_VERTEX_TILER].cache_flush);
+   g2_inv_defer(cmdbuf, PANVK_SUBQUEUE_COMPUTE, &deps.src[PANVK_SUBQUEUE_COMPUTE].cache_flush);
 
    bool g2_covered = panvk_per_arch(g2_vt_track)() & 2;
    /* The fragment subqueue only follows the vertex/tiler one through the tiling of each pass. With
@@ -3149,6 +3214,8 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
       !(panvk_per_arch(g2_vt_track)() & 4);
    cmdbuf->state.g2_track.vt_wrote = cmdbuf->state.g2_track.vt_open = true;
    cmdbuf->state.g2_track.vr[1].all = true;
+   /* Earlier command buffers may have left it to this one. */
+   cmdbuf->state.g2_inv_owed = g2_inv_lazy_mask();
    cmdbuf->state.g2_idvs_early = g2_early_begin(to_panvk_device(cmdbuf->vk.base.device));
 #endif
 
@@ -3249,6 +3316,7 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
    }
    primary->state.g2_track.vt_wrote = primary->state.g2_track.vt_open = true;
    primary->state.g2_track.vf_open = true;
+   primary->state.g2_inv_owed = g2_inv_lazy_mask();
    primary->state.g2_track.vr[1].all = true;
    /* Nor is it known what they do ahead of waits left to the submission. */
    if (primary->state.g2_track.open)

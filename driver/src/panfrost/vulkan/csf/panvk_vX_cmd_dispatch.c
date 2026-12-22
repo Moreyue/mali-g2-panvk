@@ -312,6 +312,10 @@ panvk_per_arch(cmd_dispatch_shader)(
                                                  &phys_dev->kmod.dev->props);
 
    struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
+#if PAN_ARCH == 15
+   if (cs->info.reads_images)
+      panvk_per_arch(g2_inv_now)(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
+#endif
 
    cs_update_compute_ctx(b) {
       if (compute_state_dirty(cmdbuf, CS) ||

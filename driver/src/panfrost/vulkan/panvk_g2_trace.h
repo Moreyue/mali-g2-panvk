@@ -138,6 +138,9 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_EV_KEPT,
    /* barriers the vertex/tiler subqueue did not stop at (PANVK_G2_VT_ASYNC) */
    PANVK_G2_REC_VT_ASYNC,
+   /* PANVK_G2_INV_LAZY: read-only cache invalidations left for later, and done then */
+   PANVK_G2_REC_INV_DEFER,
+   PANVK_G2_REC_INV_NOW,
    PANVK_G2_REC_VT_CHAIN, /* compute made to follow vertex work behind fragment work */
    /* copies ahead of vertex work, and why not: no plain buffer copy; they overlap; anything may
     * overlap (earlier command buffers, vertex shaders that write). Then barriers that hand the

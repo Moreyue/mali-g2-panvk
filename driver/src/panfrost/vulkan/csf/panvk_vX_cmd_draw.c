@@ -6166,6 +6166,8 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
                                                 PANVK_G2_LAZY_SITE_DRAW);
          lazy->keep_clean = false;
       }
+      if (vs->info.reads_images)
+         panvk_per_arch(g2_inv_now)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER);
 
       panvk_g2_rec_stat(PANVK_G2_REC_DRAW);
       if (fs_var && fs_var->info.fs.g2_no_atest) {

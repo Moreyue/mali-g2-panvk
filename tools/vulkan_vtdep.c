@@ -54,7 +54,12 @@
  *   slow vertex shader reads X, and the copy of the next step overwrites it. vsrc: a slow vertex shader writes
  *   the value into X, a copy takes it from there to a place of its own, and the next pass reads that. vfwar, vfcp:
  *   like vswar and vscopy, but no copy in between: a barrier from everything to fragment stages, and one from
- *   those to vertex shaders or to copies. Nothing the fragment work touches gives the order away. cp<reader>:
+ *   those to vertex shaders or to copies. Nothing the fragment work touches gives the order away. vslate: a slow
+ *   pass that has nothing to do with X, a copy puts the value there, a vertex shader reads it into a varying, and
+ *   after a barrier from vertex stages to copies only the next copy overwrites X: varyings may be shaded when the
+ *   fragment work gets there. vinv: the same with an image, and the barrier after the copy goes to vertex
+ *   shaders only. cinv: a compute shader writes an image, another samples it, twice in a row, the second time
+ *   with the value, so that nothing but compute work is there to make the second write visible. cp<reader>:
  *   a slow vertex shader that never touches X, a draw behind it in the same pass that reads X one of the ways
  *   above, and the copy of the next step overwrites X.
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
@@ -361,9 +366,10 @@ pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, 
 /* W_FILL writes buffers only, and the same word everywhere: only readers of word 8 take it. */
 enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_FILL, W_COUNT, W_IMG = W_FILL };
 enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_WAR, M_IMGCS, M_IMGCS2, M_IMGTWO, M_WARFS, M_IMGFS, M_IMGFS2, M_SELF,
-       M_SELFWAR, M_IMGWAR, M_FULL, M_VSWR, M_VSWAR, M_VSCOPY, M_VSRC, M_VFWAR, M_VFCP, M_CP, M_COUNT = M_CP + 8 };
+       M_SELFWAR, M_IMGWAR, M_FULL, M_VSWR, M_VSWAR, M_VSCOPY, M_VSRC, M_VFWAR, M_VFCP, M_VSLATE, M_VINV, M_CINV, M_CP, M_COUNT = M_CP + 8 };
 static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img", "war", "imgcs", "imgcs2", "imgtwo", "warfs",
                               "imgfs", "imgfs2", "self", "selfwar", "imgwar", "full", "vswr", "vswar", "vscopy", "vsrc", "vfwar", "vfcp",
+                              "vslate", "vinv", "cinv",
                               "cpvb", "cpib", "cpind", "cpvsubo", "cpvsssbo", "cpfsubo", "cpbda", "cpbdau"};
 enum { R_VB, R_IB, R_IND, R_VSUBO, R_VSSSBO, R_FSUBO, R_BDA, R_BDAU, R_COUNT };
 static const char *wname[] = {"comp", "frag", "copy", "ximg", "fill"};
@@ -628,7 +634,7 @@ main(int argc, char **argv)
       const uint32_t mk = mrg ? c - (dvs0 + 2) : 0;
       const int img = c >= W_COUNT * R_COUNT + 4 && !dvs && !mrg, through = c == W_COUNT * R_COUNT + 3;
       const uint32_t wr = dvs || mrg ? W_COPY : img ? c - (W_COUNT * R_COUNT + 4) : through ? W_FRAG : c / R_COUNT;
-      const uint32_t rd = dvs ? (c == dvs0 ? R_VSUBO : R_VB) : mrg ? (mk >= M_CP ? mk - M_CP : mk == M_VB || mk == M_RINGVB ? R_VB : R_FSUBO) : c % R_COUNT;
+      const uint32_t rd = dvs ? (c == dvs0 ? R_VSUBO : R_VB) : mrg ? (mk >= M_CP ? mk - M_CP : mk == M_VB || mk == M_RINGVB ? R_VB : mk == M_VSLATE ? R_VSUBO : R_FSUBO) : c % R_COUNT;
       const int war = c == W_COUNT * R_COUNT, chain = c == W_COUNT * R_COUNT + 1,
          via = c == W_COUNT * R_COUNT + 2;
       uint32_t bad = 0, got0 = 0, want0 = 0;
@@ -779,6 +785,61 @@ main(int argc, char **argv)
                PUSH(v);
                pass(cmd, out, STEPS, 1, k, 1, 1, g_use[R_VB]);
                vkCmdBindVertexBuffers(cmd, 0, 1, &ring, &own);
+               vkCmdDraw(cmd, 3, 1, 0, 0);
+               vkCmdEndRenderPass(cmd);
+               barrier(cmd);
+               if (cut_end) CUT();
+               continue;
+            }
+            if (mrg && (mk == M_VSLATE || mk == M_VINV)) {
+               const VkPipelineStageFlags vs = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                                          copy = VK_PIPELINE_STAGE_TRANSFER_BIT;
+               VkBufferCopy region = {k * X_SIZE, 0, 64};
+               VkBufferImageCopy to_img = {.bufferOffset = k * X_SIZE + 32,
+                  .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {1, 1, 1}};
+               /* The passes draw to the same targets: that orders fragment work alone. */
+               const VkPipelineStageFlags co = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+               VkMemoryBarrier targets = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                  .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                  .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT};
+
+               vkCmdPipelineBarrier(cmd, co, co, 0, 1, &targets, 0, NULL, 0, NULL);
+               PUSH(v);
+               pass(cmd, dummy, DUMMY, DUMMY, 0, DUMMY, DUMMY, g_tex);
+               vkCmdDraw(cmd, 3, 1, 0, 0);
+               vkCmdEndRenderPass(cmd);
+               staging[k * X_SIZE / 4 + 8] = v;
+               if (mk == M_VSLATE)
+                  vkCmdCopyBuffer(cmd, s, x, 1, &region);
+               else
+                  vkCmdCopyBufferToImage(cmd, s, tex_img, VK_IMAGE_LAYOUT_GENERAL, 1, &to_img);
+               stage_barrier(cmd, copy, VK_ACCESS_TRANSFER_WRITE_BIT, vs);
+               if (cut_mid) CUT();
+               PUSH(v);
+               pass(cmd, out, STEPS, 1, k, 1, 1, mk == M_VSLATE ? g_use[R_VSUBO] : g_use_tex);
+               vkCmdDraw(cmd, 3, 1, 0, 0);
+               vkCmdEndRenderPass(cmd);
+               stage_barrier(cmd, vs, 0, copy);
+               if (cut_end) CUT();
+               continue;
+            }
+            if (mrg && mk == M_CINV) {
+               const VkPipelineStageFlags cs = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+
+               pc.step = 0;
+               for (uint32_t i = 0; i < 2; i++) {
+                  PUSH(i ? v : 0xdead);
+                  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c_tex);
+                  vkCmdDispatch(cmd, 1, 1, 1);
+                  stage_barrier(cmd, cs, VK_ACCESS_SHADER_WRITE_BIT, cs);
+                  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c_from_tex);
+                  vkCmdDispatch(cmd, 1, 1, 1);
+                  stage_barrier(cmd, cs, VK_ACCESS_SHADER_WRITE_BIT, cs);
+               }
+               barrier(cmd);
+               if (cut_mid) CUT();
+               PUSH(v);
+               pass(cmd, out, STEPS, 1, k, 1, 1, g_load);
                vkCmdDraw(cmd, 3, 1, 0, 0);
                vkCmdEndRenderPass(cmd);
                barrier(cmd);

@@ -866,6 +866,9 @@ struct panvk_cmd_buffer {
       struct g2_track g2_track;
       /* PANVK_G2_IDVS_EARLY: draws shade their varyings with their positions. */
       bool g2_idvs_early;
+      /* PANVK_G2_INV_LAZY: subqueues that have to invalidate the read-only caches before their
+       * next shader that reads images. */
+      uint32_t g2_inv_owed;
       uint8_t g2_meta_compute;
       /* The meta entry point that last opened such a bracket (G2_META_SITE()). */
       uint8_t g2_meta_site;
@@ -1053,6 +1056,7 @@ void panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
 bool panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
                                  uint32_t src, int32_t point);
 unsigned panvk_per_arch(g2_ird_mode)(void);
+void panvk_per_arch(g2_inv_now)(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue);
 /* Whether waits and signals are set up the way PANVK_G2_PASS_MERGE relies on. */
 bool panvk_per_arch(g2_pm_sync_ok)(void);
 unsigned panvk_per_arch(g2_pass_merge)(void);
