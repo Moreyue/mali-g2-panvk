@@ -16,6 +16,11 @@
  *   many     2500 queries in one pass
  *   sparse   every other query of the pool, one per pass
  *   secondary the draws and their queries are in secondary command buffers
+ *   indirect a copied result is the instance count of a draw in the next pass
+ *   vertex   it is a vertex attribute there, where any but the right one draws nothing
+ *   recopy   vkCmdCopyBuffer reads the copied results
+ *   indirect2, vertex2, recopy2: the copy ends its command buffer, the barrier begins the next;
+ *            in every other pair of frames that is another submission, too
  *
  * Right after the submission the host reads results without waiting: one that is available must
  * already be right. Odd frames use queries that are not precise: zero or not is compared.
@@ -54,7 +59,7 @@
    F(vkCreateGraphicsPipelines) F(vkCreateCommandPool) F(vkAllocateCommandBuffers) \
    F(vkBeginCommandBuffer) F(vkEndCommandBuffer) F(vkCmdPipelineBarrier) F(vkCmdBeginRenderPass) \
    F(vkCmdEndRenderPass) F(vkCmdBindPipeline) F(vkCmdBindDescriptorSets) F(vkCmdSetViewport) \
-   F(vkCmdSetScissor) F(vkCmdDraw) F(vkCmdFillBuffer) F(vkCmdExecuteCommands) \
+   F(vkCmdSetScissor) F(vkCmdDraw) F(vkCmdDrawIndirect) F(vkCmdBindVertexBuffers) F(vkCmdCopyBuffer) F(vkCmdFillBuffer) F(vkCmdExecuteCommands) \
    F(vkCreateQueryPool) F(vkCmdResetQueryPool) F(vkCmdBeginQuery) F(vkCmdEndQuery) \
    F(vkCmdCopyQueryPoolResults) F(vkGetQueryPoolResults) F(vkCreateEvent) F(vkSetEvent) \
    F(vkResetEvent) F(vkCmdWaitEvents) F(vkCreateFence) F(vkWaitForFences) F(vkResetFences) \
@@ -71,13 +76,13 @@ static VkFramebuffer fb;
 static VkPipelineLayout layout;
 static VkDescriptorSet set;
 static VkQueryPool pool;
-static VkPipeline plain, slow, store;
+static VkPipeline plain, slow, store, vertex;
 static VkQueryControlFlags precise;
 
 enum { C_PASS, C_UPD, C_TWO, C_SPAN, C_SPLIT, C_COVER, C_REUSE, C_COPY, C_COPY2, C_HOST, C_MANY, C_SPARSE,
-       C_SECONDARY, C_COUNT };
+       C_SECONDARY, C_INDIRECT, C_VERTEX, C_RECOPY, C_INDIRECT2, C_VERTEX2, C_RECOPY2, C_COUNT };
 static const char *names[] = {"pass", "upd", "two", "span", "split", "cover", "reuse", "copy", "copy2", "host",
-                              "many", "sparse", "secondary"};
+                              "many", "sparse", "secondary", "indirect", "vertex", "recopy", "indirect2", "vertex2", "recopy2"};
 
 /* expected counts: of the queries, and of what is copied */
 static int64_t want[QUERIES], want_copy[QUERIES];
@@ -96,7 +101,8 @@ buffer(VkDeviceSize size, void **map)
 {
    VkBufferCreateInfo bci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
       .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT};
+               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+               VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
    VkBuffer b;
    VkDeviceMemory m;
    VkMemoryRequirements mr;
@@ -122,14 +128,18 @@ module(const uint32_t *code, size_t size)
 }
 
 static VkPipeline
-graphics(VkShaderModule vs, VkShaderModule fs)
+graphics(VkShaderModule vs, VkShaderModule fs, int vb)
 {
    VkPipelineShaderStageCreateInfo stages[2] = {
       {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
        .module = vs, .pName = "main"},
       {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
        .module = fs, .pName = "main"}};
-   VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+   VkVertexInputBindingDescription vbd = {0, 4, VK_VERTEX_INPUT_RATE_INSTANCE};
+   VkVertexInputAttributeDescription vad = {0, 0, VK_FORMAT_R32_UINT, 0};
+   VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+      .vertexBindingDescriptionCount = vb, .pVertexBindingDescriptions = &vbd,
+      .vertexAttributeDescriptionCount = vb, .pVertexAttributeDescriptions = &vad};
    VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
       .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
    VkPipelineViewportStateCreateInfo vp = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
@@ -260,8 +270,9 @@ main(int argc, char **argv)
    VkQueue queue;
    vkGetDeviceQueue(device, 0, 0, &queue);
 
-   uint32_t *ssbo;
+   uint32_t *ssbo, *args;
    uint64_t *copied;
+   VkBuffer ab = buffer(QUERIES * 16, (void **)&args);
    VkBuffer sb = buffer(4096, (void **)&ssbo), cb = buffer(QUERIES * 16, (void **)&copied);
 
    VkAttachmentDescription att = {.format = VK_FORMAT_R32_UINT, .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -320,9 +331,10 @@ main(int argc, char **argv)
 
 #define M(n) module(n##_spv, sizeof(n##_spv))
    VkShaderModule vs = M(vs);
-   plain = graphics(vs, M(fs));
-   slow = fast_env && atoi(fast_env) ? plain : graphics(vs, M(fs_slow));
-   store = graphics(vs, M(fs_store));
+   plain = graphics(vs, M(fs), 0);
+   vertex = graphics(M(vs_vb), M(fs), 1);
+   slow = fast_env && atoi(fast_env) ? plain : graphics(vs, M(fs_slow), 0);
+   store = graphics(vs, M(fs_store), 0);
 
    VkQueryPoolCreateInfo qpi = {.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
       .queryType = VK_QUERY_TYPE_OCCLUSION, .queryCount = QUERIES};
@@ -336,9 +348,9 @@ main(int argc, char **argv)
    VkCommandPoolCreateInfo cpi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
    VkCommandPool cp;
    CHECK(vkCreateCommandPool(device, &cpi, NULL, &cp));
-   VkCommandBuffer cmds[3], secs[N];
+   VkCommandBuffer cmds[N + 2], secs[N];
    VkCommandBufferAllocateInfo cai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = cp,
-      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 3};
+      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = N + 2};
    CHECK(vkAllocateCommandBuffers(device, &cai, cmds));
    cai.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
    cai.commandBufferCount = N;
@@ -485,6 +497,59 @@ main(int argc, char **argv)
             }
             vkCmdEndRenderPass(cmd);
             break;
+         case C_INDIRECT: case C_VERTEX: case C_RECOPY: case C_INDIRECT2: case C_VERTEX2: case C_RECOPY2:
+            for (uint32_t i = 0; i < N; i++) {
+               const VkBufferCopy copy = {32 * i, 16 * i, 16};
+               const VkDeviceSize at = 32 * i;
+
+               /* one draw command each, its instance count in the way of the 32 bit result */
+               memcpy(&args[8 * i], (uint32_t[8]){3, 0, 0, 0}, 32);
+               begin_pass(cmd, VK_SUBPASS_CONTENTS_INLINE);
+               draw(cmd, slow, W - 3, H - 5);
+               vkCmdBeginQuery(cmd, pool, 2 * i, VK_QUERY_CONTROL_PRECISE_BIT);
+               want[2 * i] = draw(cmd, plain, 1, 1);
+               vkCmdEndQuery(cmd, pool, 2 * i);
+               vkCmdEndRenderPass(cmd);
+               if (c == C_RECOPY || c == C_RECOPY2) {
+                  vkCmdCopyQueryPoolResults(cmd, pool, 2 * i, 1, ab, 32 * i, 16, cf);
+                  if (c == C_RECOPY2) {
+                     CHECK(vkEndCommandBuffer(cmd));
+                     cmd = cmds[2 + i];
+                     CHECK(vkBeginCommandBuffer(cmd, &bi));
+                  }
+                  barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+                  vkCmdCopyBuffer(cmd, ab, cb, 1, &copy);
+                  want_copy[i] = 1;
+                  ncopy = N;
+                  continue;
+               }
+               vkCmdCopyQueryPoolResults(cmd, pool, 2 * i, 1, ab, 32 * i + 4, 16, VK_QUERY_RESULT_WAIT_BIT);
+               if (c > C_RECOPY) {
+                  CHECK(vkEndCommandBuffer(cmd));
+                  cmd = cmds[2 + i];
+                  CHECK(vkBeginCommandBuffer(cmd, &bi));
+               }
+               barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                       VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT);
+               begin_pass(cmd, VK_SUBPASS_CONTENTS_INLINE);
+               vkCmdBeginQuery(cmd, pool, 2 * i + 1, precise);
+               if (c == C_INDIRECT || c == C_INDIRECT2) {
+                  VkRect2D sc = {{3, 5}, {20 + i, 9}};
+                  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, plain);
+                  vkCmdSetScissor(cmd, 0, 1, &sc);
+                  vkCmdDrawIndirect(cmd, ab, at, 1, 16);
+                  want[2 * i + 1] = (20 + i) * 9;
+               } else {
+                  const VkDeviceSize va = at + 4;
+                  vkCmdBindVertexBuffers(cmd, 0, 1, &ab, &va);
+                  want[2 * i + 1] = draw(cmd, vertex, 20 + i, 9);
+               }
+               vkCmdEndQuery(cmd, pool, 2 * i + 1);
+               vkCmdEndRenderPass(cmd);
+            }
+            break;
          case C_SECONDARY:
             for (uint32_t i = 0; i < N; i++) {
                begin_pass(cmd, VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS);
@@ -498,7 +563,12 @@ main(int argc, char **argv)
                     VK_ACCESS_HOST_READ_BIT);
          CHECK(vkEndCommandBuffer(cmd));
          si.pCommandBuffers = &cmds[1];
-         si.commandBufferCount = c == C_COPY2 ? 2 : 1;
+         si.commandBufferCount = c > C_RECOPY ? N + 1 : c == C_COPY2 ? 2 : 1;
+         if (c > C_RECOPY && (f & 2)) {
+            si.commandBufferCount = 1;
+            for (uint32_t i = 0; i < N; i++, si.pCommandBuffers++)
+               CHECK(vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE));
+         }
          CHECK(vkQueueSubmit(queue, 1, &si, fence));
 
          /* Without waiting: what is available is right. The last result of reuse comes and goes. */

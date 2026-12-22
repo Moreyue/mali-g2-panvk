@@ -22,6 +22,7 @@
 #include "panvk_cmd_ts.h"
 #include "panvk_device.h"
 #include "panvk_entrypoints.h"
+#include "panvk_g2_track.h"
 #include "panvk_macros.h"
 #include "panvk_query_pool.h"
 #include "panvk_queue.h"
@@ -32,7 +33,8 @@
  * counts samples all the time has a query in every pass, several hundred per frame. Nobody can
  * tell before the results are copied or the pool is reset, an event is set or waited for, or the
  * command buffer ends, so it is done there, for all queries at once. 0: after each job. 2, unsafe, a
- * negative control for tests: before the job. */
+ * negative control for tests: before the job. Unsafe, to see what copies cost: +4, results aren't
+ * copied at all, +8, copies don't wait. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_oq_lazy, "PANVK_G2_OQ_LAZY", 1)
 
 bool
@@ -305,6 +307,9 @@ panvk_copy_query_results(struct panvk_cmd_buffer *cmd,
    struct cs_builder *b = panvk_get_cs_builder(cmd, subqueue);
 
    /* Wait for query syncobjs to be signalled. */
+#if PAN_ARCH == 15
+   if (!(debug_get_option_g2_oq_lazy() & 8))
+#endif
    if (flags & VK_QUERY_RESULT_WAIT_BIT)
       cs_wait_slot(b, SB_ID(DEFERRED_SYNC));
 
@@ -951,6 +956,8 @@ panvk_per_arch(CmdCopyQueryPoolResults)(
    VK_FROM_HANDLE(panvk_cmd_buffer, cmd, commandBuffer);
    VK_FROM_HANDLE(panvk_query_pool, pool, queryPool);
 #if PAN_ARCH == 15
+   if ((debug_get_option_g2_oq_lazy() & 4) && pool->vk.query_type == VK_QUERY_TYPE_OCCLUSION)
+      return;
    g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
    g2_pm_break(cmd, PANVK_G2_PM_CMD);
    panvk_per_arch(g2_oq_settle)(cmd, false);
@@ -966,6 +973,24 @@ panvk_per_arch(CmdCopyQueryPoolResults)(
    switch (pool->vk.query_type) {
    case VK_QUERY_TYPE_OCCLUSION:
    case VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT: {
+#if PAN_ARCH == 15
+      /* The fragment subqueue writes a buffer outside a render pass. Waits for it that barriers
+       * leave for later are dropped unless something it did can be seen, which used to be just what
+       * fragment shaders write: draws and copies that read results just copied didn't wait. */
+      if (pool->vk.query_type == VK_QUERY_TYPE_OCCLUSION && queryCount) {
+         struct g2_track *t = &cmd->state.g2_track;
+         __typeof__(cmd->state.g2_lazy) *lazy = &cmd->state.g2_lazy;
+         const uint64_t end = dst_buffer_addr + (uint64_t)stride * (queryCount - 1) +
+                              2 * sizeof(uint64_t);
+
+         g2_ranges_add(&t->w[PANVK_SUBQUEUE_FRAGMENT][1], dst_buffer_addr, end);
+         g2_ranges_add(&t->a[PANVK_SUBQUEUE_FRAGMENT][1], dst_buffer_addr, end);
+         g2_ranges_add(&t->cw[1], dst_buffer_addr, end);
+         g2_ranges_add(&t->ca[1], dst_buffer_addr, end);
+         lazy->fs_storage_after = lazy->fs_global_after = true;
+         lazy->cfs_w_after = lazy->cfs_g_after = true;
+      }
+#endif
       panvk_copy_query_results(cmd, pool, firstQuery, queryCount,
                                dst_buffer_addr, stride, flags);
       break;
