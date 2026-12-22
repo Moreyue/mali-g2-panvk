@@ -8069,6 +8069,9 @@ handle_deferred_queries(struct panvk_cmd_buffer *cmdbuf)
 {
    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
 
+   /* They may come from a command buffer that suspended this render pass: this one signals them. */
+   cmdbuf->state.contains_timestamp_queries = true;
+
    for (uint32_t sq = 0; sq < PANVK_SUBQUEUE_COUNT; ++sq) {
       struct cs_builder *b = panvk_get_cs_builder(cmdbuf, sq);
       struct cs_index current = cs_scratch_reg64(b, 0);

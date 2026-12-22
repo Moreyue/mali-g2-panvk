@@ -303,6 +303,24 @@ finish_queries(struct panvk_cmd_buffer *cmdbuf)
    cs_flush_stores(b);
 }
 
+#if PAN_ARCH == 15
+/* finish_queries() makes the compute subqueue wait for everything the other two were given; with
+ * PANVK_G2_BARRIER_SB it does so whether or not there is a time stamp to signal. Without time
+ * stamps written here, or taken over from a suspended render pass (handle_deferred_queries()),
+ * nothing is in the chain it walks: leave it out. */
+DEBUG_GET_ONCE_BOOL_OPTION(g2_end_drain, "PANVK_G2_END_DRAIN", false)
+#endif
+
+static bool
+needs_finish_queries(const struct panvk_cmd_buffer *cmdbuf)
+{
+#if PAN_ARCH == 15
+   if (!cmdbuf->state.contains_timestamp_queries && !debug_get_option_g2_end_drain())
+      return false;
+#endif
+   return true;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
 {
@@ -325,7 +343,7 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
       cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY &&
       (cmdbuf->flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT) &&
       cmdbuf->state.contains_timestamp_queries;
-   if (cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY ||
+   if ((cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY && needs_finish_queries(cmdbuf)) ||
        unlikely(sim_use_sec_with_ts)) {
 #if PAN_ARCH == 15
       panvk_per_arch(g2_track_own_compute)(cmdbuf, true);
