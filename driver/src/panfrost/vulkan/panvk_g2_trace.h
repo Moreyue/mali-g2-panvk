@@ -132,6 +132,8 @@ enum panvk_g2_rec_stat {
    /* a copy waited just for the vertex shaders of earlier draws; draws recorded with early varyings */
    PANVK_G2_REC_CF_OVER_V,
    PANVK_G2_REC_IDVS_EARLY,
+   /* one of the CF_OVER_W: only because earlier command buffers may have touched anything */
+   PANVK_G2_REC_CF_OVER_ALL,
    /* vkCmdSetEvent2 / vkCmdResetEvent2 by the subqueues of their source scope (mask), and
     * vkCmdWaitEvents2 by those of its destination scope (PANVK_G2_EVENT_LAZY) */
    PANVK_G2_REC_EV_SRC,

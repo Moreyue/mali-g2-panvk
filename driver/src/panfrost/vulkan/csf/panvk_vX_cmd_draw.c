@@ -472,7 +472,8 @@ g2_can_pipeline_zs(const struct pan_fb_layout *fb)
 
 #if PAN_ARCH == 15
 #define PANVK_IDVS_SHADING_MODE                                                 \
-   (cmdbuf->state.g2_idvs_early ? MALI_IDVS_SHADING_MODE_EARLY : MALI_IDVS_SHADING_MODE_DEFERRED)
+   (cmdbuf->state.g2_idvs_early && !(panvk_per_arch(g2_idvs_early)() & 4)                          \
+       ? MALI_IDVS_SHADING_MODE_EARLY : MALI_IDVS_SHADING_MODE_DEFERRED)
 #else
 #define PANVK_IDVS_SHADING_MODE                                                 \
    (PAN_ARCH >= 15 ? MALI_IDVS_SHADING_MODE_DEFERRED : MALI_IDVS_SHADING_MODE_EARLY)
@@ -5553,7 +5554,7 @@ static bool
 g2_draw_early(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw)
 {
    const struct g2_ranges *hot = &cmdbuf->state.g2_track.hot;
-   const unsigned mode = panvk_per_arch(g2_idvs_early)();
+   const unsigned mode = panvk_per_arch(g2_idvs_early)() & 3;
 
    if (mode != 2)
       return mode == 1;
