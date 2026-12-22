@@ -643,6 +643,8 @@ Policy marker: biblioklept
     - **空档里在等 Eden 自己的 GPU 线程**（`ksched.sh` 记调度，`gapsched.py` 对齐，一次有效的运行，37–40 fps）：长空档里这个线程几乎从头跑到尾，然后唤醒 VulkanWorker 提交。它的时间 58% 在模拟器、25% 在内核、15% 在 libc，驱动只占 0.9%（seq461 剖析）。那时 CPU 平均频率是 cpu0–3 1804 MHz、cpu4–7 1325 MHz、cpu8–9 1329 MHz。所以卡比不锁频时的帧率由模拟器线程和 CPU 频率决定，驱动改不了。
     - 更正：exp336 / exp337 的 `gapstat` 里 `starved_ms`、`woke`、`wake_ms`、`after_ms` 无效。GPU 时间戳和 CPU 的 `cntvct` 起点不同（差一个固定值），当时没有扣掉；`idle_ms` 和 `hist` 只用 GPU 自己的时间，有效。exp338（`9a5b8a6`）按最小的“开始减敲门”扣掉这个差。
     - GPU 空闲 4 ms 以上再开始时，比没断开时晚约 1.75 ms（上电），每秒约 14 次，合 2.5% 的时间。能省它的办法只有让 GPU 不掉电，要多耗电，没有做。
+    - **exp338 验收通过**（`9a5b8a6`，md5 `71ffb2c0129fa822f562b017b75ae8ad`，包 `panvk-mali-g2-exp338-9a5b8a6-1b8a5a13.zip`）：`gates.sh` 里 `vulkan_oq` 0 错，`vulkan_vtdep` 24 种设置和 8 进程同时跑 0 错，`skip6` 照常出错（4143），回归合并开、关各 36 项全过，dmesg 无报错。
+    - k338（卡比，exp338，系统调频，站立，默认设置和关合并轮流三轮）：默认 38.45 / 37.48 fps，关合并 38.24 / 37.71 / 39.05；GPU 平均频率 1220 / 1192 对 1504 / 1460 / 1524 MHz；每帧 GPU 周期 27.5 / 27.7 对 35.3 / 36.3 / 35.0 M；片元作业 115 对 375–386。默认的第二次没有数据：测量前有人碰了屏幕，脚本停了测量，游戏照常在跑。
 
 50. **BC 纹理：v15 原生解码 BC1–BC7，BC7 采样和 RGBA8 一样快，BC6H 慢约四成**（用户 2026-12-21 问；exp323 对原厂，`tools/device/bcrate.sh`，`vulkan_fsrun` 加随机 BC 块，1920×1280 RGBA8 目标，每像素 8 次双线性采样，锁 979.2 MHz，每格两次）。
     - 寄存器（直接用 `KBASE_IOCTL_GET_GPUPROPS` 读）：`TEXTURE_FEATURES_0 = 0xc3ffff9e`，BC1–BC3（位 7–9）、BC4–BC7（位 10–16）全有。驱动的转码路径 `panvk_bc_emu` 只在 arch 6–7 启用，之前 KNOBS 和第 48 条关于 `PANVK_G2_BC_SYNC` 的写法已更正。
