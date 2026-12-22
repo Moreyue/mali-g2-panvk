@@ -17,6 +17,7 @@
  * SYNCFUZZ_SECONDARY=<bits>, 1: every other stretch between two command buffer cuts that are no submits goes into a
  * secondary command buffer; 2: so do the draws of every render pass a primary one begins.
  * SYNCFUZZ_RESET=1: events are reset by the GPU once they have been waited for, and used again after a barrier.
+ * SYNCFUZZ_REPEAT=1: every other value is one of two, so that things often go back to what they were.
  * Prints SYNCFUZZ_RESULT programs=<n> bad=<n>.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -351,7 +352,7 @@ model_item(Model *m, const Item *it)
 
 /* ---- making programs ---- */
 static uint32_t serial = 1000;
-static bool reset;
+static bool reset, repeat;
 static struct { Item it[MAX_ITEMS]; int n, max; Model m; int events, queries; uint32_t next_spot[IMAGES], last_spot[IMAGES], last_target; } g;
 static Model scratch;
 static bool no_vst; /* the driver has no stores in vertex shaders */
@@ -501,13 +502,19 @@ read_res(int kind, uint8_t *spot, int not_img)
    return rnd(kind == K_INDEX || kind == K_IND ? CELLS - 2 : CELLS);
 }
 
+static uint32_t
+new_value(void)
+{
+   serial++;
+   return repeat && CHANCE(50) ? 11 + rnd(2) : serial - 1;
+}
 static bool
 make_op(Item *it, int slot)
 {
    const uint32_t p = rnd(100);
    memset(it, 0, sizeof(*it));
    it->slot = slot * (MAX_DRAWS + 1);
-   it->value = serial++;
+   it->value = new_value();
    it->iters = rnd_iters();
    if (p < 22) {
       it->type = I_CS;
@@ -541,7 +548,7 @@ make_op(Item *it, int slot)
       for (int i = 0; i < it->ndraws; i++) {
          Draw *d = &it->d[i];
          d->query = -1;
-         d->value = serial++;
+         d->value = new_value();
          d->vs_iters = rnd_iters(); d->fs_iters = rnd_iters();
          const uint32_t q = rnd(100);
          if (q < 45) {
@@ -1261,6 +1268,8 @@ main(int argc, char **argv)
    init_wait = env && atoi(env);
    env = getenv("SYNCFUZZ_RESET");
    reset = env && atoi(env);
+   env = getenv("SYNCFUZZ_REPEAT");
+   repeat = env && atoi(env);
    env = getenv("SYNCFUZZ_SECONDARY");
    secondary = env ? atoi(env) : 0;
    env = getenv("SYNCFUZZ_PUSH");

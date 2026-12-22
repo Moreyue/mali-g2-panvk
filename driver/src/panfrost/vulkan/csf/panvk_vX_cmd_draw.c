@@ -7441,17 +7441,24 @@ g2_ird_target_addr(const struct pan_image_view *iview,
 
 /* IRD holds back a tile until the job before is done with it, but the CRC that decides whether the
  * tile has to be written at all is read earlier: it can still be that of what the job before is
- * about to replace, and a tile that goes back to that is dropped. So a job that relies on IRD for
- * its own targets writes all its tiles. PANVK_G2_IRD bit 7: leave it (negative control). */
+ * about to replace, and a tile that goes back to that is dropped. Waiting for tile writeback does
+ * not help. So a job that is not kept back by the command stream writes all its tiles if one before
+ * it writes the same CRCs. PANVK_G2_IRD bit 7: leave it (negative control). */
 static void
 g2_ird_no_crc_read(struct panvk_cmd_buffer *cmdbuf)
 {
    const struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
    const uint32_t count = calc_enabled_layer_count(cmdbuf);
    const uint32_t stride = calc_fbd_size(cmdbuf);
+   const __typeof__(cmdbuf->state.g2_ird) *ird = &cmdbuf->state.g2_ird;
    struct pan_fb_crc_rt_info crc_info;
+   bool written = ird->set_mixed;
 
    if (!render->fbds.cpu || !render_get_crc_info(cmdbuf, &crc_info))
+      return;
+   for (uint32_t i = 0; i < ird->set_n; i++)
+      written |= ird->set[i] == crc_info.header_addr;
+   if (!written)
       return;
    for (uint32_t i = 0; i < count; i++) {
       struct panvk_fb_layer_state *st = render->fbds.cpu + (size_t)i * stride;
@@ -7533,7 +7540,7 @@ g2_emit_ird_state(struct cs_builder *b, struct panvk_cmd_buffer *cmdbuf)
       else
          ird->decision = G2_IRD_DRAIN;
    }
-   if (ird->decision == G2_IRD_SKIP && !(mode & 128))
+   if ((ird->decision == G2_IRD_SKIP || ird->decision == G2_IRD_WB) && !(mode & 128))
       g2_ird_no_crc_read(cmdbuf);
    const bool wb_wait = !ird->started || ird->decision == G2_IRD_WB;
 
