@@ -6086,6 +6086,10 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
          lazy->fs_storage_after = true;
          lazy->cfs_w_after = true;
          cmdbuf->state.g2_ird.need_drain = true;
+         /* Earlier passes may still read what this one writes, in any tile: IRD only orders the
+          * attachments, so a barrier in between needs the wait after all. */
+         if (cmdbuf->state.g2_ird.owed)
+            cmdbuf->state.g2_ird.force_drain = true;
       }
       if (fs_var && (fs_var->info.uses_global || fs_var->info.writes_global)) {
          lazy->fs_global_after = true;

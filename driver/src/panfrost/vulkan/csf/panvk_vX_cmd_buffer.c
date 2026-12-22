@@ -776,6 +776,20 @@ collect_cache_flush_info(enum panvk_subqueue_id subqueue,
    if (debug_get_option_g2_inv_by_stage())
       dst_stages &= dst.stages;
 #endif
+#if PAN_ARCH == 15
+   /* A subqueue that only reads invalidates its caches before it waits, and RUN_FRAGMENT does so
+    * before it loads the old contents of the attachments. When vertex or compute work reads what
+    * the fragment subqueue wrote, that is too early: the fragment subqueue does it once its jobs
+    * are done, too. */
+   const VkAccessFlags2 frag_writes =
+      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+      VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+      VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+   if (subqueue == PANVK_SUBQUEUE_FRAGMENT && (src_access & frag_writes) &&
+       debug_get_option_g2_inv_by_stage())
+      dst_stages |= dst.stages & (panvk_get_subqueue_stages(PANVK_SUBQUEUE_VERTEX_TILER) |
+                                  panvk_get_subqueue_stages(PANVK_SUBQUEUE_COMPUTE));
+#endif
    VkAccessFlags2 dst_access =
       panvk_filter_dst_access(dst_stages | dst_host, dst.access);
 
@@ -1305,7 +1319,7 @@ panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
       /* The barrier's own flush may still be on its way too. */
       const uint16_t flush_sb =
          (debug_get_option_g2_skip_clean_sites() & BITFIELD_BIT(19)) ||
-               (src == PANVK_SUBQUEUE_FRAGMENT && (panvk_per_arch(g2_pass_merge)() & 1)) ||
+               src == PANVK_SUBQUEUE_FRAGMENT ||
                (dst == PANVK_SUBQUEUE_VERTEX_TILER && (panvk_per_arch(g2_vt_track)() & 2))
             ? SB_MASK(DEFERRED_FLUSH) : 0;
 
@@ -1764,6 +1778,7 @@ g2_quiet_prepare(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps *deps,
       if (q->pos[j] && plan->start[j] == q->pos[j] &&
           q->point[j] == cmdbuf->state.cs[j].relative_sync_point &&
           !(deps->src[j].wait_sb_mask & ~q->sb[j]) &&
+          !(deps->g2_defer_others[j] & ~q->flush[j].others) &&
           g2_flush_covered(&deps->src[j].cache_flush, &q->flush[j]))
          plan->quiet |= BITFIELD_BIT(j);
       else if (waited_on & BITFIELD_BIT(j))
@@ -1889,6 +1904,7 @@ g2_quiet_record(struct panvk_cmd_buffer *cmdbuf,
          q->point[j] = cmdbuf->state.cs[j].relative_sync_point;
          q->sb[j] = deps->src[j].wait_sb_mask | deps->g2_signal_defer_sb[j];
          q->flush[j] = deps->src[j].cache_flush;
+         q->flush[j].others |= deps->g2_defer_others[j];
          keep = true;
       } else if (plan->start[j] && plan->start[j] == q->pos[j]) {
          /* Only barrier work since the last record. */
@@ -1993,6 +2009,16 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
    }
    struct g2_quiet_plan g2_plan;
    uint32_t g2_signaled = 0;
+
+   /* A barrier that lets compute work read through the texture cache, behind one that made it wait
+    * for fragment work: the wait is still pending, and what is invalidated here may be filled
+    * again before it is over. */
+   if ((cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_COMPUTE] &
+        BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)) &&
+       !(deps.src[PANVK_SUBQUEUE_FRAGMENT].cache_flush.others |
+         deps.g2_defer_others[PANVK_SUBQUEUE_FRAGMENT] | cmdbuf->state.g2_pm.others))
+      cmdbuf->state.g2_lazy.flush[PANVK_SUBQUEUE_COMPUTE].others |=
+         deps.src[PANVK_SUBQUEUE_COMPUTE].cache_flush.others;
 
    g2_quiet_prepare(cmdbuf, &deps, &g2_plan);
    bool g2_conditional_barrier = false;

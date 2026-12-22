@@ -445,7 +445,9 @@ main(int argc, char **argv)
    VkImage out_img, dummy_img, tex_img;
    VkImageView tex_view;
    VkFramebuffer out = target(STEPS, 1, 0, &out_img, NULL), dummy = target(DUMMY, DUMMY, 0, &dummy_img, NULL);
-   VkImage big_img;
+   VkImage big_img, strip_img;
+   VkImageView strip_view;
+   VkFramebuffer strip = target(STEPS, 1, VK_IMAGE_USAGE_SAMPLED_BIT, &strip_img, &strip_view);
    VkFramebuffer big = target(BIG, DUMMY, 0, &big_img, NULL);
    VkFramebuffer tex = target(DUMMY, DUMMY, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
                               VK_IMAGE_USAGE_TRANSFER_DST_BIT, &tex_img, &tex_view);
@@ -586,7 +588,9 @@ main(int argc, char **argv)
          continue;
 
       /* ximg-tex reads the image that is no render target; nothing in flight uses the set now. */
-      dii3 = (VkDescriptorImageInfo){sampler, img && wr == W_XIMG ? tex2_view : tex_view,
+      dii3 = (VkDescriptorImageInfo){sampler, img && wr == W_XIMG ? tex2_view
+                                              : mrg && (mk == M_IMGCS || mk == M_IMGCS2 || mk == M_IMGTWO) ? strip_view
+                                              : tex_view,
                                      VK_IMAGE_LAYOUT_GENERAL};
       if (!push)
          vkUpdateDescriptorSets(device, 1, &writes[3], 0, NULL);
@@ -595,15 +599,15 @@ main(int argc, char **argv)
          uint32_t expect[STEPS], cur = 0;
          VkCommandBuffer cmd;
          OPEN(0);
-         VkImageMemoryBarrier ib[6];
-         const VkImage ib_img[6] = {out_img, dummy_img, tex_img, src_img, tex2_img, big_img};
-         for (uint32_t i = 0; i < 6; i++)
+         VkImageMemoryBarrier ib[7];
+         const VkImage ib_img[7] = {out_img, dummy_img, tex_img, src_img, tex2_img, big_img, strip_img};
+         for (uint32_t i = 0; i < 7; i++)
             ib[i] = (VkImageMemoryBarrier){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                .dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
                .image = ib_img[i], .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
          vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
-                              0, NULL, 0, NULL, 6, ib);
+                              0, NULL, 0, NULL, 7, ib);
          if (chain) {
             vkCmdFillBuffer(cmd, x, 0, X_SIZE, serial);
             barrier(cmd);
@@ -650,7 +654,7 @@ main(int argc, char **argv)
                      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                      .dstAccessMask = mk == M_IMGCS ? VK_ACCESS_SHADER_READ_BIT : 0};
                   PUSH(v);
-                  pass(cmd, tex, DUMMY, DUMMY, k, 1, 1, g_tex);
+                  pass(cmd, strip, STEPS, 1, k, 1, 1, g_tex);
                   vkCmdDraw(cmd, 3, 1, 0, 0);
                   vkCmdEndRenderPass(cmd);
                   vkCmdPipelineBarrier(cmd, co, mk == M_IMGTWO ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : cs, 0,
