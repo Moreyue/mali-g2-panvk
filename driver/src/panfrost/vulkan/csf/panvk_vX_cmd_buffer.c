@@ -1305,6 +1305,7 @@ panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
       /* The barrier's own flush may still be on its way too. */
       const uint16_t flush_sb =
          (debug_get_option_g2_skip_clean_sites() & BITFIELD_BIT(19)) ||
+               (src == PANVK_SUBQUEUE_FRAGMENT && (panvk_per_arch(g2_pass_merge)() & 1)) ||
                (dst == PANVK_SUBQUEUE_VERTEX_TILER && (panvk_per_arch(g2_vt_track)() & 2))
             ? SB_MASK(DEFERRED_FLUSH) : 0;
 
@@ -2121,21 +2122,8 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
                /* Most of these waits never happen: the token would only pile up. */
                if (k == PANVK_SUBQUEUE_VERTEX_TILER && (panvk_per_arch(g2_vt_track)() & 2))
                   continue;
-               if (k != i && (deps.dst[k].wait_subqueue_mask & BITFIELD_BIT(i))) {
-                  const __typeof__(cmdbuf->state.g2_sbw) *sbw = &cmdbuf->state.g2_sbw;
-                  const __typeof__(cmdbuf->state.g2_lazy) *lazy = &cmdbuf->state.g2_lazy;
-                  const uint16_t iters = dev->csf.sb.all_iters_mask;
-                  uint16_t defer_sb = deps.g2_signal_defer_sb[i];
-
-                  /* Taking a token covers every earlier point of i. One of a barrier that does
-                   * not wait for the iterators (finish_queries()) must not stand for a point k
-                   * still has to wait for and has no token of yet. */
-                  if ((lazy->mask[k] & BITFIELD_BIT(i)) &&
-                      lazy->sync_point[k][i] > MAX2(sbw->tok_point[i][k], sbw->covered[k][i]) &&
-                      ((deps.src[i].wait_sb_mask | defer_sb) & iters) != iters)
-                     defer_sb |= iters | SB_MASK(DEFERRED_FLUSH);
-                  g2_sbw_give(cmdbuf, i, k, defer_sb);
-               }
+               if (k != i && (deps.dst[k].wait_subqueue_mask & BITFIELD_BIT(i)))
+                  g2_sbw_give(cmdbuf, i, k, deps.g2_signal_defer_sb[i]);
             }
             g2_signaled |= BITFIELD_BIT(i);
             continue;
@@ -2501,6 +2489,11 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
    }
    if (panvk_per_arch(g2_ird_mode)() & 2)
       g2_ird_relax_barrier(cmdbuf, pDependencyInfo, &deps);
+   if (cmdbuf->state.g2_pm.barrier_ok) {
+      /* Whoever waits here waits for the held job, and that invalidates them once it is done. */
+      cmdbuf->state.g2_pm.others |= deps.g2_defer_others[PANVK_SUBQUEUE_FRAGMENT];
+      deps.g2_defer_others[PANVK_SUBQUEUE_FRAGMENT] = MALI_CS_OTHER_FLUSH_MODE_NONE;
+   }
 
    const unsigned skip = debug_get_option_g2_barrier_skip();
    unsigned skip_pairs = debug_get_option_g2_barrier_skip_pairs();

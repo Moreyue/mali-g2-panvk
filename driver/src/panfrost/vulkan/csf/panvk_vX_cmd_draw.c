@@ -7832,7 +7832,7 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
 static void
 g2_pm_recorded(struct panvk_cmd_buffer *cmdbuf)
 {
-   const __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
+   __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
    const uint32_t f = PANVK_SUBQUEUE_FRAGMENT;
    const int32_t point = ++cmdbuf->state.cs[f].relative_sync_point;
 
@@ -7849,6 +7849,18 @@ g2_pm_recorded(struct panvk_cmd_buffer *cmdbuf)
          *waited = pending ? point : pm->base;
    }
    cmdbuf->state.g2_quiet.pos[f] = 0;
+
+   if (pm->others) {
+      /* Tokens for the job wait for this, too (g2_sbw_wait()). */
+      struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+      struct cs_builder *b = panvk_get_cs_builder(cmdbuf, f);
+      struct cs_index flush_id = cs_scratch_reg32(b, 0);
+
+      cs_move32_to(b, flush_id, 0);
+      cs_flush_caches(b, MALI_CS_FLUSH_MODE_NONE, MALI_CS_FLUSH_MODE_NONE, pm->others, flush_id,
+                      cs_defer(dev->csf.sb.all_iters_mask, SB_ID(DEFERRED_FLUSH)));
+      pm->others = MALI_CS_OTHER_FLUSH_MODE_NONE;
+   }
 }
 
 static void
@@ -7937,6 +7949,7 @@ g2_pm_try_hold(struct panvk_cmd_buffer *cmdbuf)
    if (!pm->cont) {
       pm->passes = 0;
       pm->owed = false;
+      pm->others = MALI_CS_OTHER_FLUSH_MODE_NONE;
       pm->base = cmdbuf->state.cs[PANVK_SUBQUEUE_FRAGMENT].relative_sync_point;
    }
    pm->passes++;

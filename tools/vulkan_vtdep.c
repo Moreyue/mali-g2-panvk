@@ -48,6 +48,8 @@
  *   modes reset them on the host);
  * 4: like 2 with vkCmdSetEvent / vkCmdWaitEvents, which the runtime turns into a wait on the event for the
  *   source stages and a pipeline barrier from there to the destination stages.
+ * VTDEP_ONLY=<n> runs case n alone (they count from 0 in the order printed, skipped ones included) and prints
+ *   every wrong step.
  * Prints one line per case: "<writer>-<reader> bad=<wrong steps>/<steps>", then VTDEP_RESULT.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -559,7 +561,11 @@ main(int argc, char **argv)
    /* Cases: writer * R_COUNT + reader, then war, chain, via, through, the three writers of an image, then dvs
     * with a uniform buffer and with a vertex buffer, then those of mrg. */
    const uint32_t dvs0 = W_COUNT * R_COUNT + 4 + W_IMG;
+   const char *only_env = getenv("VTDEP_ONLY");
+   const int only = only_env ? atoi(only_env) : -1;
    for (uint32_t c = 0; c < dvs0 + 2 + M_COUNT; c++) {
+      if (only >= 0 && c != (uint32_t)only)
+         continue;
       const int mrg = c >= dvs0 + 2, dvs = c >= dvs0 && !mrg;
       const uint32_t mk = mrg ? c - (dvs0 + 2) : 0;
       const int img = c >= W_COUNT * R_COUNT + 4 && !dvs && !mrg, through = c == W_COUNT * R_COUNT + 3;
@@ -831,6 +837,8 @@ main(int argc, char **argv)
             const uint32_t got = readback[X_SIZE / 4 + (through ? STEPS + 32 : 0) + k];
             if (got != expect[k]) {
                if (!bad) { got0 = got; want0 = expect[k]; }
+               if (only >= 0)
+                  printf("frame %u step %u got=%u want=%u\n", f, k, got, expect[k]);
                bad++;
             }
          }
@@ -848,7 +856,7 @@ main(int argc, char **argv)
    /* host */
    uint32_t host_bad = 0, host_got = 0, host_want = 0;
    pc.iters = iters * 4;
-   for (uint32_t f = 0; f < frames * STEPS; f++) {
+   for (uint32_t f = 0; only < 0 && f < frames * STEPS; f++) {
       const uint32_t v = ++serial;
       VkCommandBuffer cmd;
       VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1};

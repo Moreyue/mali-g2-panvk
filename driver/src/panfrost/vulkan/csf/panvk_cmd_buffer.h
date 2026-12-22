@@ -877,6 +877,9 @@ struct panvk_cmd_buffer {
          /* The sync point the fragment subqueue had reached when the first of the passes ended:
           * who waits for a later one waits for the job, too. */
          int32_t base;
+         /* Read-only caches the barriers since invalidate once fragment work is done: left to the
+          * job, or they would be invalidated before it has run (g2_pm_recorded()). */
+         uint32_t others;
          uint64_t tiler;
          struct pan_ptr fbds;
          VkRenderingInfo info;
