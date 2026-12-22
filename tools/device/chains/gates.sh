@@ -19,6 +19,8 @@ vt() { LD_LIBRARY_PATH=$LV timeout 500 $R/bin/$B $R/drv/$new/libvulkan_panfrost.
 gate() { [ "$(faults)" = 0 ] || { echo "fault after $1, stop"; dmesg | tail -40 > sgtotk/gates-dmesg.txt; exit 5; }; }
 sh oqtest.sh $new > sgtotk/oqtest.txt 2>&1; grep -q '^wrong=0' sgtotk/oqtest.txt || wrong=1
 echo "queries: $(grep -E '^lazy|^wrong' sgtotk/oqtest.txt | tr '\n' ' ')"; gate queries
+# Images that share memory (exp369 or later are right).
+o=$(LD_LIBRARY_PATH=$LV timeout 60 $R/bin/vulkan_alias $R/drv/$new/libvulkan_panfrost.so 2> /dev/null | grep RESULT); [ "$o" = "ALIAS_RESULT bad=0" ] || wrong=1; echo "alias: $o"
 for v in 0 1; do setprop $M $v
   for ev in 0 2; do for push in 0 1; do for cut in 0 1 2; do
     o=$(VTDEP_PUSH=$push VTDEP_EVENT=$ev vt $cut); r=$(echo "$o" | grep -o 'RESULT bad=.*'); [ "$r" = "RESULT bad=0" ] || wrong=1
