@@ -3450,6 +3450,12 @@ panvk_cmd_invalidate_state(struct panvk_cmd_buffer *cmdbuf)
 
    vk_dynamic_graphics_state_dirty_all(&cmdbuf->vk.dynamic_graphics_state);
    gfx_state_set_all_dirty(cmdbuf);
+
+   /* The registers of the compute subqueue have what the last dispatch of the secondary needed,
+    * even if the same pipeline and sets are bound again. */
+   compute_state_set_dirty(cmdbuf, CS);
+   compute_state_set_dirty(cmdbuf, DESC_STATE);
+   compute_state_set_dirty(cmdbuf, PUSH_UNIFORMS);
 }
 
 VKAPI_ATTR void VKAPI_CALL

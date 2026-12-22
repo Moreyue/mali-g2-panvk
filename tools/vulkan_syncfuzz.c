@@ -14,6 +14,8 @@
  * first seed that program runs <programs> times (and is printed) instead.
  * SYNCFUZZ_INITWAIT=1: the commands that put the first values in place are done before the program starts.
  * SYNCFUZZ_PUSH=1: vkCmdPushDescriptorSetKHR in place of descriptor sets.
+ * SYNCFUZZ_SECONDARY=<bits>, 1: every other stretch between two command buffer cuts that are no submits goes into a
+ * secondary command buffer; 2: so do the draws of every render pass a primary one begins.
  * Prints SYNCFUZZ_RESULT programs=<n> bad=<n>.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -66,7 +68,7 @@ typedef struct { uint8_t kind, src, dst, pos; const uint32_t *code; size_t size;
    F(vkCmdSetScissor) F(vkCmdSetViewport) F(vkCmdCopyImageToBuffer) F(vkCmdBindDescriptorSets) \
    F(vkCmdDispatch) F(vkCmdDispatchIndirect) F(vkCreateQueryPool) F(vkCmdResetQueryPool) F(vkCmdCopyQueryPoolResults) \
    F(vkCmdBeginQuery) F(vkCmdEndQuery) F(vkCreateSampler) F(vkCmdCopyBufferToImage) F(vkCmdCopyImage) \
-   F(vkCmdClearColorImage) F(vkCreateFence) F(vkResetFences) F(vkWaitForFences) F(vkQueueSubmit) \
+   F(vkCmdClearColorImage) F(vkCmdExecuteCommands) F(vkCreateFence) F(vkResetFences) F(vkWaitForFences) F(vkQueueSubmit) \
    F(vkGetBufferDeviceAddress) F(vkCreateEvent) F(vkCmdSetEvent) F(vkCmdWaitEvents) F(vkResetEvent) \
    F(vkCmdPipelineBarrier2KHR) F(vkCmdSetEvent2KHR) F(vkCmdWaitEvents2KHR)
 #define F(n) static PFN_##n n;
@@ -673,6 +675,8 @@ static VkRenderPass render_pass, clear_pass;
 static VkPipelineLayout layout;
 static VkCommandPool cpool;
 static VkCommandBuffer cmds[MAX_ITEMS + 2];
+static VkCommandBuffer seconds[2 * MAX_ITEMS];
+static uint32_t nseconds, secondary;
 static VkFence fence;
 static VkEvent events[EVENTS];
 static VkQueryPool queries;
@@ -951,13 +955,35 @@ record_copy(VkCommandBuffer cmd, const Item *it)
       break;
    }
 }
+static VkCommandBuffer
+second_begin(const Item *pass)
+{
+   VkCommandBufferInheritanceInfo ii = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO};
+   VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, .pInheritanceInfo = &ii};
+   if (pass) {
+      bi.flags |= VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
+      ii.renderPass = pass->kind ? clear_pass : render_pass;
+      ii.framebuffer = fbs[pass->target];
+   }
+   CHECK(vkBeginCommandBuffer(seconds[nseconds], &bi));
+   return seconds[nseconds++];
+}
 static void
-record_pass(VkCommandBuffer cmd, const Item *it, const Model *m, VkDescriptorSet *set)
+second_end(VkCommandBuffer primary, VkCommandBuffer cmd)
+{
+   CHECK(vkEndCommandBuffer(cmd));
+   vkCmdExecuteCommands(primary, 1, &cmd);
+}
+static void
+record_pass(VkCommandBuffer cmd, const Item *it, const Model *m, VkDescriptorSet *set, bool apart)
 {
    const VkClearValue clear = {.color.uint32 = {it->value}};
    VkRenderPassBeginInfo rbi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = it->kind ? clear_pass : render_pass,
       .framebuffer = fbs[it->target], .renderArea = {{0, 0}, {SPAN, SPAN}}, .clearValueCount = it->kind, .pClearValues = &clear};
-   vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+   const VkCommandBuffer outer = cmd;
+   vkCmdBeginRenderPass(cmd, &rbi, apart ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
+   if (apart) cmd = second_begin(it);
    for (int i = 0; i < it->ndraws; i++) {
       const Draw *d = &it->d[i];
       const bool vread = d->vsrc != K_NONE;
@@ -988,7 +1014,8 @@ record_pass(VkCommandBuffer cmd, const Item *it, const Model *m, VkDescriptorSet
       }
       if (d->query >= 0) vkCmdEndQuery(cmd, queries, d->query);
    }
-   vkCmdEndRenderPass(cmd);
+   if (apart) second_end(outer, cmd);
+   vkCmdEndRenderPass(outer);
 }
 
 static void
@@ -1007,6 +1034,7 @@ run(const Item *its, int n, bool tell)
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
    uint32_t cur = 0, sent = 0;
    VkCommandBuffer cmd = cmds[0];
+   nseconds = 0;
 
    model_init(&m, 1);
    memset(log_map, 0, SLOTS * 4);
@@ -1050,8 +1078,14 @@ run(const Item *its, int n, bool tell)
          else vkCmdDispatch(cmd, 1, 1, 1);
          break; }
       case I_COPY: record_copy(cmd, it); break;
-      case I_PASS: record_pass(cmd, it, &m, set); break;
+      case I_PASS: record_pass(cmd, it, &m, set, (secondary & 2) && cmd == cmds[cur]); break;
       case I_CUT:
+         if ((secondary & 1) && !it->submit) {
+            if (cmd == cmds[cur]) { cmd = second_begin(NULL); }
+            else { second_end(cmds[cur], cmd); cmd = cmds[cur]; }
+            break;
+         }
+         if (cmd != cmds[cur]) { second_end(cmds[cur], cmd); cmd = cmds[cur]; }
          CHECK(vkEndCommandBuffer(cmd));
          cmd = cmds[++cur];
          if (it->submit) { submit(sent, cur, VK_NULL_HANDLE); sent = cur; }
@@ -1061,6 +1095,7 @@ run(const Item *its, int n, bool tell)
       }
       if (!model_item(&m, it)) { fprintf(stderr, "invalid program\n"); exit(1); }
    }
+   if (cmd != cmds[cur]) { second_end(cmds[cur], cmd); cmd = cmds[cur]; }
    full_barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, A_MR | A_MW);
    for (int i = 0; i < CELLS; i++) {
       VkBufferCopy r = {cell_at(i) + 32, i * 4, 4};
@@ -1182,6 +1217,8 @@ main(int argc, char **argv)
    save = getenv("SYNCFUZZ_SAVE");
    env = getenv("SYNCFUZZ_INITWAIT");
    init_wait = env && atoi(env);
+   env = getenv("SYNCFUZZ_SECONDARY");
+   secondary = env ? atoi(env) : 0;
    env = getenv("SYNCFUZZ_PUSH");
    push = env && atoi(env);
 
@@ -1304,6 +1341,9 @@ main(int argc, char **argv)
    VkCommandBufferAllocateInfo cai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = cpool,
       .commandBufferCount = MAX_ITEMS + 2};
    CHECK(vkAllocateCommandBuffers(device, &cai, cmds));
+   cai.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+   cai.commandBufferCount = 2 * MAX_ITEMS;
+   CHECK(vkAllocateCommandBuffers(device, &cai, seconds));
    VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
    CHECK(vkCreateFence(device, &fi, NULL, &fence));
    VkEventCreateInfo eci = {.sType = VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
