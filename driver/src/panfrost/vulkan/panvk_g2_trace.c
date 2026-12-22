@@ -87,7 +87,7 @@ panvk_g2_trace(const char *format, ...)
        strncmp(format, "bufwstat", 8) && strncmp(format, "ubopush", 7) &&
        strncmp(format, "dvsstat", 7) && strncmp(format, "acqstat", 7) &&
        strncmp(format, "sbwstat", 7) && strncmp(format, "earlyzs", 7) &&
-       strncmp(format, "latstat", 7) &&
+       strncmp(format, "latstat", 7) && strncmp(format, "gapstat", 7) &&
        strncmp(format, "shader ready", 12))
       goto out;
    char message[1024];
@@ -119,6 +119,7 @@ panvk_g2_trace(const char *format, ...)
                         strncmp(format, "bufwstat", 8) == 0 ||
                         strncmp(format, "dvsstat", 7) == 0 ||
                         strncmp(format, "acqstat", 7) == 0 ||
+                        strncmp(format, "gapstat", 7) == 0 ||
                         strncmp(format, "track", 5) == 0 ||
                         strncmp(format, "image fmt", 9) == 0;
    if (trace_file_fd >= 0 &&

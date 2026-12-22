@@ -109,6 +109,17 @@ enum pan_kmod_kbase_lat {
    PAN_KMOD_KBASE_LAT_CSFWAITS,  /* waits for a submission of a group that had to sleep */
    PAN_KMOD_KBASE_LAT_CSFWAIT_NS,
    PAN_KMOD_KBASE_LAT_POLLHITS,  /* fence waits that saw the sync file themselves (WAIT_POLL) */
+   /* Times the GPU had finished everything it was given, from timestamps the rings write around
+    * each submission. */
+   PAN_KMOD_KBASE_GAP_SUBS,       /* submissions with timestamps */
+   PAN_KMOD_KBASE_GAP_COUNT,
+   PAN_KMOD_KBASE_GAP_NS,         /* from the end of the last one to the start of the next */
+   PAN_KMOD_KBASE_GAP_STARVED_NS, /* the part before the next one was handed over */
+   PAN_KMOD_KBASE_GAP_WOKE,       /* gaps in which somebody woke from waiting for the GPU */
+   PAN_KMOD_KBASE_GAP_WAKE_NS,    /* of those, from the end of the work to the wakeup */
+   PAN_KMOD_KBASE_GAP_AFTER_NS,   /* and from the wakeup to the next submission */
+   PAN_KMOD_KBASE_GAP_HIST,       /* gaps below 0.1, 0.5, 2 ms and longer: 4 counts, 4 sums */
+   PAN_KMOD_KBASE_GAP_HIST_LAST = PAN_KMOD_KBASE_GAP_HIST + 7,
    PAN_KMOD_KBASE_LAT_COUNT,
 };
 void pan_kmod_kbase_lat_stats(uint64_t out[PAN_KMOD_KBASE_LAT_COUNT]);

@@ -1230,6 +1230,7 @@ ks_set_state(struct ks_obj *o, uint8_t state, int fd)
 }
 
 static uint64_t ks_now(void);
+static void kb_woke(void);
 
 static int
 ks_create(struct util_sync_provider *p, uint32_t flags, uint32_t *handle)
@@ -1535,6 +1536,7 @@ ks_wait_locked(uint32_t *handles, unsigned n, int64_t timeout_nsec, unsigned fla
             *first_signaled = first == UINT32_MAX ? 0 : first;
          if (slept_from) {
             const uint64_t now = ks_now();
+            kb_woke();
             kb_lat_add(PAN_KMOD_KBASE_LAT_WAITS, PAN_KMOD_KBASE_LAT_WAIT_NS, -1,
                        now - slept_from);
             if (signal_ns >= slept_from && now >= signal_ns)
@@ -2503,6 +2505,7 @@ struct kbase_ioctl_cs_tiler_heap_term {
 #define CS_OP_WAIT          3u
 #define CS_OP_CALL          32u
 #define CS_OP_FLUSH_CACHE2  36u
+#define CS_OP_STORE_STATE   40u /* state 0: the system counter */
 #define CS_OP_ERROR_BARRIER 47u
 #define CS_OP_SYNC_ADD64    51u
 #define CS_OP_SYNC_WAIT64   53u
@@ -2527,6 +2530,10 @@ struct kbase_csf_sub {
    uint64_t target[PAN_KMOD_KBASE_CSF_MAX_QUEUES];
    pan_kmod_kbase_done_cb done;
    void *data;
+   /* Diagnostics: the queues that stamped their start, the slot the stamps are in (from 1), and
+    * the system counter when the submission was handed over and at the last wakeup before. */
+   uint32_t stamped, slot;
+   uint64_t kick, wake;
 };
 
 struct pan_kmod_kbase_csf_group {
@@ -2544,6 +2551,8 @@ struct pan_kmod_kbase_csf_group {
    struct kbase_csf_sub subs[KBASE_CSF_MAX_SUBS];
    unsigned first_sub, nr_subs;
    uint64_t next_seq, done_seq;
+   /* Diagnostics: when the GPU was done with everything completed so far. */
+   uint64_t gap_end;
    bool faulted;
    uint64_t test_lost_at; /* KBASE_CSF_TEST_LOST: when to act as if kbase reported an error */
 };
@@ -2793,6 +2802,74 @@ kbase_csf_alloc(struct kbase_kmod_dev *kdev, uint64_t size, uint64_t flags, uint
    return p;
 }
 
+/* Diagnostics: the rings write the system counter around each submission, into what the seqnos
+ * leave free of their page: per slot, a start and an end for each queue. */
+#define KBASE_CSF_STAMP_SLOTS ((4096 / 8 - 64) / (2 * PAN_KMOD_KBASE_CSF_MAX_QUEUES))
+#define KBASE_CSF_STAMP(slot, q, end)                                                              \
+   (64 + ((slot) - 1) * 2 * PAN_KMOD_KBASE_CSF_MAX_QUEUES +                                        \
+    ((end) ? PAN_KMOD_KBASE_CSF_MAX_QUEUES : 0) + (q))
+
+static uint64_t kb_last_wake;
+
+static uint64_t
+kb_counter(void)
+{
+#if defined(__aarch64__)
+   uint64_t v;
+   __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(v) : : "memory");
+   return v;
+#else
+   return 0;
+#endif
+}
+
+/* Somebody who waited for the GPU runs again. */
+static void
+kb_woke(void)
+{
+   __atomic_store_n(&kb_last_wake, kb_counter(), __ATOMIC_RELAXED);
+}
+
+/* Under c->lock, for each submission in order: how long the GPU had nothing to do before it. */
+static void
+kbase_csf_gap(struct pan_kmod_kbase_csf_group *g, const struct kbase_csf_sub *s)
+{
+   uint64_t start = UINT64_MAX, end = 0;
+
+   if (!s->slot)
+      return;
+   u_foreach_bit(q, s->mask) {
+      if (s->stamped & BITFIELD_BIT(q))
+         start = MIN2(start, g->seqno[KBASE_CSF_STAMP(s->slot, q, false)]);
+      end = MAX2(end, g->seqno[KBASE_CSF_STAMP(s->slot, q, true)]);
+   }
+   if (!s->stamped || !start || start > end)
+      return;
+
+   const double ns = g->kdev->base.props.timestamp_cycles_to_ns_factor;
+   uint64_t v[PAN_KMOD_KBASE_LAT_COUNT] = {[PAN_KMOD_KBASE_GAP_SUBS] = 1};
+   if (g->gap_end && start > g->gap_end) {
+      const uint64_t kick = CLAMP(s->kick, g->gap_end, start), len = (start - g->gap_end) * ns;
+      const unsigned h = len < 100000 ? 0 : len < 500000 ? 1 : len < 2000000 ? 2 : 3;
+
+      v[PAN_KMOD_KBASE_GAP_COUNT] = 1;
+      v[PAN_KMOD_KBASE_GAP_NS] = len;
+      v[PAN_KMOD_KBASE_GAP_STARVED_NS] = (kick - g->gap_end) * ns;
+      v[PAN_KMOD_KBASE_GAP_HIST + h] = 1;
+      v[PAN_KMOD_KBASE_GAP_HIST + 4 + h] = len;
+      if (s->wake > g->gap_end && s->wake <= kick) {
+         v[PAN_KMOD_KBASE_GAP_WOKE] = 1;
+         v[PAN_KMOD_KBASE_GAP_WAKE_NS] = (s->wake - g->gap_end) * ns;
+         v[PAN_KMOD_KBASE_GAP_AFTER_NS] = (kick - s->wake) * ns;
+      }
+   }
+   for (unsigned i = PAN_KMOD_KBASE_GAP_SUBS; i < PAN_KMOD_KBASE_LAT_COUNT; i++) {
+      if (v[i])
+         __atomic_fetch_add(&kb_lat[i], v[i], __ATOMIC_RELAXED);
+   }
+   g->gap_end = MAX2(g->gap_end, end);
+}
+
 /* Under c->lock: completes, in order, the leading submissions of g whose queues are all past
  * their targets (all of them if the group faulted). Returns them in out[] for the caller to run
  * outside the lock. */
@@ -2811,6 +2888,8 @@ kbase_csf_collect(struct pan_kmod_kbase_csf_group *g, struct kbase_csf_sub *out,
       if (!done)
          break;
       out[n++] = *s;
+      if (unlikely(s->slot) && !g->faulted)
+         kbase_csf_gap(g, s);
       g->first_sub = (g->first_sub + 1) % KBASE_CSF_MAX_SUBS;
       g->nr_subs--;
    }
@@ -3267,6 +3346,11 @@ pan_kmod_kbase_csf_submit(struct pan_kmod_kbase_csf_group *g,
    while (g->nr_subs == KBASE_CSF_MAX_SUBS && !g->faulted)
       pthread_cond_wait(&c->cond, &c->lock);
    const bool faulted = g->faulted;
+   const uint32_t slot = debug_get_option_kbase_g2_diagnostics() &&
+                               g->nr_subs < KBASE_CSF_STAMP_SLOTS
+                            ? g->next_seq % KBASE_CSF_STAMP_SLOTS + 1
+                            : 0;
+   uint32_t stamped = 0;
    /* The submission to wait for, if it is still pending: every queue it signals. */
    uint32_t wait_mask = 0;
    uint64_t wait_target[PAN_KMOD_KBASE_CSF_MAX_QUEUES];
@@ -3310,7 +3394,7 @@ pan_kmod_kbase_csf_submit(struct pan_kmod_kbase_csf_group *g,
       if (!calls[i].size)
          continue;
       struct kbase_csf_ring *r = &g->ring[calls[i].queue];
-      if (!kbase_csf_ring_reserve(g, r, (3 * PAN_KMOD_KBASE_CSF_MAX_QUEUES + 6) * 8))
+      if (!kbase_csf_ring_reserve(g, r, (3 * PAN_KMOD_KBASE_CSF_MAX_QUEUES + 8) * 8))
          return 0;
       u_foreach_bit(w, calls[i].wait_queues & BITFIELD_MASK(g->nr_queues)) {
          /* signals only moves once every call is written. */
@@ -3326,18 +3410,27 @@ pan_kmod_kbase_csf_submit(struct pan_kmod_kbase_csf_group *g,
                                                          ((2u << 8) | (3u << 4) | 3u)));
          kbase_csf_emit(r, cs_ins(CS_OP_WAIT, 0xffffull << 16));
       }
+      if (unlikely(slot) && !(stamped & BITFIELD_BIT(calls[i].queue))) {
+         const unsigned at = KBASE_CSF_STAMP(slot, calls[i].queue, false);
+
+         stamped |= BITFIELD_BIT(calls[i].queue);
+         g->seqno[at] = 0;
+         kbase_csf_emit(r, cs_ins(CS_OP_MOVE48, (A << 48) | (g->seq_va + at * 8)));
+         kbase_csf_emit(r, cs_ins(CS_OP_STORE_STATE, A << 40));
+      }
       kbase_csf_emit(r, cs_ins(CS_OP_MOVE48, (A << 48) | calls[i].addr));
       kbase_csf_emit(r, cs_ins(CS_OP_MOVE32, (V << 48) | calls[i].size));
       kbase_csf_emit(r, cs_ins(CS_OP_CALL, (A << 40) | (V << 32)));
    }
 
-   struct kbase_csf_sub sub = {.mask = mask, .fence_fd = -1, .done = done, .data = data};
+   struct kbase_csf_sub sub = {.mask = mask, .fence_fd = -1, .done = done, .data = data,
+                               .stamped = stamped, .slot = slot};
    u_foreach_bit(q, mask) {
       struct kbase_csf_ring *r = &g->ring[q];
       /* After a fault the firmware skips everything up to the next ERROR_BARRIER, so a signal
        * before it never lands and the submission would never complete (measured: CS_EXTRACT at
        * CS_INSERT, the seqno one short). The barrier goes before the signal. */
-      if (!kbase_csf_ring_reserve(g, r, 16 * 8))
+      if (!kbase_csf_ring_reserve(g, r, (16 + (slot ? 8 : 0)) * 8))
          return 0;
       kbase_csf_emit(r, cs_ins(CS_OP_MOVE32, V << 48));
       {
@@ -3349,6 +3442,12 @@ pan_kmod_kbase_csf_submit(struct pan_kmod_kbase_csf_group *g,
                                   (V << 40) | (0xffffull << 16) | mode));
       }
       kbase_csf_emit(r, cs_ins(CS_OP_WAIT, 0xffffull << 16));
+      if (unlikely(slot)) {
+         const unsigned at = KBASE_CSF_STAMP(slot, q, true);
+
+         kbase_csf_emit(r, cs_ins(CS_OP_MOVE48, (A << 48) | (g->seq_va + at * 8)));
+         kbase_csf_emit(r, cs_ins(CS_OP_STORE_STATE, A << 40));
+      }
       kbase_csf_emit(r, cs_ins(CS_OP_ERROR_BARRIER, 0));
       kbase_csf_emit(r, cs_ins(CS_OP_MOVE48, (A << 48) | (g->seq_va + q * 64)));
       kbase_csf_emit(r, cs_ins(CS_OP_MOVE48, (V << 48) | 1));
@@ -3366,6 +3465,10 @@ pan_kmod_kbase_csf_submit(struct pan_kmod_kbase_csf_group *g,
 
    pthread_mutex_lock(&c->lock);
    sub.seq = g->next_seq++;
+   if (unlikely(slot)) {
+      sub.wake = __atomic_load_n(&kb_last_wake, __ATOMIC_RELAXED);
+      sub.kick = kb_counter();
+   }
    g->subs[(g->first_sub + g->nr_subs) % KBASE_CSF_MAX_SUBS] = sub;
    g->nr_subs++;
    const int64_t lost = kbase_csf_test_lost();
@@ -3407,9 +3510,11 @@ pan_kmod_kbase_csf_wait(struct pan_kmod_kbase_csf_group *g, uint64_t seq, int64_
    for (;;) {
       if (g->done_seq >= seq) {
          done = true;
-         if (slept_from)
+         if (slept_from) {
             kb_lat_add(PAN_KMOD_KBASE_LAT_CSFWAITS, PAN_KMOD_KBASE_LAT_CSFWAIT_NS, -1,
                        ks_now() - slept_from);
+            kb_woke();
+         }
          break;
       }
       if (!slept_from && debug_get_option_kbase_g2_diagnostics())

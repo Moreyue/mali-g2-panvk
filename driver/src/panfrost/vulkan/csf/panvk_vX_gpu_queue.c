@@ -1774,6 +1774,24 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      lat[PAN_KMOD_KBASE_LAT_CSFWAIT_NS] / 1e6 /
                         MAX2(lat[PAN_KMOD_KBASE_LAT_CSFWAITS], 1),
                      lat[PAN_KMOD_KBASE_LAT_POLLHITS] / secs, g2_inflight_limit);
+      {
+         const uint64_t *h = &lat[PAN_KMOD_KBASE_GAP_HIST];
+
+         /* The GPU out of work, ms per second: starved = until the next submission was handed
+          * over, of that wake = until whoever waited for the GPU ran again, after = from there on.
+          * hist: gaps below 0.1, 0.5, 2 ms and longer, count:ms. */
+         panvk_g2_trace("gapstat per_s subs=%.0f gaps=%.0f idle_ms=%.1f starved_ms=%.1f "
+                        "woke=%.0f wake_ms=%.1f after_ms=%.1f "
+                        "hist=%.0f:%.1f/%.0f:%.1f/%.0f:%.1f/%.0f:%.1f",
+                        lat[PAN_KMOD_KBASE_GAP_SUBS] / secs, lat[PAN_KMOD_KBASE_GAP_COUNT] / secs,
+                        lat[PAN_KMOD_KBASE_GAP_NS] / 1e6 / secs,
+                        lat[PAN_KMOD_KBASE_GAP_STARVED_NS] / 1e6 / secs,
+                        lat[PAN_KMOD_KBASE_GAP_WOKE] / secs,
+                        lat[PAN_KMOD_KBASE_GAP_WAKE_NS] / 1e6 / secs,
+                        lat[PAN_KMOD_KBASE_GAP_AFTER_NS] / 1e6 / secs, h[0] / secs,
+                        h[4] / 1e6 / secs, h[1] / secs, h[5] / 1e6 / secs, h[2] / secs,
+                        h[6] / 1e6 / secs, h[3] / secs, h[7] / 1e6 / secs);
+      }
       last_report = exit_ns;
       n = sig = inside = blocked = between = max_between = max_inside = 0;
       extwait = extwaits = max_extwait = 0;
