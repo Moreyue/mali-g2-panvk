@@ -532,7 +532,7 @@ Policy marker: biblioklept
 48. **exp307–exp310：查清卡比计算队列上“没说明写什么”的工作，BC 转码的屏障收窄，push set 参与 UBO 提升，`vkCmdFillBuffer` 给出写入范围；合成验证全过**（chain429、chain430；exp307 md5 `d825b3f5c49486e4123a81d89ee81b6f`，exp308 `cf457c39ff386a37fe29eff0c1f33f07`，exp309 `b4bb93c56c27126d5a3bd64f0fc39764`，exp310 `362acb298e974fcac3f71ca593694f7c`，包 `panvk-mali-g2-exp310-5a1499c-cfbd34fa.zip`）。
     - 更正 §47：诊断行 `cunk=a/b` 的第一个数是 meta 派发没给出范围（META），第二个是计算队列的命令流位置变了、却不是派发、屏障或驱动自己带范围的拷贝（OTHER）。卡比的 `cunk=0/2494` 是 OTHER，不是 BC 转码。
     - exp307（只改诊断）：每个 meta 计算入口前记一个编号（1 `vkCmdCopyMemoryKHR`，2 BC 转码，3 内存到图像，4 图像到内存，5 `vkCmdUpdateBuffer`，6 `vkCmdCopyImage`），META 按编号分 8 格，`cftrack` 行多出 `cunk_site=`。
-    - exp308（`PANVK_G2_BC_SYNC`，默认 1）：拷贝进 BC4–BC7 图像的那次拷贝本身在计算队列上时，转码前的屏障只等计算队列（计算着色器写 → 计算着色器读写），转码后不再加屏障；转码派发给出写入范围（整张图像）。理由写在代码注释里：采样这张图像的工作要经过应用自己在拷贝之后的屏障，它的源阶段（拷贝）包含转码所在的计算队列；转码前，应用在拷贝之前的屏障已经让计算队列等过之前读 plane 1 的工作。设 0 回到前后各一个全阶段屏障。
+    - exp308（`PANVK_G2_BC_SYNC`，默认 1；2026-12-21 更正：v15 原生解码 BC1–BC7，寄存器 `TEXTURE_FEATURES_0 = 0xc3ffff9e` 十个格式位全有，这条路径只在 arch 6–7 走到，对卡比和 TOTK 没有作用）：拷贝进 BC4–BC7 图像的那次拷贝本身在计算队列上时，转码前的屏障只等计算队列（计算着色器写 → 计算着色器读写），转码后不再加屏障；转码派发给出写入范围（整张图像）。理由写在代码注释里：采样这张图像的工作要经过应用自己在拷贝之后的屏障，它的源阶段（拷贝）包含转码所在的计算队列；转码前，应用在拷贝之前的屏障已经让计算队列等过之前读 plane 1 的工作。设 0 回到前后各一个全阶段屏障。
     - exp309：`g2_host_sets` 不再跳过 push set（§47 对地址追踪做过同样的修改），push set 里的 UBO 也能提升进 FAU、`textureSize` 也能走 FAU。Eden 的所有描述符都在 push set 0。
     - exp310：`vkCmdFillBuffer` 包进驱动自己的计算工作标记，写入范围记进计算队列的写入表，不再算 OTHER。另给剩下的 OTHER 按来源打标签（`cunk_tag=` 8 格：2 poly heap 初始化，3 primitives-generated 查询，4 间接内存拷贝，5 precomp 派发，6 事件，7 屏障的信号）。
     - `vulkan_vtdep` 加第五种写者 `fill`：一个慢派发，屏障，再用 `vkCmdFillBuffer` 往 X 写值；读者是 uniform、存储缓冲区和地址读（顶点缓冲、索引、间接参数这三类不适用）。

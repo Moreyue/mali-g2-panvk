@@ -20,7 +20,8 @@
  * and FSRUN_..._s<S>b<N> applies to binding N of set S only and wins when both are present):
  *   FSRUN_TEX_SIZE=WxH        size of every sampled image (default: the target size)
  *   FSRUN_TEX_FORMAT_b<N>=F   VkFormat of that image: 97 RGBA16F (default), 100 R32F, 37 RGBA8,
- *                             109 RGBA32F, 103 RG32F
+ *                             109 RGBA32F, 103 RG32F, 131-146 BC1-BC7 (random blocks; the mode
+ *                             setting does not apply, width and height must be multiples of 4)
  *   FSRUN_TEX_MODE_b<N>=M     0 smooth pattern plus noise in [0.05, 0.95] (default), 1 constant
  *                             0.5, 2 depth-like: ramp across x with steps
  *   FSRUN_UBO_b<N>=file       contents of that uniform buffer (default zero)
@@ -222,6 +223,35 @@ bytes_per_texel(VkFormat f)
    case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R32G32_SFLOAT: return 8;
    case VK_FORMAT_R32G32B32A32_SFLOAT: return 16;
    default: return 0;
+   }
+}
+
+/* Bytes per 4x4 block of the BC formats, 0 for the others. */
+static uint32_t
+bc_block_bytes(VkFormat f)
+{
+   if (f < VK_FORMAT_BC1_RGB_UNORM_BLOCK || f > VK_FORMAT_BC7_SRGB_BLOCK)
+      return 0;
+   return f <= VK_FORMAT_BC1_RGBA_SRGB_BLOCK || f == VK_FORMAT_BC4_UNORM_BLOCK || f == VK_FORMAT_BC4_SNORM_BLOCK
+             ? 8 : 16;
+}
+
+/* Random blocks, without the reserved modes of BC6H and BC7. */
+static void
+fill_bc(uint8_t *out, VkFormat f, uint32_t w, uint32_t h, uint32_t binding)
+{
+   const uint32_t bytes = bc_block_bytes(f), blocks = (w / 4) * (h / 4);
+   uint32_t n = 0x9e3779b1u * (binding + 1);
+
+   for (uint32_t b = 0; b < blocks; b++, out += bytes) {
+      for (uint32_t i = 0; i < bytes; i++) {
+         n ^= n << 13; n ^= n >> 17; n ^= n << 5;
+         out[i] = (uint8_t)(n >> 11);
+      }
+      if (f == VK_FORMAT_BC6H_UFLOAT_BLOCK || f == VK_FORMAT_BC6H_SFLOAT_BLOCK)
+         out[0] &= ~2;
+      else if (f >= VK_FORMAT_BC7_UNORM_BLOCK && !out[0])
+         out[0] = 0x40;
    }
 }
 
@@ -717,7 +747,8 @@ main(int argc, char **argv)
             const VkImageViewType vtype = cube ? (b->arrayed ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY : VK_IMAGE_VIEW_TYPE_CUBE)
                                                : (b->arrayed ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D);
             const VkImageAspectFlags aspect = b->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-            if (!bytes_per_texel(f)) { fprintf(stderr, "binding %u: format %d unsupported\n", b->binding, f); return 1; }
+            const uint32_t bc = bc_block_bytes(f);
+            if (!bytes_per_texel(f) && !bc) { fprintf(stderr, "binding %u: format %d unsupported\n", b->binding, f); return 1; }
             VkImage image;
             /* A compute shader's storage images are its targets: they get the target size. */
             const int target = compute && b->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -728,10 +759,14 @@ main(int argc, char **argv)
                       ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
                   layers, cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0, vtype, aspect);
             if (target && !out_image) { out_image = image; out_format = f; }
-            const VkDeviceSize layer_bytes = (VkDeviceSize)tw * th * bytes_per_texel(f);
+            const VkDeviceSize layer_bytes = bc ? (VkDeviceSize)(tw / 4) * (th / 4) * bc
+                                                : (VkDeviceSize)tw * th * bytes_per_texel(f);
             BUFFER(staging, texels, layer_bytes * layers, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
             uint32_t seed = b->binding + e + (only_set ? 0 : 16 * b->set);
-            fill(texels, f, tw, th, seed, mode);
+            if (bc)
+               fill_bc(texels, f, tw, th, seed);
+            else
+               fill(texels, f, tw, th, seed, mode);
             for (uint32_t l = 1; l < layers; l++)
                memcpy(texels + l * layer_bytes, texels, layer_bytes);
             VkImageMemoryBarrier to_dst = {.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
