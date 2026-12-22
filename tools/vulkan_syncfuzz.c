@@ -18,6 +18,9 @@
  * secondary command buffer; 2: so do the draws of every render pass a primary one begins.
  * SYNCFUZZ_RESET=1: events are reset by the GPU once they have been waited for, and used again after a barrier.
  * SYNCFUZZ_REPEAT=1: every other value is one of two, so that things often go back to what they were.
+ * SYNCFUZZ_DEPTH=1: passes also have a depth image, a second target or no colour at all; draws write depth or are drawn
+ * only where it is what it should be; shaders and copies read depth.
+ * SYNCFUZZ_AREA=1: the render area of some passes is no larger than their draws need.
  * Prints SYNCFUZZ_RESULT programs=<n> bad=<n>.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -42,7 +45,9 @@ typedef struct { uint8_t kind, src, dst, pos; const uint32_t *code; size_t size;
 #define TARGETS 3               /* render targets */
 #define IMAGES (TARGETS + 2)    /* the others are plain images; STORAGE_FROM and up take image stores */
 #define STORAGE_FROM 2
-#define RES (CELLS + IMAGES)
+#define DEPTHS 2                /* depth images: D24S8 and D32F */
+#define DEPTH0 (CELLS + IMAGES)
+#define RES (DEPTH0 + DEPTHS)
 #define CELL (256 * 1024)       /* what a long copy moves; the cell itself is at the end */
 #define PLACE 256
 #define SPAN 256                /* images: SPAN x SPAN with a spot every SPAN / 16 */
@@ -70,7 +75,7 @@ typedef struct { uint8_t kind, src, dst, pos; const uint32_t *code; size_t size;
    F(vkCmdSetScissor) F(vkCmdSetViewport) F(vkCmdCopyImageToBuffer) F(vkCmdBindDescriptorSets) \
    F(vkCmdDispatch) F(vkCmdDispatchIndirect) F(vkCreateQueryPool) F(vkCmdResetQueryPool) F(vkCmdCopyQueryPoolResults) \
    F(vkCmdBeginQuery) F(vkCmdEndQuery) F(vkCreateSampler) F(vkCmdCopyBufferToImage) F(vkCmdCopyImage) \
-   F(vkCmdClearColorImage) F(vkCmdExecuteCommands) F(vkCreateFence) F(vkResetFences) F(vkWaitForFences) F(vkQueueSubmit) \
+   F(vkCmdClearColorImage) F(vkCmdClearDepthStencilImage) F(vkCmdExecuteCommands) F(vkCreateFence) F(vkResetFences) F(vkWaitForFences) F(vkQueueSubmit) \
    F(vkGetBufferDeviceAddress) F(vkCreateEvent) F(vkCmdSetEvent) F(vkCmdWaitEvents) F(vkCmdResetEvent) F(vkResetEvent) \
    F(vkCmdPipelineBarrier2KHR) F(vkCmdSetEvent2KHR) F(vkCmdWaitEvents2KHR) F(vkCmdResetEvent2KHR)
 #define F(n) static PFN_##n n;
@@ -101,25 +106,31 @@ static const VkPipelineStageFlags stbit[] = {
    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT};
 #define A_READS (VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | \
-   VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT)
-#define A_WRITES (VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT)
+   VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | \
+   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT)
+#define A_WRITES (VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | \
+   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+#define A_DEPTH (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
 #define A_MR VK_ACCESS_MEMORY_READ_BIT
 #define A_MW VK_ACCESS_MEMORY_WRITE_BIT
 #define A_SH (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT)
-static const uint32_t stacc[] = {
+static uint32_t stacc[] = { /* the tests get A_DEPTH with SYNCFUZZ_DEPTH */
    VK_ACCESS_INDIRECT_COMMAND_READ_BIT, VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT, A_SH, 0, A_SH, 0,
    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, A_SH,
    VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
 
 enum { I_CS, I_PASS, I_COPY, I_BAR, I_SET, I_WAIT, I_CUT, I_RESET };
-enum { C_CELL, C_CELL_LONG, C_LOG, C_TO_IMG, C_IMG_LOG, C_IMG, C_FILL, C_UPDATE, C_QUERY, C_CLEAR, C_COUNT };
-static const char *cname[] = {"cell", "cell-long", "log", "to-image", "image-log", "image", "fill", "update", "query", "clear"};
-#define FROM_VALUE(k) ((k) == C_FILL || (k) == C_UPDATE || (k) == C_CLEAR)
+enum { C_CELL, C_CELL_LONG, C_LOG, C_TO_IMG, C_IMG_LOG, C_IMG, C_FILL, C_UPDATE, C_QUERY, C_CLEAR, C_COUNT, C_DEPTH_LOG = C_COUNT, C_DEPTH_CLEAR };
+static const char *cname[] = {"cell", "cell-long", "log", "to-image", "image-log", "image", "fill", "update", "query", "clear", "depth-log", "depth-clear"};
+#define FROM_VALUE(k) ((k) == C_FILL || (k) == C_UPDATE || (k) == C_CLEAR || (k) == C_DEPTH_CLEAR)
+#define TO_LOG(k) ((k) == C_LOG || (k) == C_IMG_LOG || (k) == C_QUERY || (k) == C_DEPTH_LOG)
+/* What a depth image holds of a value; divided by 65535. */
+#define DV(v) ((v) % 60000)
 /* where a shader reads: see common.glsl */
-enum { K_NONE, K_SSBO, K_SSBO0, K_UBO, K_UBO0, K_BDA, K_TEX, K_ATTR, K_INDEX, K_VARYING, K_IND };
+enum { K_NONE, K_SSBO, K_SSBO0, K_UBO, K_UBO0, K_BDA, K_TEX, K_ATTR, K_INDEX, K_VARYING, K_IND, K_DEPTH };
 /* A dispatch with K_IND takes its size from the cell; the shader writes down how large it is, GROUPS(value). */
 #define GROUPS(v) (1 + (v) % 5)
-static const char *kname[] = {"-", "ssbo", "ssbo0", "ubo", "ubo0", "bda", "tex", "attr", "index", "varying", "indirect"};
+static const char *kname[] = {"-", "ssbo", "ssbo0", "ubo", "ubo0", "bda", "tex", "attr", "index", "varying", "indirect", "depth"};
 
 typedef struct {
    uint8_t vsrc, fsrc;      /* at most one of them reads a resource */
@@ -127,6 +138,7 @@ typedef struct {
    uint8_t res, spot, dst;  /* resource read (and texel); cell written */
    uint8_t out;             /* spot the colour goes to */
    int8_t query;
+   uint8_t z;               /* 1 writes DV(value) as depth, 2 is only drawn where the depth is what the model has */
    uint32_t vs_iters, fs_iters, value;
 } Draw;
 typedef struct {
@@ -136,6 +148,8 @@ typedef struct {
 } Bar;
 typedef struct {
    uint8_t type, target, ndraws, kind, src, spot, dstk, dst, dspot, ev, submit; /* kind of a pass: 1 clears the target to value */
+   /* Also of a pass: src, one more than a second target; spot, 1 for no colour; dstk, 1 for depth image dst, 2 clears it to DV(value);
+    * ev, 1 for a render area just around the spots drawn to. */
    int8_t query;
    uint16_t slot;
    uint32_t iters, value;
@@ -155,9 +169,12 @@ typedef struct { bool has_w; int nr; Acc w, r[MAX_READS]; uint32_t value[SPOTS];
 typedef struct {
    Res r[RES];
    uint32_t set, waited, reset, ended; /* events, queries */
-   uint32_t log[SLOTS]; bool has_log[SLOTS];
+   uint32_t log[SLOTS]; uint8_t has_log[SLOTS]; /* 2 and up: as depth image has_log - 2 holds it */
 } Model;
 typedef struct { uint8_t res, stage, write; uint32_t access; } Use;
+#define MAX_USES (4 * MAX_DRAWS + 3)
+/* Depth is loaded by the early tests and stored by the late ones. */
+#define USE_STAGES(u) ((u)->stage == ST_LFT ? S(EFT) | S(LFT) : 1u << (u)->stage)
 
 static uint32_t
 earlier(uint32_t s)
@@ -227,10 +244,11 @@ static bool
 use_ok(const Model *m, const Use *u)
 {
    const Res *r = &m->r[u->res];
-   if (r->has_w && (!(r->w.after >> u->stage & 1) || !covers(r->w.vis[u->stage], u->access)))
-      return false;
+   const uint32_t st = USE_STAGES(u);
+   for (int s = 0; r->has_w && s < ST_COUNT; s++)
+      if ((st >> s & 1) && (!(r->w.after >> s & 1) || !covers(r->w.vis[s], u->access))) return false;
    for (int k = 0; u->write && k < r->nr; k++)
-      if (!(r->r[k].after >> u->stage & 1)) return false;
+      if (~r->r[k].after & st) return false;
    return u->write || r->nr < MAX_READS;
 }
 static void
@@ -264,7 +282,7 @@ uses(const Item *it, Use *u)
    } else if (it->type == I_COPY) {
       if (!FROM_VALUE(it->kind) && it->kind != C_QUERY)
          u[n++] = (Use){it->src, ST_XFER, 0, VK_ACCESS_TRANSFER_READ_BIT};
-      if (it->kind != C_LOG && it->kind != C_IMG_LOG && it->kind != C_QUERY)
+      if (!TO_LOG(it->kind))
          u[n++] = (Use){it->dst, ST_XFER, 1, VK_ACCESS_TRANSFER_WRITE_BIT};
    } else if (it->type == I_PASS) {
       for (int i = 0; i < it->ndraws; i++) {
@@ -274,8 +292,10 @@ uses(const Item *it, Use *u)
          if (d->vst) u[n++] = (Use){d->dst, ST_VS, 1, VK_ACCESS_SHADER_WRITE_BIT};
          if (d->fst) u[n++] = (Use){d->dst, ST_FS, 1, VK_ACCESS_SHADER_WRITE_BIT};
       }
-      u[n++] = (Use){CELLS + it->target, ST_COL, 1,
-                     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT};
+      const uint32_t color = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+      if (!it->spot) u[n++] = (Use){CELLS + it->target, ST_COL, 1, color};
+      if (it->src) u[n++] = (Use){CELLS + it->src - 1, ST_COL, 1, color};
+      if (it->dstk) u[n++] = (Use){it->dst, ST_LFT, 1, A_DEPTH};
    }
    for (int i = 0; i < n; i++)
       for (int j = 0; j < i; j++)
@@ -283,11 +303,24 @@ uses(const Item *it, Use *u)
    return n;
 }
 
+/* The render area of a pass, in steps of the grid the spots are on: x, y and how many. */
+static void
+area(const Item *it, int *a)
+{
+   int x0 = 0, y0 = 0, x1 = 15, y1 = 15;
+   for (int i = 0; it->ev && i < it->ndraws; i++) {
+      const int x = it->d[i].out % 16, y = it->d[i].out / 16;
+      x0 = i && x0 < x ? x0 : x; x1 = i && x1 > x ? x1 : x;
+      y0 = i && y0 < y ? y0 : y; y1 = i && y1 > y ? y1 : y;
+   }
+   a[0] = x0; a[1] = y0; a[2] = x1 - x0 + 1; a[3] = y1 - y0 + 1;
+}
+
 /* Runs one item through the model; false if it is not allowed there. */
 static bool
 model_item(Model *m, const Item *it)
 {
-   Use u[4 * MAX_DRAWS + 1];
+   Use u[MAX_USES];
    if (it->type == I_BAR) {
       if (it->b.src == S_ALL && it->b.dst == S_ALL) m->reset = 0;
       model_barrier(m, &it->b, -1, false);
@@ -327,22 +360,32 @@ model_item(Model *m, const Item *it)
       else return false;
 
    if (it->type == I_CS) {
-      if (it->kind) { m->log[it->slot] = m->r[it->src].value[it->src < CELLS ? 0 : it->spot]; m->has_log[it->slot] = true; }
+      if (it->kind) { m->log[it->slot] = m->r[it->src].value[it->src < CELLS ? 0 : it->spot]; m->has_log[it->slot] = 1; }
       if (it->kind == K_IND) m->log[it->slot] = GROUPS(m->log[it->slot]);
       if (it->dstk) m->r[it->dst].value[it->dstk == 1 ? 0 : it->dspot] = it->value;
    } else if (it->type == I_COPY) {
       uint32_t v = FROM_VALUE(it->kind) ? it->value : it->kind == C_QUERY ? 1 :
                    m->r[it->src].value[it->src < CELLS ? 0 : it->spot];
-      if (it->kind == C_LOG || it->kind == C_IMG_LOG || it->kind == C_QUERY) { m->log[it->slot] = v; m->has_log[it->slot] = true; }
+      if (TO_LOG(it->kind)) { m->log[it->slot] = v; m->has_log[it->slot] = it->kind == C_DEPTH_LOG ? 2 + it->src - DEPTH0 : 1; }
+      else if (it->kind == C_DEPTH_CLEAR) for (int s = 0; s < SPOTS; s++) m->r[it->dst].value[s] = DV(v);
       else if (it->kind == C_CLEAR) for (int s = 0; s < SPOTS; s++) m->r[it->dst].value[s] = v;
       else m->r[it->dst].value[it->dst < CELLS ? 0 : it->dspot] = v;
    } else {
-      for (int s = 0; it->kind && s < SPOTS; s++) m->r[CELLS + it->target].value[s] = it->value;
+      uint32_t *to[2] = {it->spot ? NULL : m->r[CELLS + it->target].value, it->src ? m->r[CELLS + it->src - 1].value : NULL};
+      uint32_t *depth = it->dstk ? m->r[it->dst].value : NULL;
+      int a[4];
+      area(it, a);
+      for (int s = 0; s < SPOTS; s++) {
+         if ((unsigned)(s % 16 - a[0]) >= (unsigned)a[2] || (unsigned)(s / 16 - a[1]) >= (unsigned)a[3]) continue;
+         for (int c = 0; it->kind && c < 2; c++) if (to[c]) to[c][s] = it->value;
+         if (it->dstk == 2) depth[s] = DV(it->value);
+      }
       for (int i = 0; i < it->ndraws; i++) {
          const Draw *d = &it->d[i];
          uint32_t v = d->value;
          if (d->vsrc || (d->fsrc && d->fsrc != K_VARYING)) v = m->r[d->res].value[d->res < CELLS ? 0 : d->spot];
-         m->r[CELLS + it->target].value[d->out] = v;
+         for (int c = 0; c < 2; c++) if (to[c]) to[c][d->out] = v;
+         if (d->z == 1) depth[d->out] = DV(d->value);
          if (d->vst || d->fst) m->r[d->dst].value[0] = d->value;
          if (d->query >= 0) m->ended |= 1u << d->query;
       }
@@ -352,8 +395,8 @@ model_item(Model *m, const Item *it)
 
 /* ---- making programs ---- */
 static uint32_t serial = 1000;
-static bool reset, repeat;
-static struct { Item it[MAX_ITEMS]; int n, max; Model m; int events, queries; uint32_t next_spot[IMAGES], last_spot[IMAGES], last_target; } g;
+static bool reset, repeat, depths, areas;
+static struct { Item it[MAX_ITEMS]; int n, max; Model m; int events, queries; uint32_t next_spot[IMAGES + DEPTHS], last_spot[IMAGES + DEPTHS], last_target, last_depth; } g;
 static Model scratch;
 static bool no_vst; /* the driver has no stores in vertex shaders */
 
@@ -399,7 +442,8 @@ bar_form(Bar *b, bool event)
    b->legacy = CHANCE(60);
    b->ends = CHANCE(50);
    if (event || CHANCE(75)) return;
-   b->res = rnd(1u << RES) | rnd(1u << RES);
+   const uint32_t n = depths ? RES : DEPTH0;
+   b->res = rnd(1u << n) | rnd(1u << n);
 }
 static bool
 satisfied(const Model *m, const Use *u, int n)
@@ -412,7 +456,7 @@ satisfied(const Model *m, const Use *u, int n)
 static void
 synchronize(const Item *it)
 {
-   Use u[4 * MAX_DRAWS + 1];
+   Use u[MAX_USES];
    const int n = uses(it, u);
 
    if (satisfied(&g.m, u, n)) return;
@@ -434,10 +478,10 @@ synchronize(const Item *it)
       for (int i = 0; i < n; i++) {
          const Res *r = &g.m.r[u[i].res];
          if (use_ok(&g.m, &u[i])) continue;
-         dst |= 1u << u[i].stage; da |= u[i].access;
+         dst |= USE_STAGES(&u[i]); da |= u[i].access;
          for (int k = r->has_w ? -1 : 0; k < (u[i].write ? r->nr : 0); k++) {
             const Acc *a = k < 0 ? &r->w : &r->r[k];
-            if (k >= 0 && (a->after >> u[i].stage & 1)) continue;
+            if (k >= 0 && !(~a->after & USE_STAGES(&u[i]))) continue;
             /* Through what already comes after it, or straight from it. */
             uint32_t via = a->after;
             if (via && CHANCE(60)) {
@@ -499,6 +543,11 @@ read_res(int kind, uint8_t *spot, int not_img)
       *spot = read_spot(i);
       return CELLS + i;
    }
+   if (kind == K_DEPTH) {
+      const int i = CHANCE(60) ? (int)g.last_depth : (int)rnd(DEPTHS);
+      *spot = read_spot(IMAGES + i);
+      return DEPTH0 + i;
+   }
    return rnd(kind == K_INDEX || kind == K_IND ? CELLS - 2 : CELLS);
 }
 
@@ -521,6 +570,7 @@ make_op(Item *it, int slot)
       it->dstk = rnd(3);
       it->kind = it->dstk && CHANCE(50) ? K_NONE : K_SSBO + rnd(K_TEX);
       if (it->kind && CHANCE(15)) it->kind = K_IND;
+      if (depths && it->kind && CHANCE(20)) it->kind = K_DEPTH;
       if (it->kind) it->src = read_res(it->kind, &it->spot, -1);
       if (it->dstk == 1) it->dst = rnd(CELLS);
       if (it->dstk == 2) { const int i = STORAGE_FROM + rnd(IMAGES - STORAGE_FROM); it->dst = CELLS + i; it->dspot = rnd(SHARED); }
@@ -528,6 +578,7 @@ make_op(Item *it, int slot)
       it->type = I_COPY;
       it->kind = rnd(C_COUNT);
       if (CHANCE(30)) it->kind = rnd(2);
+      if (depths && CHANCE(15)) it->kind = CHANCE(60) ? C_DEPTH_LOG : C_DEPTH_CLEAR;
       const int si = rnd(IMAGES), di = rnd(IMAGES);
       switch (it->kind) {
       case C_CELL: case C_CELL_LONG: it->src = rnd(CELLS - 2); it->dst = rnd(CELLS); break;
@@ -538,6 +589,8 @@ make_op(Item *it, int slot)
       case C_FILL: it->dst = CELLS - 2 + rnd(2); break;
       case C_UPDATE: it->dst = rnd(CELLS); break;
       case C_CLEAR: it->dst = CELLS + (CHANCE(60) ? g.last_target : (uint32_t)di); break;
+      case C_DEPTH_LOG: it->src = read_res(K_DEPTH, &it->spot, -1); break;
+      case C_DEPTH_CLEAR: it->dst = DEPTH0 + rnd(DEPTHS); break;
       case C_QUERY: if (!g.queries) return false; it->query = rnd(g.queries); if (CHANCE(60)) it->query = g.queries - 1; break;
       }
    } else {
@@ -545,6 +598,13 @@ make_op(Item *it, int slot)
       it->target = CHANCE(65) ? g.last_target : rnd(TARGETS);
       it->ndraws = CHANCE(60) ? 1 : 2 + rnd(MAX_DRAWS - 1);
       it->kind = CHANCE(12);
+      if (depths && CHANCE(65)) {
+         it->dst = DEPTH0 + (CHANCE(70) ? g.last_depth : rnd(DEPTHS));
+         it->dstk = CHANCE(25) ? 2 : 1;
+         it->spot = CHANCE(25);
+         if (it->spot) it->kind = 0;
+      }
+      if (depths && !it->spot && CHANCE(25)) it->src = 1 + (it->target + 1 + rnd(TARGETS - 1)) % TARGETS;
       for (int i = 0; i < it->ndraws; i++) {
          Draw *d = &it->d[i];
          d->query = -1;
@@ -556,9 +616,11 @@ make_op(Item *it, int slot)
             if (d->vsrc == K_VARYING) d->vsrc = K_IND;
             d->fsrc = K_VARYING;
             d->pos = CHANCE(40);
+            if (depths && CHANCE(15)) d->vsrc = K_DEPTH;
             d->res = read_res(d->vsrc, &d->spot, it->target);
          } else if (q < 75) {
             d->fsrc = K_SSBO + rnd(K_TEX);
+            if (depths && CHANCE(30)) d->fsrc = K_DEPTH;
             d->res = read_res(d->fsrc, &d->spot, it->target);
          }
          if (CHANCE(q < 75 ? 15 : 60)) {
@@ -566,16 +628,21 @@ make_op(Item *it, int slot)
             if (CHANCE(50) && !no_vst) d->vst = 1; else d->fst = 1;
          }
          d->out = d->vsrc || d->fsrc || CHANCE(30) ? 255 : rnd(SHARED);
+         if (it->dstk) { const uint32_t z = rnd(100); d->z = it->spot || z < 45 ? 1 : z < 80 ? 2 : 0; }
       }
-      Use u[4 * MAX_DRAWS + 1];
+      Use u[MAX_USES];
       if (uses(it, u) < 0) return false;
       for (int i = 0; i < it->ndraws; i++) {
-         if (it->d[i].out == 255) it->d[i].out = new_spot(it->target);
+         if (it->d[i].out == 255) it->d[i].out = new_spot(it->spot ? IMAGES + it->dst - DEPTH0 : it->target);
+         if (it->dstk) g.last_spot[IMAGES + it->dst - DEPTH0] = it->d[i].out;
+         if (it->src) g.last_spot[it->src - 1] = it->d[i].out;
          if (g.queries < QUERIES && CHANCE(12)) it->d[i].query = g.queries++;
       }
-      g.last_target = it->target;
+      if (areas) it->ev = CHANCE(45);
+      if (!it->spot) g.last_target = it->target;
+      if (it->dstk) g.last_depth = it->dst - DEPTH0;
    }
-   Use u[4 * MAX_DRAWS + 1];
+   Use u[MAX_USES];
    return uses(it, u) >= 0;
 }
 
@@ -592,7 +659,7 @@ generate(uint32_t seed, int items)
 {
    rng = (uint64_t)seed * 0x2545f4914f6cdd1dull + 12345;
    memset(&g, 0, sizeof(g));
-   for (int i = 0; i < IMAGES; i++) { g.next_spot[i] = SHARED; }
+   for (int i = 0; i < IMAGES + DEPTHS; i++) { g.next_spot[i] = SHARED; }
    model_init(&g.m, 1);
    while (g.n < items) {
       Item it;
@@ -600,10 +667,10 @@ generate(uint32_t seed, int items)
       synchronize(&it);
       it.slot = g.n * (MAX_DRAWS + 1);
       emit(&it);
-      Use u[4 * MAX_DRAWS + 1];
+      Use u[MAX_USES];
       const int n = uses(&it, u);
       uint32_t st = 0, ac = 0;
-      for (int i = 0; i < n; i++) { st |= 1u << u[i].stage; ac |= u[i].access & A_WRITES; }
+      for (int i = 0; i < n; i++) { st |= USE_STAGES(&u[i]); ac |= u[i].access & A_WRITES; }
       const uint32_t p = rnd(100);
       if (p < 45) {
          Item b = {.type = p < 30 ? I_BAR : I_SET};
@@ -661,6 +728,7 @@ static void
 print_res(int r, int spot)
 {
    if (r < CELLS) printf("cell%d", r);
+   else if (r >= DEPTH0) printf("depth%d[%d]", r - DEPTH0, spot);
    else printf("%s%d[%d]", r - CELLS < TARGETS ? "target" : "image", r - CELLS, spot);
 }
 static void
@@ -679,12 +747,17 @@ print_program(const Item *its, int n)
          printf("copy %s", cname[it->kind]);
          if (it->kind == C_QUERY) printf(" %d", it->query);
          else if (!FROM_VALUE(it->kind)) { printf(" "); print_res(it->src, it->spot); }
-         if (it->kind == C_LOG || it->kind == C_IMG_LOG || it->kind == C_QUERY) printf(" to log %u", it->slot);
+         if (TO_LOG(it->kind)) printf(" to log %u", it->slot);
          else { printf(" to "); print_res(it->dst, it->dspot); if (FROM_VALUE(it->kind)) printf(" = %u", it->value); }
          break;
       case I_PASS:
-         printf("pass target%d", it->target);
+         printf("pass");
+         if (!it->spot) printf(" target%d", it->target);
+         if (it->src) printf(" target%d", it->src - 1);
          if (it->kind) printf(" cleared to %u", it->value);
+         if (it->dstk) printf(" depth%d", it->dst - DEPTH0);
+         if (it->dstk == 2) printf(" cleared to %u", DV(it->value));
+         if (it->ev) printf(" (small area)");
          for (int k = 0; k < it->ndraws; k++) {
             const Draw *d = &it->d[k];
             printf("%s draw", k ? ";" : ":");
@@ -693,6 +766,7 @@ print_program(const Item *its, int n)
             if (d->vst || d->fst) printf(" %s(slow=%u) writes cell%d = %u", d->vst ? "VS" : "FS", d->vst ? d->vs_iters : d->fs_iters, d->dst, d->value);
             printf(" out[%d]", d->out);
             if (!d->vsrc && !d->fsrc) printf(" = %u (slow=%u)", d->value, d->fs_iters);
+            if (d->z) printf(d->z == 1 ? " depth = %u" : " where the depth is right", DV(d->value));
             if (d->query >= 0) printf(" query %d", d->query);
          }
          break;
@@ -715,7 +789,7 @@ print_program(const Item *its, int n)
 static VkDevice device;
 static VkQueue queue;
 static VkPhysicalDeviceMemoryProperties mp;
-static VkRenderPass render_pass, clear_pass;
+static VkRenderPass passes[3][1 + DEPTHS][2][2]; /* colours, depth image, whether they are cleared */
 static VkPipelineLayout layout;
 static VkCommandPool cpool;
 static VkCommandBuffer cmds[MAX_ITEMS + 2];
@@ -731,10 +805,13 @@ static PFN_vkCmdPushDescriptorSetKHR push_set;
 static VkBuffer cellbuf[2], idle, logs, readback;
 static VkDeviceAddress celladdr[2];
 static uint32_t *log_map, *read_map;
-static VkImage images[IMAGES], idle_image;
-static VkImageView views[IMAGES], idle_view;
-static VkFramebuffer fbs[TARGETS];
-static VkPipeline graphics_pipes[2 * 9 * 2][2 * 10], compute_pipes[(K_IND + 1) * 3];
+static VkImage images[IMAGES + DEPTHS], idle_image;
+static VkImageView views[IMAGES + DEPTHS], depth_views[DEPTHS], idle_view; /* of depth images: to read, and as attachments */
+static VkFramebuffer fbs[TARGETS + 1][TARGETS + 1][1 + DEPTHS];
+static VkPipeline graphics_pipes[2 * 10 * 2][2 * (K_DEPTH + 1)][3][1 + DEPTHS][3], compute_pipes[(K_DEPTH + 1) * 3];
+static const VkFormat depth_format[DEPTHS] = {VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT};
+#define DEPTH_ASPECTS(i) (VK_IMAGE_ASPECT_DEPTH_BIT | ((i) ? 0 : VK_IMAGE_ASPECT_STENCIL_BIT))
+#define ASPECTS(i) ((i) < IMAGES ? VK_IMAGE_ASPECT_COLOR_BIT : DEPTH_ASPECTS((i) - IMAGES)) /* of images[i] */
 
 static uint64_t cell_base(int c) { return (uint64_t)(c / 2) * CELL; }
 static uint64_t cell_at(int c) { return cell_base(c) + CELL - PLACE; }
@@ -789,6 +866,80 @@ image(uint32_t span, VkImageUsageFlags usage, VkImageView *view)
    return im;
 }
 
+static VkImage
+depth_image(int i, VkImageView *read, VkImageView *attach)
+{
+   VkImageCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+      .format = depth_format[i], .extent = {SPAN, SPAN, 1}, .mipLevels = 1, .arrayLayers = 1,
+      .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+      .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+   VkMemoryRequirements mr;
+   VkImage im;
+   CHECK(vkCreateImage(device, &ici, NULL, &im));
+   vkGetImageMemoryRequirements(device, im, &mr);
+   CHECK(vkBindImageMemory(device, im, memory(&mr, false, false), 0));
+   VkImageViewCreateInfo vci = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = im,
+      .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = depth_format[i],
+      .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1}};
+   CHECK(vkCreateImageView(device, &vci, NULL, read));
+   vci.subresourceRange.aspectMask = DEPTH_ASPECTS(i);
+   CHECK(vkCreateImageView(device, &vci, NULL, attach));
+   return im;
+}
+
+/* A copy of depth image i as a value. */
+static uint32_t
+undepth(int i, uint32_t raw)
+{
+   float f;
+   memcpy(&f, &raw, 4);
+   const double d = i ? f : (raw & 0xffffff) / 16777215.0;
+   return (uint32_t)(d * 65535.0 + 0.5);
+}
+
+static VkRenderPass
+pass_of(int colours, int depth, bool clear, bool depth_clear)
+{
+   VkRenderPass *p = &passes[colours][depth][clear][depth_clear];
+   if (*p) return *p;
+   VkAttachmentDescription att[3];
+   const VkAttachmentReference ref[3] = {{0, VK_IMAGE_LAYOUT_GENERAL}, {1, VK_IMAGE_LAYOUT_GENERAL}, {colours, VK_IMAGE_LAYOUT_GENERAL}};
+   for (int i = 0; i < colours + (depth > 0); i++) {
+      const VkAttachmentLoadOp load = (i < colours ? clear : depth_clear) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+      const bool stencil = i == colours && depth == 1;
+      att[i] = (VkAttachmentDescription){.format = i < colours ? VK_FORMAT_R32_UINT : depth_format[depth - 1],
+         .samples = VK_SAMPLE_COUNT_1_BIT, .loadOp = load, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+         .stencilLoadOp = stencil ? load : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+         .stencilStoreOp = stencil ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE,
+         .initialLayout = VK_IMAGE_LAYOUT_GENERAL, .finalLayout = VK_IMAGE_LAYOUT_GENERAL};
+   }
+   VkSubpassDescription sub = {.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = colours,
+      .pColorAttachments = ref, .pDepthStencilAttachment = depth ? &ref[2] : NULL};
+   VkRenderPassCreateInfo rpi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = colours + (depth > 0),
+      .pAttachments = att, .subpassCount = 1, .pSubpasses = &sub};
+   CHECK(vkCreateRenderPass(device, &rpi, NULL, p));
+   return *p;
+}
+#define COLOURS(it) (((it)->spot ? 0 : 1) + ((it)->src ? 1 : 0))
+#define DEPTH_OF(it) ((it)->dstk ? 1 + (it)->dst - DEPTH0 : 0)
+static VkFramebuffer
+fb_of(const Item *it)
+{
+   VkFramebuffer *f = &fbs[it->spot ? 0 : 1 + it->target][it->src][DEPTH_OF(it)];
+   if (*f) return *f;
+   VkImageView v[3];
+   uint32_t n = 0;
+   if (!it->spot) v[n++] = views[it->target];
+   if (it->src) v[n++] = views[it->src - 1];
+   if (it->dstk) v[n++] = depth_views[it->dst - DEPTH0];
+   VkFramebufferCreateInfo fci = {.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+      .renderPass = pass_of(COLOURS(it), DEPTH_OF(it), false, false),
+      .attachmentCount = n, .pAttachments = v, .width = SPAN, .height = SPAN, .layers = 1};
+   CHECK(vkCreateFramebuffer(device, &fci, NULL, f));
+   return *f;
+}
+
 static VkShaderModule
 module(int kind, int src, int dst, int pos)
 {
@@ -818,16 +969,16 @@ compute_pipe(int src, int dst)
    return *p;
 }
 static VkPipeline
-graphics_pipe(const Draw *d)
+graphics_pipe(const Draw *d, int colours, int depth)
 {
-   const int vk = d->vsrc == K_IND ? K_INDEX : d->vsrc;
-   VkPipeline *p = &graphics_pipes[vk * 4 + d->vst * 2 + d->pos][d->fsrc * 2 + d->fst];
+   const int vk = d->vsrc == K_IND ? K_INDEX : d->vsrc, vi_ = vk == K_DEPTH ? K_VARYING : vk;
+   VkPipeline *p = &graphics_pipes[vi_ * 4 + d->vst * 2 + d->pos][d->fsrc * 2 + d->fst][colours][depth][d->z];
    if (*p) return *p;
    VkPipelineShaderStageCreateInfo stages[2] = {
       {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
        .module = module(1, vk, d->vst, d->pos), .pName = "main"},
       {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-       .module = module(2, d->fsrc, d->fst, 0), .pName = "main"}};
+       .module = module(2, d->fsrc, d->fst, colours == 2), .pName = "main"}};
    const uint32_t vb = vk == K_ATTR;
    VkVertexInputBindingDescription vbd = {0, 4, VK_VERTEX_INPUT_RATE_INSTANCE};
    VkVertexInputAttributeDescription vad = {0, 0, VK_FORMAT_R32_UINT, 0};
@@ -842,34 +993,38 @@ graphics_pipe(const Draw *d)
       .polygonMode = VK_POLYGON_MODE_FILL, .lineWidth = 1.0f};
    VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
       .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
-   VkPipelineColorBlendAttachmentState ba = {.colorWriteMask = 0xf};
+   VkPipelineDepthStencilStateCreateInfo zs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+      .depthTestEnable = d->z != 0, .depthWriteEnable = d->z == 1,
+      .depthCompareOp = d->z == 2 ? VK_COMPARE_OP_EQUAL : VK_COMPARE_OP_ALWAYS};
+   VkPipelineColorBlendAttachmentState ba[2] = {{.colorWriteMask = 0xf}, {.colorWriteMask = 0xf}};
    VkPipelineColorBlendStateCreateInfo cb = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-      .attachmentCount = 1, .pAttachments = &ba};
+      .attachmentCount = colours, .pAttachments = ba};
    VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
    VkPipelineDynamicStateCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
       .dynamicStateCount = 2, .pDynamicStates = dyn};
    VkGraphicsPipelineCreateInfo gpi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
       .stageCount = 2, .pStages = stages, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
       .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms, .pColorBlendState = &cb,
-      .pDynamicState = &ds, .layout = layout, .renderPass = render_pass};
+      .pDepthStencilState = depth ? &zs : NULL,
+      .pDynamicState = &ds, .layout = layout, .renderPass = pass_of(colours, depth, false, false)};
    CHECK(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gpi, NULL, p));
    return *p;
 }
 
-typedef struct { uint32_t value, vs_iters, iters, magic, expect, slot; int32_t from[2], to[2]; uint32_t addr[2]; } Push;
+typedef struct { uint32_t value, vs_iters, iters, magic, expect, slot; int32_t from[2], to[2]; uint32_t addr[2]; float z; } Push;
 
 /* Descriptors and push constants of one dispatch or draw. What it does not use points at something idle. */
 static void
 bind(VkCommandBuffer cmd, VkPipelineBindPoint point, VkDescriptorSet set, int kind, int res, int store_cell, int store_image, Push *pc)
 {
-   const bool cell = kind != K_NONE && kind != K_VARYING && kind != K_TEX;
+   const bool cell = kind != K_NONE && kind != K_VARYING && kind != K_TEX && kind != K_DEPTH;
    const bool ubo = kind == K_UBO || kind == K_UBO0, ssbo = kind == K_SSBO || kind == K_SSBO0;
    VkDescriptorBufferInfo bi[4] = {{idle, 0, 64}, {idle, 0, 64}, {idle, 0, 64}, {logs, 0, VK_WHOLE_SIZE}};
    VkDescriptorImageInfo ii[2] = {{sampler, idle_view, VK_IMAGE_LAYOUT_GENERAL}, {sampler, idle_view, VK_IMAGE_LAYOUT_GENERAL}};
    if (ssbo) bi[0] = (VkDescriptorBufferInfo){cellbuf[res & 1], cell_at(res), 64};
    if (ubo) bi[1] = (VkDescriptorBufferInfo){cellbuf[res & 1], cell_at(res), 64};
    if (store_cell >= 0) bi[2] = (VkDescriptorBufferInfo){cellbuf[store_cell & 1], cell_at(store_cell), 64};
-   if (kind == K_TEX) ii[0].imageView = views[res - CELLS];
+   if (kind == K_TEX || kind == K_DEPTH) ii[0].imageView = views[res - CELLS];
    if (store_image >= 0) ii[1].imageView = views[store_image];
    if (cell) {
       const VkDeviceAddress a = celladdr[res & 1] + cell_at(res);
@@ -911,11 +1066,11 @@ record_barrier(VkCommandBuffer cmd, const Bar *b, int type, VkEvent ev)
    VkMemoryBarrier2 m2 = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = src, .srcAccessMask = b->sa,
       .dstStageMask = dst, .dstAccessMask = b->da};
    VkBufferMemoryBarrier bb[CELLS]; VkBufferMemoryBarrier2 bb2[CELLS];
-   VkImageMemoryBarrier ib[IMAGES]; VkImageMemoryBarrier2 ib2[IMAGES];
+   VkImageMemoryBarrier ib[IMAGES + DEPTHS]; VkImageMemoryBarrier2 ib2[IMAGES + DEPTHS];
    uint32_t nm = !b->res && (b->sa || b->da), nb = 0, ni = 0;
    for (int i = 0; i < RES; i++) {
       if (!(b->res >> i & 1)) continue;
-      const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      const VkImageSubresourceRange all = {ASPECTS(i - CELLS), 0, 1, 0, 1};
       if (i < CELLS) {
          bb[nb] = (VkBufferMemoryBarrier){VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, NULL, b->sa, b->da,
             VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, cellbuf[i & 1], cell_base(i), CELL};
@@ -979,8 +1134,9 @@ record_copy(VkCommandBuffer cmd, const Item *it)
       VkBufferImageCopy r = {.bufferOffset = cell_at(it->src) + 32, .imageSubresource = sub, .imageOffset = to, .imageExtent = one};
       vkCmdCopyBufferToImage(cmd, cellbuf[it->src & 1], images[it->dst - CELLS], ly, 1, &r);
       break; }
-   case C_IMG_LOG: {
-      VkBufferImageCopy r = {.bufferOffset = it->slot * 4, .imageSubresource = sub, .imageOffset = from, .imageExtent = one};
+   case C_IMG_LOG: case C_DEPTH_LOG: {
+      VkBufferImageCopy r = {.bufferOffset = it->slot * 4,
+         .imageSubresource = {it->kind == C_IMG_LOG ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1}, .imageOffset = from, .imageExtent = one};
       vkCmdCopyImageToBuffer(cmd, images[it->src - CELLS], ly, logs, 1, &r);
       break; }
    case C_IMG: {
@@ -993,6 +1149,11 @@ record_copy(VkCommandBuffer cmd, const Item *it)
       const VkClearColorValue c = {.uint32 = {it->value}};
       const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
       vkCmdClearColorImage(cmd, images[it->dst - CELLS], ly, &c, 1, &all);
+      break; }
+   case C_DEPTH_CLEAR: {
+      const VkClearDepthStencilValue c = {DV(it->value) / 65535.0f, 0};
+      const VkImageSubresourceRange all = {ASPECTS(it->dst - CELLS), 0, 1, 0, 1};
+      vkCmdClearDepthStencilImage(cmd, images[it->dst - CELLS], ly, &c, 1, &all);
       break; }
    case C_QUERY:
       vkCmdCopyQueryPoolResults(cmd, queries, it->query, 1, logs, it->slot * 4, 4, VK_QUERY_RESULT_WAIT_BIT);
@@ -1007,8 +1168,8 @@ second_begin(const Item *pass)
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, .pInheritanceInfo = &ii};
    if (pass) {
       bi.flags |= VK_COMMAND_BUFFER_USAGE_RENDER_PASS_CONTINUE_BIT;
-      ii.renderPass = pass->kind ? clear_pass : render_pass;
-      ii.framebuffer = fbs[pass->target];
+      ii.renderPass = pass_of(COLOURS(pass), DEPTH_OF(pass), pass->kind, pass->dstk == 2);
+      ii.framebuffer = fb_of(pass);
    }
    CHECK(vkBeginCommandBuffer(seconds[nseconds], &bi));
    return seconds[nseconds++];
@@ -1022,9 +1183,19 @@ second_end(VkCommandBuffer primary, VkCommandBuffer cmd)
 static void
 record_pass(VkCommandBuffer cmd, const Item *it, const Model *m, VkDescriptorSet *set, bool apart)
 {
-   const VkClearValue clear = {.color.uint32 = {it->value}};
-   VkRenderPassBeginInfo rbi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = it->kind ? clear_pass : render_pass,
-      .framebuffer = fbs[it->target], .renderArea = {{0, 0}, {SPAN, SPAN}}, .clearValueCount = it->kind, .pClearValues = &clear};
+   const int colours = COLOURS(it), depth = DEPTH_OF(it);
+   VkClearValue clear[3];
+   int a[4];
+   area(it, a);
+   const int step = SPAN / 16;
+   for (int i = 0; i < 3; i++) {
+      if (i < colours) clear[i] = (VkClearValue){.color.uint32 = {it->value}};
+      else clear[i] = (VkClearValue){.depthStencil = {DV(it->value) / 65535.0f, 0}};
+   }
+   VkRenderPassBeginInfo rbi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+      .renderPass = pass_of(colours, depth, it->kind, it->dstk == 2), .framebuffer = fb_of(it),
+      .renderArea = {{a[0] * step, a[1] * step}, {a[2] * step, a[3] * step}}, .clearValueCount = it->dstk == 2 ? colours + 1 : it->kind ? colours : 0,
+      .pClearValues = clear};
    const VkCommandBuffer outer = cmd;
    vkCmdBeginRenderPass(cmd, &rbi, apart ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
    if (apart) cmd = second_begin(it);
@@ -1036,11 +1207,17 @@ record_pass(VkCommandBuffer cmd, const Item *it, const Model *m, VkDescriptorSet
       Push pc = {.magic = MAGIC, .value = d->value, .vs_iters = d->vs_iters, .iters = d->fs_iters,
                  .expect = vread ? m->r[d->res].value[d->res < CELLS ? 0 : d->spot] : 0,
                  .from = {spot_x(d->spot), spot_y(d->spot)}};
+      uint32_t at = DV(d->value);
+      if (d->z == 2) {
+         at = it->dstk == 2 ? DV(it->value) : m->r[it->dst].value[d->out];
+         for (int k = 0; k < i; k++) if (it->d[k].z == 1 && it->d[k].out == d->out) at = DV(it->d[k].value);
+      }
+      if (d->z) pc.z = at / 65535.0f;
       VkViewport vp = {spot_x(d->out), spot_y(d->out), 1, 1, 0, 1};
       VkRect2D sc = {{spot_x(d->out), spot_y(d->out)}, {1, 1}};
       vkCmdSetViewport(cmd, 0, 1, &vp);
       vkCmdSetScissor(cmd, 0, 1, &sc);
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipe(d));
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, graphics_pipe(d, colours, depth));
       bind(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, set[i], kind, d->res, d->vst || d->fst ? d->dst : -1, -1, &pc);
       if (d->query >= 0) vkCmdBeginQuery(cmd, queries, d->query, 0);
       const VkBuffer b = cellbuf[d->res & 1];
@@ -1097,6 +1274,11 @@ run(const Item *its, int n, bool tell)
       VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
       vkCmdClearColorImage(cmd, images[i], VK_IMAGE_LAYOUT_GENERAL, &c, 1, &all);
    }
+   for (int i = IMAGES; depths && i < IMAGES + DEPTHS; i++) {
+      const VkClearDepthStencilValue c = {(1 + CELLS) / 65535.0f, 0};
+      VkImageSubresourceRange all = {ASPECTS(i), 0, 1, 0, 1};
+      vkCmdClearDepthStencilImage(cmd, images[i], VK_IMAGE_LAYOUT_GENERAL, &c, 1, &all);
+   }
    full_barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, A_MR | A_MW);
    CHECK(vkEndCommandBuffer(cmd));
    cmd = cmds[++cur];
@@ -1150,9 +1332,9 @@ run(const Item *its, int n, bool tell)
       VkBufferCopy r = {cell_at(i) + 32, i * 4, 4};
       vkCmdCopyBuffer(cmd, cellbuf[i & 1], readback, 1, &r);
    }
-   for (int i = 0; i < IMAGES; i++) {
+   for (int i = 0; i < (depths ? IMAGES + DEPTHS : IMAGES); i++) {
       VkBufferImageCopy r = {.bufferOffset = 256 + (uint64_t)i * SPAN * SPAN * 4,
-         .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {SPAN, SPAN, 1}};
+         .imageSubresource = {ASPECTS(i) & ~VK_IMAGE_ASPECT_STENCIL_BIT, 0, 0, 1}, .imageExtent = {SPAN, SPAN, 1}};
       vkCmdCopyImageToBuffer(cmd, images[i], VK_IMAGE_LAYOUT_GENERAL, readback, 1, &r);
    }
    full_barrier(cmd, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
@@ -1164,16 +1346,17 @@ run(const Item *its, int n, bool tell)
 
    int bad = 0;
    for (int i = 0; i < SLOTS; i++) {
-      const uint32_t got = log_map[i];
+      const uint32_t got = m.has_log[i] > 1 ? undepth(m.has_log[i] - 2, log_map[i]) : log_map[i];
       if (!m.has_log[i] || got == m.log[i]) continue;
       /* The only value of 1 to be read is what a query without VK_QUERY_CONTROL_PRECISE_BIT gives, or cell 0 untouched. */
       if (m.log[i] == 1 && got && got < 1 + CELLS) continue;
       if (tell && bad < 8) printf("  log %d: got %u, want %u\n", i, got, m.log[i]);
       bad++;
    }
-   for (int i = 0; i < RES; i++) {
+   for (int i = 0; i < (depths ? RES : DEPTH0); i++) {
       for (int s = 0; s < (i < CELLS ? 1 : SPOTS); s++) {
-         const uint32_t got = i < CELLS ? read_map[i] : read_map[64 + (i - CELLS) * SPAN * SPAN + spot_y(s) * SPAN + spot_x(s)];
+         uint32_t got = i < CELLS ? read_map[i] : read_map[64 + (i - CELLS) * SPAN * SPAN + spot_y(s) * SPAN + spot_x(s)];
+         if (i >= DEPTH0) got = undepth(i - DEPTH0, got);
          if (got == m.r[i].value[s]) continue;
          if (tell && bad < 8) { printf("  "); print_res(i, s); printf(" at the end: got %u, want %u\n", got, m.r[i].value[s]); }
          bad++;
@@ -1270,6 +1453,11 @@ main(int argc, char **argv)
    reset = env && atoi(env);
    env = getenv("SYNCFUZZ_REPEAT");
    repeat = env && atoi(env);
+   env = getenv("SYNCFUZZ_DEPTH");
+   depths = env && atoi(env);
+   if (depths) stacc[ST_EFT] = stacc[ST_LFT] = A_DEPTH;
+   env = getenv("SYNCFUZZ_AREA");
+   areas = env && atoi(env);
    env = getenv("SYNCFUZZ_SECONDARY");
    secondary = env ? atoi(env) : 0;
    env = getenv("SYNCFUZZ_PUSH");
@@ -1339,27 +1527,13 @@ main(int argc, char **argv)
    }
    idle = buffer(PLACE, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, NULL);
    logs = buffer(SLOTS * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, (void **)&log_map);
-   readback = buffer(256 + IMAGES * SPAN * SPAN * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, (void **)&read_map);
+   readback = buffer(256 + (IMAGES + DEPTHS) * SPAN * SPAN * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, (void **)&read_map);
 
-   VkAttachmentDescription att = {.format = VK_FORMAT_R32_UINT, .samples = VK_SAMPLE_COUNT_1_BIT,
-      .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-      .initialLayout = VK_IMAGE_LAYOUT_GENERAL, .finalLayout = VK_IMAGE_LAYOUT_GENERAL};
-   VkAttachmentReference ref = {0, VK_IMAGE_LAYOUT_GENERAL};
-   VkSubpassDescription sub = {.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = 1,
-      .pColorAttachments = &ref};
-   VkRenderPassCreateInfo rpi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = 1,
-      .pAttachments = &att, .subpassCount = 1, .pSubpasses = &sub};
-   CHECK(vkCreateRenderPass(device, &rpi, NULL, &render_pass));
-   att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-   CHECK(vkCreateRenderPass(device, &rpi, NULL, &clear_pass));
    for (int i = 0; i < IMAGES; i++) {
       images[i] = image(SPAN, (i < TARGETS ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0) |
                               (i >= STORAGE_FROM ? VK_IMAGE_USAGE_STORAGE_BIT : 0), &views[i]);
-      VkFramebufferCreateInfo fci = {.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = render_pass,
-         .attachmentCount = 1, .pAttachments = &views[i], .width = SPAN, .height = SPAN, .layers = 1};
-      if (i < TARGETS) CHECK(vkCreateFramebuffer(device, &fci, NULL, &fbs[i]));
    }
+   for (int i = 0; depths && i < DEPTHS; i++) images[IMAGES + i] = depth_image(i, &views[IMAGES + i], &depth_views[i]);
    idle_image = image(16, VK_IMAGE_USAGE_STORAGE_BIT, &idle_view);
    (void)idle_image;
 
@@ -1409,10 +1583,11 @@ main(int argc, char **argv)
    const VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
    CHECK(vkBeginCommandBuffer(cmds[0], &begin));
-   for (int i = 0; i <= IMAGES; i++) {
+   for (int i = 0; i <= IMAGES + DEPTHS; i++) {
+      if (i > IMAGES && !depths) break;
       VkImageMemoryBarrier ib = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0, A_MR | A_MW, VK_IMAGE_LAYOUT_UNDEFINED,
-         VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, i < IMAGES ? images[i] : idle_image,
-         {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+         VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, i < IMAGES ? images[i] : i == IMAGES ? idle_image : images[i - 1],
+         {i <= IMAGES ? VK_IMAGE_ASPECT_COLOR_BIT : ASPECTS(i - 1), 0, 1, 0, 1}};
       vkCmdPipelineBarrier(cmds[0], VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &ib);
    }
    CHECK(vkEndCommandBuffer(cmds[0]));

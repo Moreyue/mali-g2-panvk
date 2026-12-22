@@ -8,7 +8,7 @@ layout(location = 0) in uint in_val;
 void main()
 {
    const uint i = uint(gl_VertexIndex) % 3u;
-   gl_Position = vec4(i == 1u ? 3.0 : -1.0, i == 2u ? 3.0 : -1.0, 0.0, 1.0);
+   gl_Position = vec4(i == 1u ? 3.0 : -1.0, i == 2u ? 3.0 : -1.0, pc.z, 1.0);
    uint r = pc.value;
 #if SRC || DST
    const uint s = slow(pc.vs_iters, i);
