@@ -600,6 +600,7 @@ Policy marker: biblioklept
       `inv.by.stage=0` 时 `imgcs` 0 错，后两个仍错（最多 14 和 17），所以是三个独立的洞。前三个用例要用 32×1 的小目标加计算着色器采样才抓得到（seq452）；第一版用 64×64 目标，exp326 也是 0 错，什么都没证明（seq448、seq449）。游戏里的后处理常用计算着色器读刚画完的图，正是 `imgcs` 的写法。
     - **第五个：pass 采样自己的目标时，后一个同目标的 pass 会先把那块改写**（`mrg-selfwar`，exp323 / exp328 合并关 201–256 / 256 步错，合并开 256 / 256；`IRD=0` 0 错）。`IRD` 按图像区域给“先写后采样”排序（`mrg-self`、`mrg-imgfs`、`mrg-imgfs2` 在 exp323、exp328 上都是 0 错，和 2.7 的 RAW 结论一致），但不管“先采样后写”；目标不同时走 tile writeback wait 或排空，也是对的（`mrg-imgwar` 0 错）。exp329（md5 `b0001ad28b84466638c93228d66dc506`，包 `panvk-mali-g2-exp329-f5e0a3f-3162fd8e.zip`）：记下采样过自己会写回的附件的 pass，后一个同目标的 pass 不再跳过等待；这种 pass 也不留住等合并。附件 layout 不允许采样时（`COLOR_ATTACHMENT_OPTIMAL` 之类）不检查。Eden 的附件一律是 `GENERAL`，每个 draw 要查一遍它采样的图，录制 CPU 的代价待测。
     - exp328 的 `vulkan_vtdep` 验收（合并 0 / 1 × 事件 0 / 2 × 两种绑定 × cut 0 / 1 / 2，再各加 8 进程同时跑）全部 0 错，`skip6` 照常出错（4126）；回归没跑完就换成了 exp329。
+    - exp329 验收通过：同一套 `vulkan_vtdep`（含 61–65 五个新用例）全部 0 错，`skip6` 4131 错，回归在合并开、关下各 36 项全过，dmesg 无报错。
     - 录制线程的 CPU（exp330，md5 `01456a97094a9fd95a3cd3d27d3fd99f`，包 `panvk-mali-g2-exp330-405785f-79be6017.zip`）：`g2_ranges` 改成有序、互不相接的条目，二分查找，相接的合成一条，放满时并到近的邻居；另外按地址分 16 组记住上次命中的条目。主机测试（2 万组随机范围，逐块标记对照）覆盖一致，放满后多覆盖的比原来略少；每次登记 28.3 → 7.6 ns。只记住命中条目、不排序的做法只到 25.6 ns，没用。
 
 50. **BC 纹理：v15 原生解码 BC1–BC7，BC7 采样和 RGBA8 一样快，BC6H 慢约四成**（用户 2026-12-21 问；exp323 对原厂，`tools/device/bcrate.sh`，`vulkan_fsrun` 加随机 BC 块，1920×1280 RGBA8 目标，每像素 8 次双线性采样，锁 979.2 MHz，每格两次）。
