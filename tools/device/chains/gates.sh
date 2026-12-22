@@ -1,7 +1,8 @@
 #!/system/bin/sh
 # Gates for a build whose default barriers changed: all of vulkan_vtdep (bin/$B, vulkan_vtdep_all if not set) with
 # PANVK_G2_PASS_MERGE 0 and 1, descriptor sets and push descriptors, without and with events (VTDEP_EVENT=2), cut 0, 1, 2;
-# 8 at once; barrier.skip=6 as the negative control; occlusion queries (oqtest.sh); the regression with the knob at 1 and 0 (REGRESS="1 0"). About 25 min.
+# 8 at once; barrier.skip=6 as the negative control; occlusion queries (oqtest.sh); early varyings forced on (PANVK_G2_IDVS_EARLY=1): vulkan_vtdep
+# and the regression; the regression with PASS_MERGE at 1 and 0 (REGRESS="1 0"). About 35 min.
 # Then $NEXT, given the same arguments, if nothing was wrong. exp328 and exp329 ran it as seq453.sh with k451.sh next.
 # usage: [B=<binary>] [REGRESS="1"] [NEXT=k451.sh] sh gates.sh <tag> [arguments for $NEXT]
 R=/data/local/tmp/mali-g2; cd $R; LV=/vendor/lib64:/vendor/lib64/egl:/system/lib64; O=/storage/emulated/0/Download/panvk-regress
@@ -32,6 +33,15 @@ for v in 0 1; do setprop $M $v
 setprop $M 0; setprop $S 6; echo "skip6: $(vt 0 | grep RESULT)"; setprop $S ""
 # Another one, exp340 or later: varyings tracked as shaded early, but shaded late. The dvs cases have to be wrong.
 setprop debug.mesa.panvk.g2.idvs.early 6; echo "early6: $(vt 0 | grep -E 'RESULT|^dvs' | tr '\n' ' ')"; setprop debug.mesa.panvk.g2.idvs.early ""
+# Early varyings for every draw: by default only applications that rewrite their constants in place get them.
+E=debug.mesa.panvk.g2.idvs.early; setprop $M 1; setprop $E 1
+for ev in 0 2; do for push in 0 1; do for cut in 0 1 2; do
+  r=$(VTDEP_PUSH=$push VTDEP_EVENT=$ev vt $cut | grep -o 'RESULT bad=.*'); [ "$r" = "RESULT bad=0" ] || wrong=1
+  echo "early=1 event=$ev push=$push cut=$cut: $r"; gate early
+done; done; done
+if [ -n "${REGRESS-1}" ]; then sh regress.sh $new > /dev/null 2>&1; cp $O/$new.txt $O/$new-early1.txt; [ $(grep -c FAIL $O/$new-early1.txt) = 0 ] || wrong=1
+  echo "regress early=1: $(grep -c PASS $O/$new-early1.txt) pass, $(grep -c FAIL $O/$new-early1.txt) fail"; gate "regress early"; fi
+setprop $E ""
 for v in ${REGRESS-1 0}; do setprop $M $v
   sh regress.sh $new > /dev/null 2>&1; cp $O/$new.txt $O/$new-merge$v.txt; [ $(grep -c FAIL $O/$new-merge$v.txt) = 0 ] || wrong=1
   echo "regress merge=$v: $(grep -c PASS $O/$new-merge$v.txt) pass, $(grep -c FAIL $O/$new-merge$v.txt) fail"; gate "regress $v"
