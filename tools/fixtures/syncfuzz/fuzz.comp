@@ -1,0 +1,22 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 1) in;
+#if SRC
+layout(std430, set = 0, binding = 3) writeonly buffer L { uint w[]; } l;
+#endif
+#if DST == 2
+layout(r32ui, set = 0, binding = 5) uniform writeonly uimage2D to;
+#endif
+void main()
+{
+   const uint s = slow(pc.iters, pc.slot);
+#if SRC
+   l.w[pc.slot] = fetch(s);
+#endif
+#if DST == 1
+   store(pc.value + s);
+#elif DST == 2
+   imageStore(to, ivec2(pc.to), uvec4(pc.value + s));
+#endif
+}

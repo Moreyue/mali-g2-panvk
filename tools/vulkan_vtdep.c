@@ -55,7 +55,8 @@
  *   the value into X, a copy takes it from there to a place of its own, and the next pass reads that. vfwar, vfcp:
  *   like vswar and vscopy, but no copy in between: a barrier from everything to fragment stages, and one from
  *   those to vertex shaders or to copies. Nothing the fragment work touches gives the order away. vslate: a slow
- *   pass that has nothing to do with X, a copy puts the value there, a vertex shader reads it into a varying, and
+ *   pass that has nothing to do with X, a copy puts the value there, a vertex shader reads it into a varying (from a
+ *   storage buffer: a uniform at a constant offset is fetched long before), and
  *   after a barrier from vertex stages to copies only the next copy overwrites X: varyings may be shaded when the
  *   fragment work gets there. vinv: the same with an image, and the barrier after the copy goes to vertex
  *   shaders only. cinv: a compute shader writes an image, another samples it, twice in a row, the second time
@@ -653,7 +654,7 @@ main(int argc, char **argv)
       const uint32_t mk = mrg ? c - (dvs0 + 2) : 0;
       const int img = c >= W_COUNT * R_COUNT + 4 && !dvs && !mrg, through = c == W_COUNT * R_COUNT + 3;
       const uint32_t wr = dvs || mrg ? W_COPY : img ? c - (W_COUNT * R_COUNT + 4) : through ? W_FRAG : c / R_COUNT;
-      const uint32_t rd = dvs ? (c == dvs0 ? R_VSUBO : R_VB) : mrg ? (mk >= M_CP ? mk - M_CP : mk == M_VB || mk == M_RINGVB ? R_VB : mk == M_VSLATE || mk == M_VCV ? R_VSUBO : R_FSUBO) : c % R_COUNT;
+      const uint32_t rd = dvs ? (c == dvs0 ? R_VSUBO : R_VB) : mrg ? (mk >= M_CP ? mk - M_CP : mk == M_VB || mk == M_RINGVB ? R_VB : mk == M_VSLATE || mk == M_VCV ? R_VSSSBO : R_FSUBO) : c % R_COUNT;
       const int war = c == W_COUNT * R_COUNT, chain = c == W_COUNT * R_COUNT + 1,
          via = c == W_COUNT * R_COUNT + 2;
       uint32_t bad = 0, got0 = 0, want0 = 0;
