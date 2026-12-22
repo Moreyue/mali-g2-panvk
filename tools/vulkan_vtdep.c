@@ -26,6 +26,10 @@
  *   and the copy of the next step overwrites X. With deferred vertex shading the varyings are only shaded when
  *   the fragment subqueue gets to the draw; a slow pass that touches nothing of X holds that up, and the next
  *   copy still has to wait for it.
+ * mrg: passes on the same attachments one after another, each a copy putting the value into X, a barrier, a pass
+ *   whose fragment shader (storage buffer, at an offset the command stream cannot copy ahead) or vertex shader
+ *   (vertex buffer) reads it, a barrier: a driver that
+ *   lets the next pass go on with the one before must still keep each copy between the two.
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
  * argument 1 cuts at every such place, 2 also submits each command buffer on its own, with no wait
  * in between.
@@ -528,13 +532,14 @@ main(int argc, char **argv)
 #define CUT() do { if (cur + 1 < CMDS) { CHECK(vkEndCommandBuffer(cmd)); OPEN(++cur); } } while (0)
 
    /* Cases: writer * R_COUNT + reader, then war, chain, via, through, the three writers of an image, then dvs
-    * with a uniform buffer and with a vertex buffer. */
+    * with a uniform buffer and with a vertex buffer, then mrg with a fragment shader storage buffer and with a
+    * vertex buffer. */
    const uint32_t dvs0 = W_COUNT * R_COUNT + 4 + W_IMG;
-   for (uint32_t c = 0; c < dvs0 + 2; c++) {
-      const int dvs = c >= dvs0;
-      const int img = c >= W_COUNT * R_COUNT + 4 && !dvs, through = c == W_COUNT * R_COUNT + 3;
-      const uint32_t wr = dvs ? W_COPY : img ? c - (W_COUNT * R_COUNT + 4) : through ? W_FRAG : c / R_COUNT;
-      const uint32_t rd = dvs ? (c == dvs0 ? R_VSUBO : R_VB) : c % R_COUNT;
+   for (uint32_t c = 0; c < dvs0 + 4; c++) {
+      const int mrg = c >= dvs0 + 2, dvs = c >= dvs0 && !mrg;
+      const int img = c >= W_COUNT * R_COUNT + 4 && !dvs && !mrg, through = c == W_COUNT * R_COUNT + 3;
+      const uint32_t wr = dvs || mrg ? W_COPY : img ? c - (W_COUNT * R_COUNT + 4) : through ? W_FRAG : c / R_COUNT;
+      const uint32_t rd = dvs ? (c == dvs0 ? R_VSUBO : R_VB) : mrg ? (c == dvs0 + 2 ? R_FSUBO : R_VB) : c % R_COUNT;
       const int war = c == W_COUNT * R_COUNT, chain = c == W_COUNT * R_COUNT + 1,
          via = c == W_COUNT * R_COUNT + 2;
       uint32_t bad = 0, got0 = 0, want0 = 0;
@@ -589,11 +594,13 @@ main(int argc, char **argv)
                barrier(cmd);
                continue;
             }
-            if (dvs) {
-               PUSH(v);
-               pass(cmd, dummy, DUMMY, DUMMY, 0, DUMMY, DUMMY, g_tex);
-               vkCmdDraw(cmd, 3, 1, 0, 0);
-               vkCmdEndRenderPass(cmd);
+            if (dvs || mrg) {
+               if (dvs) {
+                  PUSH(v);
+                  pass(cmd, dummy, DUMMY, DUMMY, 0, DUMMY, DUMMY, g_tex);
+                  vkCmdDraw(cmd, 3, 1, 0, 0);
+                  vkCmdEndRenderPass(cmd);
+               }
                staging[k * X_SIZE / 4 + 8] = v;
                VkBufferCopy region = {k * X_SIZE, 0, 64};
                vkCmdCopyBuffer(cmd, s, x, 1, &region);
@@ -601,7 +608,7 @@ main(int argc, char **argv)
                if (cut_mid) CUT();
                const VkDeviceSize vb_offset = 32;
                PUSH(v);
-               pass(cmd, out, STEPS, 1, k, 1, 1, g_use[rd]);
+               pass(cmd, out, STEPS, 1, k, 1, 1, mrg && rd == R_FSUBO ? g_load : g_use[rd]);
                if (rd == R_VB)
                   vkCmdBindVertexBuffers(cmd, 0, 1, &x, &vb_offset);
                vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -763,8 +770,9 @@ main(int argc, char **argv)
          }
       }
       printf("%s%s%s bad=%u/%u", war ? "war" : chain ? "chain" : via ? "via" : through ? "through" : dvs ? "dvs" :
-             wname[wr], war || chain || via || through ? "" : "-",
-             war || chain || via || through ? "" : img ? "tex" : rname[rd], bad, chain ? frames : frames * STEPS);
+             mrg ? "mrg" : wname[wr], war || chain || via || through ? "" : "-",
+             war || chain || via || through ? "" : img ? "tex" : mrg && rd == R_FSUBO ? "fs" : rname[rd], bad,
+             chain ? frames : frames * STEPS);
       if (bad)
          printf(" got=%u want=%u", got0, want0);
       printf("\n");
