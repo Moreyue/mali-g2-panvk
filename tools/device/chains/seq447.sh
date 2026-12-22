@@ -37,7 +37,7 @@ setprop $M 1; L=$R/sgtotk/seq447-ev.log
 for c in 50 51 52 53 54 55; do
   rm -f $L; touch $L
   setprop debug.mesa.panvk.g2.diagnostics 1; setprop debug.mesa.panvk.g2.trace.file $L; setprop debug.mesa.panvk.g2.trace.after.s 100000
-  echo "case $c: $(VTDEP_ONLY=$c vt 3 | grep bad= | head -1) $(grep -h passmerge $L | tail -1 | grep -o 'hold=.*' | cut -c1-300)"; rm -f $L
+  echo "case $c: $(VTDEP_ONLY=$c vt 60 | grep bad= | head -1) $(grep -h passmerge $L | tail -1 | grep -o 'hold=.*' | cut -c1-300)"; rm -f $L
 done; gate diagnostics
 for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done
 for v in 0 1; do setprop $M $v; echo "== mprice, merge=$v"; sh mprice.sh $new; gate "mprice $v"; done

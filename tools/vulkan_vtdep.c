@@ -35,6 +35,11 @@
  *   shader of one pass writes X, slowly, that of the next reads it. img: one pass draws the value, a copy takes
  *   it from there into X, the next pass reads that. war: a slow fragment shader reads X, a barrier from it to
  *   vertex shaders and one to compute and copies, the command buffer ends, and the next one overwrites X.
+ *   imgcs, imgcs2, imgtwo: like img, but a compute shader samples the image, after a barrier from colour output
+ *   to compute shaders only; after one that makes nothing visible and a second one from compute to compute that
+ *   does; after one to vertex shaders that makes nothing visible and then the usual one. The pass has loaded the
+ *   old pixels through the texture cache. warfs: a slow fragment shader reads X, and after a barrier the one of
+ *   the next pass on the same target, in a tile far away, overwrites X at once.
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
  * argument 1 cuts at every such place, 2 also submits each command buffer on its own, with no wait
  * in between.
@@ -69,6 +74,7 @@
 #define CMDS (2 * STEPS + 2)
 #define X_SIZE 256
 #define DUMMY 64
+#define BIG 512
 /* mrg-ring: what each copy moves; its last X_SIZE bytes are what the pass is given. */
 #define SLOT (512 * 1024)
 
@@ -314,8 +320,8 @@ pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, 
 
 /* W_FILL writes buffers only, and the same word everywhere: only readers of word 8 take it. */
 enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_FILL, W_COUNT, W_IMG = W_FILL };
-enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_WAR, M_COUNT };
-static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img", "war"};
+enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_WAR, M_IMGCS, M_IMGCS2, M_IMGTWO, M_WARFS, M_COUNT };
+static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img", "war", "imgcs", "imgcs2", "imgtwo", "warfs"};
 enum { R_VB, R_IB, R_IND, R_VSUBO, R_VSSSBO, R_FSUBO, R_BDA, R_BDAU, R_COUNT };
 static const char *wname[] = {"comp", "frag", "copy", "ximg", "fill"};
 static const char *rname[] = {"vb", "ib", "ind", "vsubo", "vsssbo", "fsubo", "bda", "bdau"};
@@ -439,6 +445,8 @@ main(int argc, char **argv)
    VkImage out_img, dummy_img, tex_img;
    VkImageView tex_view;
    VkFramebuffer out = target(STEPS, 1, 0, &out_img, NULL), dummy = target(DUMMY, DUMMY, 0, &dummy_img, NULL);
+   VkImage big_img;
+   VkFramebuffer big = target(BIG, DUMMY, 0, &big_img, NULL);
    VkFramebuffer tex = target(DUMMY, DUMMY, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
                               VK_IMAGE_USAGE_TRANSFER_DST_BIT, &tex_img, &tex_view);
    VkImageView tex2_view;
@@ -523,7 +531,7 @@ main(int argc, char **argv)
    g_use[R_FSUBO] = graphics(plain, M(fs_ubo), 0);
    g_use[R_BDA] = graphics(M(vs_bda), fs, 0);
    g_use[R_BDAU] = graphics(M(vs_bdau), fs, 0);
-   VkPipeline c_load = compute(M(comp_load)), g_host = graphics(M(vs_host), fs, 0), g_slow_host = graphics(plain, M(fs_host), 0);
+   VkPipeline c_from_tex = compute(M(comp_from_tex)), c_load = compute(M(comp_load)), g_host = graphics(M(vs_host), fs, 0), g_slow_host = graphics(plain, M(fs_host), 0);
 
    VkCommandPoolCreateInfo cpi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
       .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT};
@@ -587,15 +595,15 @@ main(int argc, char **argv)
          uint32_t expect[STEPS], cur = 0;
          VkCommandBuffer cmd;
          OPEN(0);
-         VkImageMemoryBarrier ib[5];
-         const VkImage ib_img[5] = {out_img, dummy_img, tex_img, src_img, tex2_img};
-         for (uint32_t i = 0; i < 5; i++)
+         VkImageMemoryBarrier ib[6];
+         const VkImage ib_img[6] = {out_img, dummy_img, tex_img, src_img, tex2_img, big_img};
+         for (uint32_t i = 0; i < 6; i++)
             ib[i] = (VkImageMemoryBarrier){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                .dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
                .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
                .image = ib_img[i], .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
          vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
-                              0, NULL, 0, NULL, 5, ib);
+                              0, NULL, 0, NULL, 6, ib);
          if (chain) {
             vkCmdFillBuffer(cmd, x, 0, X_SIZE, serial);
             barrier(cmd);
@@ -634,7 +642,31 @@ main(int argc, char **argv)
                }
                const int in_ring = mrg && (mk == M_RINGVB || mk == M_RINGFS);
                const VkDeviceSize place = in_ring ? (k + 1) * SLOT - X_SIZE : 0;
-               if (mrg && (mk == M_STORE || mk == M_IMG)) {
+               const int from_img = mrg && (mk == M_IMGCS || mk == M_IMGCS2 || mk == M_IMGTWO);
+               if (from_img) {
+                  const VkPipelineStageFlags co = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                             cs = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+                  VkMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                     .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                     .dstAccessMask = mk == M_IMGCS ? VK_ACCESS_SHADER_READ_BIT : 0};
+                  PUSH(v);
+                  pass(cmd, tex, DUMMY, DUMMY, k, 1, 1, g_tex);
+                  vkCmdDraw(cmd, 3, 1, 0, 0);
+                  vkCmdEndRenderPass(cmd);
+                  vkCmdPipelineBarrier(cmd, co, mk == M_IMGTWO ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : cs, 0,
+                                       1, &b, 0, NULL, 0, NULL);
+                  if (mk == M_IMGCS2) {
+                     b.srcAccessMask = 0;
+                     b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                     vkCmdPipelineBarrier(cmd, cs, cs, 0, 1, &b, 0, NULL, 0, NULL);
+                  } else if (mk == M_IMGTWO) {
+                     barrier(cmd);
+                  }
+                  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c_from_tex);
+                  pc.step = k;
+                  PUSH(v);
+                  vkCmdDispatch(cmd, 1, 1, 1);
+               } else if (mrg && (mk == M_STORE || mk == M_IMG)) {
                   PUSH(v);
                   pass(cmd, out, STEPS, 1, k, 1, 1, mk == M_STORE ? g_write : g_tex);
                   vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -668,6 +700,23 @@ main(int argc, char **argv)
                   VkBufferCopy over = {k * X_SIZE + 64, 0, 64};
                   vkCmdCopyBuffer(cmd, s, x, 1, &over);
                   barrier(cmd);
+                  continue;
+               }
+               if (mrg && mk == M_WARFS) {
+                  pc.iters = iters * 4;
+                  PUSH(v);
+                  pass(cmd, big, BIG, DUMMY, k, 1, 1, g_slow);
+                  vkCmdDraw(cmd, 3, 1, 0, 0);
+                  vkCmdEndRenderPass(cmd);
+                  barrier(cmd);
+                  pc.iters = 0;
+                  PUSH(0xdead);
+                  pass(cmd, big, BIG, DUMMY, BIG - 1, 1, 1, g_write);
+                  vkCmdDraw(cmd, 3, 1, 0, 0);
+                  vkCmdEndRenderPass(cmd);
+                  pc.iters = iters;
+                  barrier(cmd);
+                  if (cut_end) CUT();
                   continue;
                }
                if (cut_mid) CUT();
@@ -805,7 +854,7 @@ main(int argc, char **argv)
          VkBufferImageCopy copy = {.bufferOffset = X_SIZE, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
             .imageExtent = {STEPS, 1, 1}};
          VkBufferCopy xcopy = {0, 0, X_SIZE};
-         vkCmdCopyImageToBuffer(cmd, out_img, VK_IMAGE_LAYOUT_GENERAL, r, 1, &copy);
+         vkCmdCopyImageToBuffer(cmd, mrg && mk == M_WARFS ? big_img : out_img, VK_IMAGE_LAYOUT_GENERAL, r, 1, &copy);
          vkCmdCopyBuffer(cmd, x, r, 1, &xcopy);
          xcopy.dstOffset = X_SIZE + STEPS * 4;
          vkCmdCopyBuffer(cmd, y, r, 1, &xcopy);

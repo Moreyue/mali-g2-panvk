@@ -10,6 +10,9 @@ layout(std430, set = 0, binding = 2) buffer X { uint w[]; } x;
 #else
 layout(std430, set = 0, binding = 0) buffer X { uint w[]; } x;
 #endif
+#ifdef FROM_TEX
+layout(set = 0, binding = 3) uniform usampler2D from;
+#endif
 #ifdef TEX
 layout(r32ui, set = 0, binding = 4) uniform writeonly uimage2D tex;
 #endif
@@ -17,6 +20,8 @@ void main()
 {
 #ifdef TEX
    imageStore(tex, ivec2(0), uvec4(pc.value + slow(pc.value)));
+#elif defined(FROM_TEX)
+   x.w[8] = texelFetch(from, ivec2(pc.step, 0), 0).x;
 #elif defined(LOAD)
    y.w[32u + pc.step] = x.w[8];
 #elif defined(CHAIN)
