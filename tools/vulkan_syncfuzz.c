@@ -16,6 +16,7 @@
  * SYNCFUZZ_PUSH=1: vkCmdPushDescriptorSetKHR in place of descriptor sets.
  * SYNCFUZZ_SECONDARY=<bits>, 1: every other stretch between two command buffer cuts that are no submits goes into a
  * secondary command buffer; 2: so do the draws of every render pass a primary one begins.
+ * SYNCFUZZ_RESET=1: events are reset by the GPU once they have been waited for, and used again after a barrier.
  * Prints SYNCFUZZ_RESULT programs=<n> bad=<n>.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -69,8 +70,8 @@ typedef struct { uint8_t kind, src, dst, pos; const uint32_t *code; size_t size;
    F(vkCmdDispatch) F(vkCmdDispatchIndirect) F(vkCreateQueryPool) F(vkCmdResetQueryPool) F(vkCmdCopyQueryPoolResults) \
    F(vkCmdBeginQuery) F(vkCmdEndQuery) F(vkCreateSampler) F(vkCmdCopyBufferToImage) F(vkCmdCopyImage) \
    F(vkCmdClearColorImage) F(vkCmdExecuteCommands) F(vkCreateFence) F(vkResetFences) F(vkWaitForFences) F(vkQueueSubmit) \
-   F(vkGetBufferDeviceAddress) F(vkCreateEvent) F(vkCmdSetEvent) F(vkCmdWaitEvents) F(vkResetEvent) \
-   F(vkCmdPipelineBarrier2KHR) F(vkCmdSetEvent2KHR) F(vkCmdWaitEvents2KHR)
+   F(vkGetBufferDeviceAddress) F(vkCreateEvent) F(vkCmdSetEvent) F(vkCmdWaitEvents) F(vkCmdResetEvent) F(vkResetEvent) \
+   F(vkCmdPipelineBarrier2KHR) F(vkCmdSetEvent2KHR) F(vkCmdWaitEvents2KHR) F(vkCmdResetEvent2KHR)
 #define F(n) static PFN_##n n;
 FUNCS(F)
 #undef F
@@ -109,7 +110,7 @@ static const uint32_t stacc[] = {
    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, A_SH,
    VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
 
-enum { I_CS, I_PASS, I_COPY, I_BAR, I_SET, I_WAIT, I_CUT };
+enum { I_CS, I_PASS, I_COPY, I_BAR, I_SET, I_WAIT, I_CUT, I_RESET };
 enum { C_CELL, C_CELL_LONG, C_LOG, C_TO_IMG, C_IMG_LOG, C_IMG, C_FILL, C_UPDATE, C_QUERY, C_CLEAR, C_COUNT };
 static const char *cname[] = {"cell", "cell-long", "log", "to-image", "image-log", "image", "fill", "update", "query", "clear"};
 #define FROM_VALUE(k) ((k) == C_FILL || (k) == C_UPDATE || (k) == C_CLEAR)
@@ -152,7 +153,7 @@ typedef struct {
 typedef struct { bool has_w; int nr; Acc w, r[MAX_READS]; uint32_t value[SPOTS]; } Res;
 typedef struct {
    Res r[RES];
-   uint32_t set, waited, ended; /* events, queries */
+   uint32_t set, waited, reset, ended; /* events, queries */
    uint32_t log[SLOTS]; bool has_log[SLOTS];
 } Model;
 typedef struct { uint8_t res, stage, write; uint32_t access; } Use;
@@ -286,9 +287,24 @@ static bool
 model_item(Model *m, const Item *it)
 {
    Use u[4 * MAX_DRAWS + 1];
-   if (it->type == I_BAR) { model_barrier(m, &it->b, -1, false); return true; }
+   if (it->type == I_BAR) {
+      if (it->b.src == S_ALL && it->b.dst == S_ALL) m->reset = 0;
+      model_barrier(m, &it->b, -1, false);
+      return true;
+   }
+   if (it->type == I_RESET) {
+      /* The stages are those that have waited for it. */
+      if (!(m->waited >> it->ev & 1)) return false;
+      m->set &= ~(1u << it->ev); m->waited &= ~(1u << it->ev); m->reset |= 1u << it->ev;
+      for (int i = 0; i < RES; i++) {
+         Res *r = &m->r[i];
+         r->w.ev_x &= ~(1u << it->ev); r->w.ev_a &= ~(1u << it->ev);
+         for (int k = 0; k < r->nr; k++) { r->r[k].ev_x &= ~(1u << it->ev); r->r[k].ev_a &= ~(1u << it->ev); }
+      }
+      return true;
+   }
    if (it->type == I_SET) {
-      if (m->set >> it->ev & 1) return false;
+      if ((m->set | m->reset) >> it->ev & 1) return false;
       m->set |= 1u << it->ev;
       model_barrier(m, &it->b, it->ev, false);
       return true;
@@ -335,6 +351,7 @@ model_item(Model *m, const Item *it)
 
 /* ---- making programs ---- */
 static uint32_t serial = 1000;
+static bool reset;
 static struct { Item it[MAX_ITEMS]; int n, max; Model m; int events, queries; uint32_t next_spot[IMAGES], last_spot[IMAGES], last_target; } g;
 static Model scratch;
 static bool no_vst; /* the driver has no stores in vertex shaders */
@@ -583,24 +600,43 @@ generate(uint32_t seed, int items)
       const uint32_t p = rnd(100);
       if (p < 45) {
          Item b = {.type = p < 30 ? I_BAR : I_SET};
-         if (b.type == I_SET && g.events >= EVENTS) continue;
+         int again = -1;
+         for (int e = 0; reset && b.type == I_SET && e < g.events; e++)
+            if (!(g.m.set >> e & 1)) again = e;
+         if (b.type == I_SET && g.events >= EVENTS && again < 0) continue;
          b.b.src = CHANCE(25) ? S_ALL : st ? CHANCE(70) ? st : 1u << rnd(ST_COUNT) : S(XFER);
          b.b.sa = CHANCE(20) ? 0 : rnd_access(b.b.src, ac);
          b.b.dst = CHANCE(35) ? S_ALL : rnd_stages(0);
          b.b.da = CHANCE(15) ? 0 : rnd_access(b.b.dst, A_READS | (CHANCE(50) ? A_WRITES : 0));
          bar_form(&b.b, b.type == I_SET);
-         if (b.type == I_SET) b.ev = g.events++;
+         if (b.type == I_SET && again >= 0) {
+            Item all = {.type = I_BAR, .b = {.src = S_ALL, .dst = S_ALL, .legacy = CHANCE(50)}};
+            if (g.m.reset >> again & 1) emit(&all);
+            b.ev = again;
+         } else if (b.type == I_SET) {
+            b.ev = g.events++;
+         }
          emit(&b);
       } else if (p < 53) {
          const uint32_t open = g.m.set & ~g.m.waited;
          for (int k = 0; open && k < g.n; k++) {
             if (g.it[k].type != I_SET || !(open >> g.it[k].ev & 1)) continue;
+            bool later_one = false;
+            for (int j = k + 1; j < g.n; j++) later_one |= g.it[j].type == I_SET && g.it[j].ev == g.it[k].ev;
+            if (later_one) continue;
             Item w = {.type = I_WAIT, .ev = g.it[k].ev, .b = g.it[k].b};
             emit(&w);
             break;
          }
       } else if (p < 63) {
          emit(&(Item){.type = I_CUT, .submit = CHANCE(40)});
+      }
+      for (int e = 0; reset && e < EVENTS; e++) {
+         if (!(g.m.waited >> e & 1) || !CHANCE(30)) continue;
+         Item r = {.type = I_RESET, .ev = e};
+         for (int k = 0; k < g.n; k++)
+            if (g.it[k].type == I_WAIT && g.it[k].ev == e) r.b = g.it[k].b;
+         emit(&r);
       }
    }
 }
@@ -654,6 +690,7 @@ print_program(const Item *its, int n)
          }
          break;
       case I_CUT: printf("%s", it->submit ? "submit" : "next command buffer"); break;
+      case I_RESET: printf("reset event %d%s ", it->ev, it->b.legacy ? "" : "2"); print_mask(it->b.dst); break;
       default:
          printf("%s", it->type == I_BAR ? "barrier" : it->type == I_SET ? "set event" : "wait event");
          if (it->type != I_BAR) printf(" %d", it->ev);
@@ -1091,6 +1128,11 @@ run(const Item *its, int n, bool tell)
          if (it->submit) { submit(sent, cur, VK_NULL_HANDLE); sent = cur; }
          CHECK(vkBeginCommandBuffer(cmd, &begin));
          break;
+      case I_RESET: {
+         const VkPipelineStageFlags at = stage_flags(it->b.dst, 1, false, 0);
+         if (it->b.legacy) vkCmdResetEvent(cmd, events[it->ev], at);
+         else vkCmdResetEvent2KHR(cmd, events[it->ev], at);
+         break; }
       default: record_barrier(cmd, &it->b, it->type, events[it->ev]);
       }
       if (!model_item(&m, it)) { fprintf(stderr, "invalid program\n"); exit(1); }
@@ -1217,6 +1259,8 @@ main(int argc, char **argv)
    save = getenv("SYNCFUZZ_SAVE");
    env = getenv("SYNCFUZZ_INITWAIT");
    init_wait = env && atoi(env);
+   env = getenv("SYNCFUZZ_RESET");
+   reset = env && atoi(env);
    env = getenv("SYNCFUZZ_SECONDARY");
    secondary = env ? atoi(env) : 0;
    env = getenv("SYNCFUZZ_PUSH");

@@ -656,6 +656,9 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_owed_compute, "PANVK_G2_OWED_COMPUTE", 0)
  * jobs waited, which get it implicitly from RUN_FRAGMENT; a compute copy does not.
  * Default 59 (bits 0, 1, 3, 4, 5): 0 failures in 48 loaded vulkan_unatt runs, LOR GPU time
  * per frame 4.3% below 11 and 1.5% above the unsafe 27, TOTK unchanged. */
+/* Bit 6, for comparison: a pass on the same targets waits like one on others (bit 3) instead of
+ * overlapping the one before. Bit 7, unsafe, a negative control: such a pass still reads the CRCs
+ * (g2_ird_no_crc_read()). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_ird, "PANVK_G2_IRD", 59)
 
 /* PANVK_G2_PASS_MERGE. Bit 0: a render pass on the attachments of the one before it goes on with

@@ -77,6 +77,46 @@ g2_event_end(struct panvk_cmd_buffer *cmdbuf, struct g2_event_scope *s)
    panvk_per_arch(g2_track_own_compute_ex)(cmdbuf, false, false);
    s->on = false;
 }
+
+/* PANVK_G2_EVENT_RESET (debug.mesa.panvk.g2.event.reset), default 1. Subqueues wait for the words
+ * of one another. If each cleared its own when it comes to vkCmdResetEvent2, as with 0, another one
+ * could still be on its way to that wait and never get past it. So they all come here first, with
+ * what they have set themselves in place (the signals are deferred), one clears the words, and
+ * nobody goes on to a later wait before that. No job is waited for on account of the stages. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_event_reset, "PANVK_G2_EVENT_RESET", 1)
+
+static void
+g2_reset_event(struct panvk_cmd_buffer *cmdbuf, struct panvk_event *event)
+{
+   const uint32_t c = PANVK_SUBQUEUE_COMPUTE;
+   struct panvk_cs_deps here = {0}, cleared = {0};
+   struct g2_event_scope g2s;
+
+   for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
+      here.src[i].wait_sb_mask =
+         SB_MASK(LS) | SB_MASK(DEFERRED_FLUSH) | SB_MASK(DEFERRED_SYNC);
+      if (i == c)
+         continue;
+      here.dst[c].wait_subqueue_mask |= BITFIELD_BIT(i);
+      cleared.dst[i].wait_subqueue_mask = BITFIELD_BIT(c);
+   }
+   cleared.src[c].wait_sb_mask = SB_MASK(LS);
+
+   panvk_per_arch(emit_barrier)(cmdbuf, here);
+   g2_event_begin(cmdbuf, 0, &here, &g2s);
+   struct cs_builder *b = panvk_get_cs_builder(cmdbuf, c);
+   struct cs_index sync_addr = cs_scratch_reg64(b, 0);
+   struct cs_index seqno = cs_scratch_reg32(b, 2);
+
+   cs_move32_to(b, seqno, 0);
+   for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
+      cs_move64_to(b, sync_addr,
+                   panvk_priv_mem_dev_addr(event->syncobjs) + (i * sizeof(struct panvk_cs_sync32)));
+      cs_sync32_set(b, false, MALI_CS_SYNC_SCOPE_CSG, seqno, sync_addr, cs_now());
+   }
+   g2_event_end(cmdbuf, &g2s);
+   panvk_per_arch(emit_barrier)(cmdbuf, cleared);
+}
 #endif
 
 VKAPI_ATTR void VKAPI_CALL
@@ -109,6 +149,10 @@ panvk_per_arch(CmdResetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
    struct g2_event_scope g2s;
 
    panvk_g2_rec_stat(PANVK_G2_REC_EV_SRC + g2_src);
+   if (debug_get_option_g2_event_reset()) {
+      g2_reset_event(cmdbuf, event);
+      return;
+   }
    g2_event_begin(cmdbuf, g2_src, &deps, &g2s);
 #endif
    for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {

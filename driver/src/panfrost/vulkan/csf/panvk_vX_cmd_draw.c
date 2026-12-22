@@ -7439,6 +7439,32 @@ g2_ird_target_addr(const struct pan_image_view *iview,
                                    iview->first_layer_or_z_slice);
 }
 
+/* IRD holds back a tile until the job before is done with it, but the CRC that decides whether the
+ * tile has to be written at all is read earlier: it can still be that of what the job before is
+ * about to replace, and a tile that goes back to that is dropped. So a job that relies on IRD for
+ * its own targets writes all its tiles. PANVK_G2_IRD bit 7: leave it (negative control). */
+static void
+g2_ird_no_crc_read(struct panvk_cmd_buffer *cmdbuf)
+{
+   const struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
+   const uint32_t count = calc_enabled_layer_count(cmdbuf);
+   const uint32_t stride = calc_fbd_size(cmdbuf);
+   struct pan_fb_crc_rt_info crc_info;
+
+   if (!render->fbds.cpu || !render_get_crc_info(cmdbuf, &crc_info))
+      return;
+   for (uint32_t i = 0; i < count; i++) {
+      struct panvk_fb_layer_state *st = render->fbds.cpu + (size_t)i * stride;
+
+      pan_unpack(&st->flags2, FRAGMENT_FLAGS_2, cur);
+      cur.crc_read_enable = false;
+      cur.empty_tile_read_enable = false;
+      pan_pack(&st->flags2, FRAGMENT_FLAGS_2, cfg) {
+         cfg = cur;
+      }
+   }
+}
+
 /* PANVK_G2_IRD bit 0: list what the pass writes (depth, stencil, CRC and
  * color, in the vendor driver's order) as IRD buffers and ask for
  * image-region serialisation, so the hardware orders later fragment jobs
@@ -7500,13 +7526,15 @@ g2_emit_ird_state(struct cs_builder *b, struct panvk_cmd_buffer *cmdbuf)
    if (ird->owed && jobs) {
       if (ird->force_drain)
          ird->decision = G2_IRD_DRAIN;
-      else if (ok && (same || (mode & 4)))
+      else if (ok && ((same && !(mode & 64)) || (mode & 4)))
          ird->decision = G2_IRD_SKIP;
       else if (ok && (mode & 8) && jobs == 1)
          ird->decision = G2_IRD_WB;
       else
          ird->decision = G2_IRD_DRAIN;
    }
+   if (ird->decision == G2_IRD_SKIP && !(mode & 128))
+      g2_ird_no_crc_read(cmdbuf);
    const bool wb_wait = !ird->started || ird->decision == G2_IRD_WB;
 
    struct mali_fragment_flags_3_packed flags3 = {0};
