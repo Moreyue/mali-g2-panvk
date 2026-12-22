@@ -2,6 +2,7 @@
 # chain386: the game's own rate with several drivers and settings, taken in turns so that heat is spread evenly. No
 # frame cap, no 30 fps hold, no frame generation; system governor. Each variant is <tag>[:<record thread mode>[:<prop
 # suffix>=<value>...]], e.g. exp264:6:g2.foo=1 (PANVK_G2_FOO) or exp268:0:pan.g2.latency=23 (PAN_G2_LATENCY). The first round takes a screenshot of each.
+# SHOTS1="100 120 140": screenshots at these seconds in every round instead.
 # usage: sh chain386.sh "<variant> <variant> ..." ["<places>"] [rounds] ["regress" to run the regression on each tag first, or the tags to run it on, else -] [GPU hz:
 # pinned, with the DDR at 9600 or $DDR] ; counters in <label>-cnt1..5.json
 R=/data/local/tmp/mali-g2; C=$R/sgtotk/c386; E=/storage/emulated/0/Android/data/com.totkrecompandroid/files
@@ -32,7 +33,7 @@ w() { # place variant round
   [ "$4" = "$tag" ] && m=0 || m=$4
   setprop $RT ${m:-0}; pl=$1; v=$2; k=$3; shift 3; [ $# -gt 0 ] && shift; ps=
   for kv in "$@"; do case $kv in pan.*) q=debug.mesa.${kv%%=*};; *) q=debug.mesa.panvk.${kv%%=*};; esac; setprop $q ${kv#*=}; ps="$ps $q"; PROPS="$PROPS $q"; done # q, not p: p is the caller's place
-  t=$(date '+%m-%d %H:%M:%S.000'); SHOTS=" "; [ $k = 1 ] && SHOTS=145
+  t=$(date '+%m-%d %H:%M:%S.000'); SHOTS=${SHOTS1:-" "}; [ $k = 1 ] && SHOTS=${SHOTS1:-145}
   sh $R/totkworld.sh $HZ $l $tag $C LARECOMP_SAVE_DIR=save-out-$pl,LARECOMP_SETTINGS=bench.ini,LARECOMP_UNLOCKED_FPS=120,LARECOMP_CUTSCENE_FPS30=0 2> /dev/null | grep -E 'fps_mean|clk|render|threads|WATCHDOG|exited' | tee $C/$l-out.txt
   f=$(grep -o 'fps_mean=[0-9.]*' $C/$l-out.txt | cut -d= -f2); echo "$pl $v ${f:-0}" >> $C/sum.txt
   logcat -d -T "$t" 2> /dev/null | grep 'panvk record' | sed 's/^.*panvk record/record/' > $C/$l-rec.txt; tail -1 $C/$l-rec.txt

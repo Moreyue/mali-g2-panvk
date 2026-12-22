@@ -4,7 +4,7 @@
 # Built on totkbench.sh.
 # usage: su -c sh totkworld.sh <hz|gov> <label> <tag|vendor> <out dir> [LARECOMP_X=v,...]
 # Environment: WARM (default 110 s), SAMP (40 s), MOVE (more LARECOMP_INPUT, e.g. 2200:STICK_UP:600), SHOTS (seconds of
-# screenshots, default "WARM+SAMP-5"), GPU_PAGES (the watchdog's limit, 4 KiB pages; an imported heap counts), DDR (hz to hold the DDR at when the GPU is pinned, default 2750000000).
+# screenshots, default "WARM+SAMP-5"), SMALL (e.g. 6: shrink them that many times, .ppm.gz), GPU_PAGES (the watchdog's limit, 4 KiB pages; an imported heap counts), DDR (hz to hold the DDR at when the GPU is pinned, default 2750000000).
 R=/data/local/tmp/mali-g2; T=/storage/emulated/0/Download/panvk-totk
 hz=${1:?hz or gov}; l=${2:?label}; tag=${3:?tag}; C=${4:?out dir}; x=${5:-}
 WARM=${WARM:-110}; SAMP=${SAMP:-40}; G=/sys/class/devfreq/gpufreq_core; DD=/sys/class/devfreq/ddr_devfreq
@@ -18,7 +18,7 @@ if [ $hz != gov ]; then
   sh $R/pinfreq.sh $hz $((WARM + SAMP + 5)) > /dev/null 2>&1 &
   sh $R/pinfreq.sh ${DDR:-2750000000} $((WARM + SAMP + 5)) 0 $DD > /dev/null 2>&1 &
 fi
-( for s in $SHOTS; do echo $s; done | { p=0; while read s; do sleep $((s - p)); p=$s; screencap -p $C/$l-$s.png; done; } ) &
+( for s in $SHOTS; do echo $s; done | { p=0; while read s; do sleep $((s - p)); p=$s; if [ -n "$SMALL" ]; then screencap | $R/bin/shot_small $SMALL | gzip > $C/$l-$s.ppm.gz; else screencap -p $C/$l-$s.png; fi; done; } ) &
 ( sleep $WARM; dumpsys window | grep -m1 'mCurrentFocus=' > $C/$l-focus.txt
   n=$((SAMP / 2 - 1)); while [ $n -gt 0 ]; do n=$((n-1))
     echo "$(cat $G/cur_freq) $(cat /sys/class/devfreq/gpufreq_top/cur_freq) $(cat $G/dynamic/user_freq | tr -d '\n') $(cat $DD/cur_freq) $(cat /sys/class/devfreq/l3_devfreq/cur_freq) $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq /sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq /sys/devices/system/cpu/cpufreq/policy8/scaling_cur_freq | tr '\n' ' ') $(cat /sys/class/thermal/thermal_zone0/temp) $(cat $G/dynamic/util)"

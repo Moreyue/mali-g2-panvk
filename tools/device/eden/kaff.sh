@@ -12,10 +12,10 @@ timeout 20 am force-stop $P; sleep 2; sh edeninst.sh eden/$t.zip $pkg | grep -E 
 for kv in "$@"; do setprop debug.mesa.panvk.${kv%%=*} ${kv#*=}; done
 sh edenrun.sh $L kirby-forgotten-land.nsp 45 | tail -1; sh edenpad.sh A wait:25 > /dev/null
 p=$(pidof $P); [ -n "$p" ] || { echo "no game"; exit 5; }
-set_aff() { for d in /proc/$p/task/*; do read c < $d/comm; m=3ff
-  case "$1/$c" in def/*) ;; mid/CPUCore*|mid/GPU|mid/VulkanWorker) m=3f0;; rec/GPU|rec/VulkanWorker) m=300;; rec/CPUCore*) m=f0;;
-    main/CPUCore_0|main/GPU) m=300;; main/CPUCore*|main/VulkanWorker) m=f0;; esac
-  case "$c" in CPUCore*|GPU|VulkanWorker) taskset -p $m ${d##*/} > /dev/null;; esac; done; }
+set_aff() { for d in /proc/$p/task/*; do read c < $d/comm; k=3ff
+  case "$1/$c" in def/*) ;; mid/CPUCore*|mid/GPU|mid/VulkanWorker) k=3f0;; rec/GPU|rec/VulkanWorker) k=300;; rec/CPUCore*) k=f0;;
+    main/CPUCore_0|main/GPU) k=300;; main/CPUCore*|main/VulkanWorker) k=f0;; esac
+  case "$c" in CPUCore*|GPU|VulkanWorker) taskset -p $k ${d##*/} > /dev/null;; esac; done; }
 ticks() { for d in /proc/$p/task/*; do read c < $d/comm; case "$c" in CPUCore_0|GPU|VulkanWorker) s=$(sed 's/.*) //' $d/stat); set -- $s; echo "$c $((${12} + ${13}))";; esac; done; }
 r=0; while [ $r -lt ${ROUNDS:-3} ]; do r=$((r + 1)); for m in def mid rec main; do
   set_aff $m; sleep 3; ticks > sgtotk/kaff-a.txt; a=$(cut -d. -f1 /proc/uptime)

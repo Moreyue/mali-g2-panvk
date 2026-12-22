@@ -12,6 +12,13 @@ CNT = [('CACHE_FLUSH', 'nflush'), ('MMU_FLUSH_COUNT', 'nmmu'), ('ITER_FRAG_JOB_C
        ('ITER_COMP_JOB_COMPLETED', 'cjob'), ('ITER_TILER_JOB_COMPLETED', 'tjob')]
 
 
+def samples(f):  # a sampler that got no counters leaves a file cut off after "samples":[
+    try:
+        return json.load(open(f))['samples']
+    except json.JSONDecodeError:
+        return []
+
+
 def main():
     d, log = sys.argv[1], sys.argv[2]
     pats = sys.argv[3:] or ['*']
@@ -31,13 +38,13 @@ def main():
                      for p in pats for f in glob.glob(os.path.join(d, p + '-cnt1.json'))}):
         tot, ms = {}, 0.0
         for f in glob.glob(os.path.join(d, l + '-cnt*.json')):
-            for s in json.load(open(f))['samples']:
+            for s in samples(f):
                 for n, k in CYC + CNT:
                     tot[k] = tot.get(k, 0) + s['blocks'][0][fe[n]]
                 tot['ptile'] = tot.get('ptile', 0) + s['blocks'][3][sc['FRAG_PTILES']]
                 ms += (s['end'] - s['start']) / 1e6
         if l not in fps or not ms:
-            print('%-12s no fps' % l)
+            print('%-12s no fps or no counters' % l)
             continue
         n = ms / 1000 * fps[l]
         v = {k: x / n for k, x in tot.items()}

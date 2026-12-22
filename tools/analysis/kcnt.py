@@ -13,6 +13,13 @@ COLS = [('GPU Front-end', 'GPU_ACTIVE', 'gpu'), ('GPU Front-end', 'ITER_FRAG_ACT
         ('Shader Core', 'BEATS_RD_TEX', 'texrd')]
 
 
+def samples(f):  # a sampler that got no counters leaves a file cut off after "samples":[
+    try:
+        return json.load(open(f))['samples']
+    except json.JSONDecodeError:
+        return []
+
+
 def main():
     d, log = sys.argv[1], sys.argv[2]
     pats = sys.argv[3:] or ['*']
@@ -32,14 +39,14 @@ def main():
     for l in labels:
         tot, ms, cyc = {}, 0.0, 0.0
         for f in sorted(glob.glob(os.path.join(d, l + '-cnt*.json'))):
-            for s in json.load(open(f))['samples']:
+            for s in samples(f):
                 for blk, n, k in COLS:
                     if n in names[blk]:
                         tot[k] = tot.get(k, 0) + s['blocks'][BLOCKS.index(blk)][names[blk][n]]
                 ms += (s['end'] - s['start']) / 1e6
         f = fps.get(l)
         if not f or not ms:
-            print('%-14s no fps' % l)
+            print('%-14s no fps or no counters' % l)
             continue
         mhz = tot['gpu'] / (ms / 1000) / 1e6
         print('%-14s %6.2f %5.0f ' % (l, f, mhz) +
