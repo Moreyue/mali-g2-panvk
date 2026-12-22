@@ -2846,10 +2846,15 @@ kbase_csf_gap(struct pan_kmod_kbase_csf_group *g, const struct kbase_csf_sub *s)
    if (!s->stamped || !start || start > end)
       return;
 
+   /* The GPU's counter runs with the CPU's but from another origin. A submission starts right after
+    * it was handed over when the GPU has nothing else, so the smallest difference is the offset. */
+   static int64_t offset = INT64_MAX;
+   offset = MIN2(offset, (int64_t)(start - s->kick));
+   const uint64_t handed = s->kick + offset, woke = s->wake + offset;
    const double ns = g->kdev->base.props.timestamp_cycles_to_ns_factor;
    uint64_t v[PAN_KMOD_KBASE_LAT_COUNT] = {[PAN_KMOD_KBASE_GAP_SUBS] = 1};
    if (g->gap_end && start > g->gap_end) {
-      const uint64_t kick = CLAMP(s->kick, g->gap_end, start), len = (start - g->gap_end) * ns;
+      const uint64_t kick = CLAMP(handed, g->gap_end, start), len = (start - g->gap_end) * ns;
       const unsigned h = len < 100000 ? 0 : len < 500000 ? 1 : len < 2000000 ? 2 : 3;
 
       v[PAN_KMOD_KBASE_GAP_COUNT] = 1;
@@ -2857,10 +2862,18 @@ kbase_csf_gap(struct pan_kmod_kbase_csf_group *g, const struct kbase_csf_sub *s)
       v[PAN_KMOD_KBASE_GAP_STARVED_NS] = (kick - g->gap_end) * ns;
       v[PAN_KMOD_KBASE_GAP_HIST + h] = 1;
       v[PAN_KMOD_KBASE_GAP_HIST + 4 + h] = len;
-      if (s->wake > g->gap_end && s->wake <= kick) {
+      if (h == 3) {
+         /* On CLOCK_MONOTONIC, to be matched with a scheduler trace (tools/analysis/gapsched.py). */
+         const uint64_t now = kb_counter() + offset, mono = ks_now();
+
+         mesa_logi("kbase gap: seq=%" PRIu64 " end=%" PRIu64 " kick=%" PRIu64 " start=%" PRIu64,
+                   s->seq, mono - (uint64_t)((now - g->gap_end) * ns),
+                   mono - (uint64_t)((now - handed) * ns), mono - (uint64_t)((now - start) * ns));
+      }
+      if (s->wake && woke > g->gap_end && woke <= kick) {
          v[PAN_KMOD_KBASE_GAP_WOKE] = 1;
-         v[PAN_KMOD_KBASE_GAP_WAKE_NS] = (s->wake - g->gap_end) * ns;
-         v[PAN_KMOD_KBASE_GAP_AFTER_NS] = (kick - s->wake) * ns;
+         v[PAN_KMOD_KBASE_GAP_WAKE_NS] = (woke - g->gap_end) * ns;
+         v[PAN_KMOD_KBASE_GAP_AFTER_NS] = (kick - woke) * ns;
       }
    }
    for (unsigned i = PAN_KMOD_KBASE_GAP_SUBS; i < PAN_KMOD_KBASE_LAT_COUNT; i++) {
