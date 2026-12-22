@@ -45,6 +45,9 @@
  *   samples it there from a tile far away (a feedback loop; panvk needs no usage or pipeline flag for it).
  *   selfwar: a pass slowly samples its own target in a tile far away, and after a barrier the next pass on that
  *   target overwrites that tile at once. imgwar: the same, but the pass that samples it draws to another target.
+ *   full: a copy puts the value into X, then six copies elsewhere, each with a barrier, a pass and a barrier, none
+ *   of which has to wait for anything, then a slow fragment shader reads X, and the copy of the next step
+ *   overwrites it: a driver that keeps count of the waits it left out must not lose this one.
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
  * argument 1 cuts at every such place, 2 also submits each command buffer on its own, with no wait
  * in between.
@@ -326,9 +329,9 @@ pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, 
 /* W_FILL writes buffers only, and the same word everywhere: only readers of word 8 take it. */
 enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_FILL, W_COUNT, W_IMG = W_FILL };
 enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_WAR, M_IMGCS, M_IMGCS2, M_IMGTWO, M_WARFS, M_IMGFS, M_IMGFS2, M_SELF,
-       M_SELFWAR, M_IMGWAR, M_COUNT };
+       M_SELFWAR, M_IMGWAR, M_FULL, M_COUNT };
 static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img", "war", "imgcs", "imgcs2", "imgtwo", "warfs",
-                              "imgfs", "imgfs2", "self", "selfwar", "imgwar"};
+                              "imgfs", "imgfs2", "self", "selfwar", "imgwar", "full"};
 enum { R_VB, R_IB, R_IND, R_VSUBO, R_VSSSBO, R_FSUBO, R_BDA, R_BDAU, R_COUNT };
 static const char *wname[] = {"comp", "frag", "copy", "ximg", "fill"};
 static const char *rname[] = {"vb", "ib", "ind", "vsubo", "vsssbo", "fsubo", "bda", "bdau"};
@@ -744,6 +747,26 @@ main(int argc, char **argv)
                   vkCmdCopyBuffer(cmd, s, x, 1, &region);
                }
                barrier(cmd);
+               if (mrg && mk == M_FULL) {
+                  for (uint32_t i = 0; i < 6; i++) {
+                     VkBufferCopy other = {k * SLOT + i * X_SIZE, k * SLOT + i * X_SIZE, 64};
+                     vkCmdCopyBuffer(cmd, ring_s, ring, 1, &other);
+                     barrier(cmd);
+                     PUSH(v);
+                     pass(cmd, dummy, DUMMY, DUMMY, 0, DUMMY, DUMMY, g_plain);
+                     vkCmdDraw(cmd, 3, 1, 0, 0);
+                     vkCmdEndRenderPass(cmd);
+                     barrier(cmd);
+                  }
+                  if (cut_mid) CUT();
+                  PUSH(v);
+                  pass(cmd, out, STEPS, 1, k, 1, 1, g_slow);
+                  vkCmdDraw(cmd, 3, 1, 0, 0);
+                  vkCmdEndRenderPass(cmd);
+                  barrier(cmd);
+                  if (cut_end) CUT();
+                  continue;
+               }
                if (mrg && mk == M_WAR) {
                   PUSH(v);
                   pass(cmd, out, STEPS, 1, k, 1, 1, g_slow);

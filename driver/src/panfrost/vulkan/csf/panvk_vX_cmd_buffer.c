@@ -1237,6 +1237,20 @@ g2_sbw_entry(uint32_t src, uint32_t dst)
  * command buffer as well, so they land in order whatever the hardware does. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_sbw_partial, "PANVK_G2_SBW_PARTIAL", 0)
 
+/* The entry is full, and the compute subqueue left all of these waits on fragment work for later
+ * because its copies touch other memory (PANVK_G2_VT_TRACK bit 11). Making it take the tokens now
+ * is the very wait it was spared. Leave the new token out instead: whoever has to wait for this
+ * point after all finds none for it, and g2_sbw_wait() puts one there then. */
+DEBUG_GET_ONCE_BOOL_OPTION(g2_sbw_leave, "PANVK_G2_SBW_LEAVE", true)
+
+static bool
+g2_sbw_leave_out(const struct panvk_cmd_buffer *cmdbuf, uint32_t src, uint32_t dst)
+{
+   return src == PANVK_SUBQUEUE_FRAGMENT && dst == PANVK_SUBQUEUE_COMPUTE &&
+          (panvk_per_arch(g2_vt_track)() & 2048) && debug_get_option_g2_sbw_leave() &&
+          cmdbuf->state.g2_sbw.out[src][dst] >= debug_get_option_g2_barrier_sb();
+}
+
 /* dst takes the n oldest tokens src has put there for it. */
 static void
 g2_sbw_take_n(struct panvk_cmd_buffer *cmdbuf, uint32_t dst, uint32_t src, uint32_t n)
@@ -2201,8 +2215,14 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
                /* Most of these waits never happen: the token would only pile up. */
                if (k == PANVK_SUBQUEUE_VERTEX_TILER && (panvk_per_arch(g2_vt_track)() & 2))
                   continue;
-               if (k != i && (deps.dst[k].wait_subqueue_mask & BITFIELD_BIT(i)))
-                  g2_sbw_give(cmdbuf, i, k, deps.g2_signal_defer_sb[i]);
+               if (k == i || !(deps.dst[k].wait_subqueue_mask & BITFIELD_BIT(i)))
+                  continue;
+               if (g2_plan.defer && cmdbuf->state.g2_lazy.allow && !deps.dst[k].conditional &&
+                   g2_sbw_leave_out(cmdbuf, i, k)) {
+                  panvk_g2_rec_stat(PANVK_G2_REC_SBW_LEFT);
+                  continue;
+               }
+               g2_sbw_give(cmdbuf, i, k, deps.g2_signal_defer_sb[i]);
             }
             g2_signaled |= BITFIELD_BIT(i);
             continue;
