@@ -5484,36 +5484,26 @@ g2_track_diag_vs(const struct g2_ranges *w, unsigned x, const struct panvk_descr
    }
 }
 
-/* PANVK_G2_VT_TRACK bit 10: the buffers the vertex/tiler half of a draw reads, recorded while it
- * has not waited for all earlier work yet (g2_track_early()): the same list g2_track_draw_needs()
- * goes through. Past G2_EARLY_R_DRAWS draws a command buffer counts as reading all buffers. */
-#define G2_EARLY_R_DRAWS 1024
-static void
-g2_track_early_reads(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw,
-                     const struct panvk_shader *fs)
+/* Adds the buffers the vertex/tiler half of a draw reads to r: the same list g2_track_draw_needs()
+ * goes through, but for what a vertex shader reads through device addresses. False: something is
+ * not known. */
+static bool
+g2_track_vt_reads(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw,
+                  const struct panvk_shader *fs, struct g2_ranges *r)
 {
-   struct g2_track *t = &cmdbuf->state.g2_track;
-   struct g2_ranges *r = &t->early_r;
    const struct panvk_descriptor_state *ds = &cmdbuf->state.gfx.desc_state;
    const struct panvk_g2_mem_info *m = &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem;
 
-   if (t->early_r_all)
-      return;
-   if (cmdbuf->state.cond_render.enabled || ++t->early_r_draws > G2_EARLY_R_DRAWS) {
-      t->early_r_all = true;
-      return;
-   }
-   t->early_global |= m->global_r;
+   if (cmdbuf->state.cond_render.enabled)
+      return false;
    for (uint32_t k = 0; k < m->count; k++) {
       const struct panvk_g2_mem_use *u = &m->use[k];
 
       for (uint32_t e = 0; e < u->count; e++) {
          uint64_t lo, hi;
 
-         if (!g2_track_use_range(ds, u, e, &lo, &hi)) {
-            t->early_r_all = true;
-            return;
-         }
+         if (!g2_track_use_range(ds, u, e, &lo, &hi))
+            return false;
          g2_ranges_add(r, lo, hi);
       }
    }
@@ -5546,6 +5536,25 @@ g2_track_early_reads(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_in
          g2_ranges_add(r, draw->indirect.count_buffer_dev_addr,
                        draw->indirect.count_buffer_dev_addr + 4);
    }
+   return true;
+}
+
+/* PANVK_G2_VT_TRACK bit 10: the buffers the vertex/tiler half of a draw reads, recorded while it
+ * has not waited for all earlier work yet (g2_track_early()): the same list g2_track_draw_needs()
+ * goes through. Past G2_EARLY_R_DRAWS draws a command buffer counts as reading all buffers. */
+#define G2_EARLY_R_DRAWS 1024
+static void
+g2_track_early_reads(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw,
+                     const struct panvk_shader *fs)
+{
+   struct g2_track *t = &cmdbuf->state.g2_track;
+
+   if (t->early_r_all)
+      return;
+   if (++t->early_r_draws > G2_EARLY_R_DRAWS || !g2_track_vt_reads(cmdbuf, draw, fs, &t->early_r))
+      t->early_r_all = true;
+   else
+      t->early_global |= cmdbuf->state.gfx.vs.shader->desc_info.g2_mem.global_r;
 }
 
 /* PANVK_G2_VT_TRACK bit 11: v15 shades varyings late (PANVK_IDVS_SHADING_MODE deferred), when
@@ -5603,6 +5612,23 @@ g2_vt_async_draw(struct panvk_cmd_buffer *cmdbuf)
    t->vt_wrote = true;
 }
 
+/* PANVK_G2_VT_ASYNC bit 2: what the vertex/tiler half of a draw reads, for the copies behind it.
+ * After a vertex shader that writes memory they all wait: a copy may also read what it wrote. */
+static void
+g2_track_vertex(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *draw,
+                const struct panvk_shader *fs)
+{
+   struct g2_ranges *r = &cmdbuf->state.g2_track.vr[1];
+   const struct panvk_g2_mem_info *m = &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem;
+
+   if (r->all)
+      return;
+   if (g2_mem_writes(m) || m->unknown_r || m->global_r || m->img_unknown || m->img_count ||
+       panvk_shader_hw_variant(cmdbuf->state.gfx.vs.shader)->info.reads_images ||
+       cmdbuf->state.uses_poly_heap || !g2_track_vt_reads(cmdbuf, draw, fs, r))
+      r->all = true;
+}
+
 /* PANVK_G2_VT_TRACK: whether the vertex/tiler half of this draw has to wait for what subqueue x
  * did before the last barrier. */
 static enum panvk_g2_track_why
@@ -5620,7 +5646,7 @@ g2_track_draw_needs(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_inf
    const unsigned opts = panvk_per_arch(g2_vt_track)();
    if ((vs->info.reads_images && !(opts & (16 | 32))) || cmdbuf->state.cond_render.enabled)
       return PANVK_G2_TRACK_TEX;
-   if (w->all || p_atomic_read(&dev->g2_sparse_buffer_seen) || p_atomic_read(&dev->g2_host_imports) > 1)
+   if (w->all || g2_track_aliased(dev))
       return PANVK_G2_TRACK_UNKNOWN;
    /* The fragment subqueue may still shade varyings of earlier draws (g2_track_frag_vertex()),
     * whose reads a does not list: a vertex shader that writes memory waits for it. */
@@ -5731,6 +5757,8 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
    }
    if (opts & 2048)
       g2_track_frag_vertex(cmdbuf, draw);
+   if (panvk_per_arch(g2_vt_async)() & 4)
+      g2_track_vertex(cmdbuf, draw, fs);
    if (fs && cmdbuf->state.g2_merge.cand &&
        g2_track_image_hits(to_panvk_device(cmdbuf->vk.base.device), &cmdbuf->state.g2_merge.att,
                            &cmdbuf->state.gfx.desc_state, &fs->desc_info.g2_mem))
@@ -8404,6 +8432,8 @@ panvk_per_arch(cmd_draw_fullscreen)(struct vk_command_buffer *cmd,
                              &fs_desc_info->g2_mem);
       if (panvk_per_arch(g2_vt_track)() & 2048)
          g2_track_frag_vertex(cmdbuf, &draw);
+      if (panvk_per_arch(g2_vt_async)() & 4)
+         g2_track_vertex(cmdbuf, &draw, fs ? cmdbuf->state.gfx.fs.shader : NULL);
    }
 #endif
    struct cs_builder *b =

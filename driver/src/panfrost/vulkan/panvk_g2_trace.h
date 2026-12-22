@@ -138,6 +138,15 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_EV_KEPT,
    /* barriers the vertex/tiler subqueue did not stop at (PANVK_G2_VT_ASYNC) */
    PANVK_G2_REC_VT_ASYNC,
+   /* copies ahead of vertex work, and why not: no plain buffer copy; they overlap; anything may
+    * overlap (earlier command buffers, vertex shaders that write). Then barriers that hand the
+    * wait over, or cannot. */
+   PANVK_G2_REC_CV_SKIP,
+   PANVK_G2_REC_CV_NOT,
+   PANVK_G2_REC_CV_OVER,
+   PANVK_G2_REC_CV_ALL,
+   PANVK_G2_REC_CV_HANDED,
+   PANVK_G2_REC_CV_SIG_EMIT,
    /* tokens left out because the entry was full (PANVK_G2_SBW_LEAVE) */
    PANVK_G2_REC_SBW_LEFT,
    /* SBW_CAP by source * 3 + the subqueue that had to wait */

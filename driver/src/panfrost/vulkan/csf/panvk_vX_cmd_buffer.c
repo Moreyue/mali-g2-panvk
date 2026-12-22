@@ -1264,8 +1264,11 @@ DEBUG_GET_ONCE_BOOL_OPTION(g2_sbw_leave, "PANVK_G2_SBW_LEAVE", true)
 static bool
 g2_sbw_leave_out(const struct panvk_cmd_buffer *cmdbuf, uint32_t src, uint32_t dst)
 {
-   return src == PANVK_SUBQUEUE_FRAGMENT && dst == PANVK_SUBQUEUE_COMPUTE &&
-          (panvk_per_arch(g2_vt_track)() & 2048) && debug_get_option_g2_sbw_leave() &&
+   const bool skips = src == PANVK_SUBQUEUE_FRAGMENT        ? panvk_per_arch(g2_vt_track)() & 2048
+                      : src == PANVK_SUBQUEUE_VERTEX_TILER ? panvk_per_arch(g2_vt_async)() & 4
+                                                            : false;
+
+   return skips && dst == PANVK_SUBQUEUE_COMPUTE && debug_get_option_g2_sbw_leave() &&
           cmdbuf->state.g2_sbw.out[src][dst] >= debug_get_option_g2_barrier_sb();
 }
 
@@ -1577,7 +1580,8 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
       const struct g2_track *t = &cmdbuf->state.g2_track;
       const uint64_t *w = cmdbuf->state.g2_xfer_w, *r = cmdbuf->state.g2_xfer_r;
 
-      if (!cmdbuf->state.g2_xfer_known || !cmdbuf->state.g2_xfer_bufonly) {
+      if (!cmdbuf->state.g2_xfer_known || !cmdbuf->state.g2_xfer_bufonly ||
+          g2_track_aliased(dev)) {
          panvk_g2_rec_stat(PANVK_G2_REC_CF_NOT_BUF);
       } else if (g2_ranges_hit(&t->ca[0], w[0], w[1])) {
          panvk_g2_rec_stat(PANVK_G2_REC_CF_OVER_W);
@@ -1592,6 +1596,25 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
       } else {
          keep |= frag_bit;
          panvk_g2_rec_stat(PANVK_G2_REC_CF_SKIP);
+      }
+   }
+
+   /* PANVK_G2_VT_ASYNC bit 2: ahead of the vertex/tiler work, too, when that reads nothing of
+    * what the copy writes. After a vertex shader that writes memory vr says all of it. */
+   if (i == PANVK_SUBQUEUE_COMPUTE && site == PANVK_G2_LAZY_SITE_BUILDER &&
+       (lazy->mask[i] & ~keep & BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER)) &&
+       cmdbuf->state.g2_meta_compute && (panvk_per_arch(g2_vt_async)() & 5) == 5) {
+      const struct g2_track *t = &cmdbuf->state.g2_track;
+      const uint64_t *w = cmdbuf->state.g2_xfer_w;
+
+      if (!cmdbuf->state.g2_xfer_known || !cmdbuf->state.g2_xfer_bufonly ||
+          g2_track_aliased(to_panvk_device(cmdbuf->vk.base.device))) {
+         panvk_g2_rec_stat(PANVK_G2_REC_CV_NOT);
+      } else if (g2_ranges_hit(&t->vr[0], w[0], w[1])) {
+         panvk_g2_rec_stat(t->vr[0].all ? PANVK_G2_REC_CV_ALL : PANVK_G2_REC_CV_OVER);
+      } else {
+         keep |= BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER);
+         panvk_g2_rec_stat(PANVK_G2_REC_CV_SKIP);
       }
    }
 
@@ -1704,6 +1727,8 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
    }
    if (i == PANVK_SUBQUEUE_COMPUTE && (mask & frag_bit))
       g2_track_cf_waited(&cmdbuf->state.g2_track);
+   if (i == PANVK_SUBQUEUE_COMPUTE && (mask & BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER)))
+      g2_ranges_clear(&cmdbuf->state.g2_track.vr[0]);
    lazy->suppress = true;
 
    u_foreach_bit(j, mask) {
@@ -1960,6 +1985,9 @@ g2_quiet_defer(struct panvk_cmd_buffer *cmdbuf,
          g2_lazy_cfs_defer(lazy);
          if (panvk_per_arch(g2_vt_track)() & 2048)
             g2_track_cf_defer(&cmdbuf->state.g2_track);
+      } else if (i == PANVK_SUBQUEUE_COMPUTE && x == PANVK_SUBQUEUE_VERTEX_TILER) {
+         if (panvk_per_arch(g2_vt_async)() & 4)
+            g2_track_cv_defer(&cmdbuf->state.g2_track);
       }
    }
 
@@ -2048,6 +2076,41 @@ g2_cf_hand_over(struct panvk_cmd_buffer *cmdbuf, const struct panvk_cs_deps *dep
    }
    panvk_g2_rec_stat(PANVK_G2_REC_CF_HANDED);
    return BITFIELD_BIT(f);
+}
+
+/* PANVK_G2_VT_ASYNC bit 2: the same for a wait on the vertex/tiler subqueue. The fragment subqueue
+ * takes it over: a later pass may write what earlier vertex work still reads. The vertex/tiler
+ * subqueue only has to follow its own work when a vertex shader writes memory, and then waits for
+ * it itself (g2_vt_async_draw()). */
+static uint32_t
+g2_cv_hand_over(struct panvk_cmd_buffer *cmdbuf, const struct panvk_cs_deps *deps,
+                const struct g2_quiet_plan *plan, bool conditional)
+{
+   __typeof__(cmdbuf->state.g2_lazy) *lazy = &cmdbuf->state.g2_lazy;
+   const uint32_t c = PANVK_SUBQUEUE_COMPUTE, f = PANVK_SUBQUEUE_FRAGMENT,
+                  vt = PANVK_SUBQUEUE_VERTEX_TILER;
+
+   if (!(lazy->mask[c] & BITFIELD_BIT(vt)) || (panvk_per_arch(g2_vt_async)() & 5) != 5)
+      return 0;
+   if (conditional || !lazy->allow || lazy->in_render || !plan->on ||
+       cmdbuf->state.g2_track.vt_wrote) {
+      panvk_g2_rec_stat(PANVK_G2_REC_CV_SIG_EMIT);
+      return 0;
+   }
+   if (deps->dst[f].wait_subqueue_mask & BITFIELD_BIT(c)) {
+      int32_t point = lazy->sync_point[c][vt];
+
+      if (cmdbuf->state.g2_quiet.waited[f][vt] < point) {
+         if (lazy->mask[f] & BITFIELD_BIT(vt))
+            point = MAX2(point, lazy->sync_point[f][vt]);
+         lazy->sync_point[f][vt] = point;
+         lazy->mask[f] |= BITFIELD_BIT(vt);
+         cmdbuf->state.g2_quiet.waited[f][vt] = point;
+      }
+   }
+   cmdbuf->state.g2_track.vt_open = true;
+   panvk_g2_rec_stat(PANVK_G2_REC_CV_HANDED);
+   return BITFIELD_BIT(vt);
 }
 #endif
 
@@ -2227,7 +2290,8 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
              !(i == PANVK_SUBQUEUE_VERTEX_TILER && cmdbuf->state.g2_lazy.vt_signal_covered)) {
             const uint32_t sig_keep =
                i == PANVK_SUBQUEUE_COMPUTE
-                  ? g2_cf_hand_over(cmdbuf, &deps, &g2_plan, g2_conditional_barrier)
+                  ? g2_cf_hand_over(cmdbuf, &deps, &g2_plan, g2_conditional_barrier) |
+                       g2_cv_hand_over(cmdbuf, &deps, &g2_plan, g2_conditional_barrier)
                   : 0;
 
             panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, sig_keep, PANVK_G2_LAZY_SITE_SIGNAL);
@@ -2526,7 +2590,9 @@ g2_ird_relax_barrier(struct panvk_cmd_buffer *cmdbuf,
  * nothing to wait for there unless a vertex shader writes memory: not before one has, nor in a
  * draw that does (g2_vt_async_draw()). Barriers with fragment stages in the second scope drain:
  * the fragment subqueue only follows the tiling of its own pass. Bit 1, pricing only: whatever
- * vertex shaders write. */
+ * vertex shaders write. Bit 2, with bit 0: a buffer copy does not wait for vertex/tiler work that
+ * reads nothing of what it writes (g2_track_vertex()), as PANVK_G2_VT_TRACK bit 11 has it for
+ * fragment work. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_vt_async, "PANVK_G2_VT_ASYNC", 0)
 
 unsigned
@@ -3025,6 +3091,7 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
    cmdbuf->state.g2_track.cw[1].all = cmdbuf->state.g2_track.ca[1].all =
       !(panvk_per_arch(g2_vt_track)() & 4);
    cmdbuf->state.g2_track.vt_wrote = cmdbuf->state.g2_track.vt_open = true;
+   cmdbuf->state.g2_track.vr[1].all = true;
    cmdbuf->state.g2_idvs_early = g2_early_begin(to_panvk_device(cmdbuf->vk.base.device));
 #endif
 
@@ -3124,6 +3191,7 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
       primary->state.g2_ird.set_any = false;
    }
    primary->state.g2_track.vt_wrote = primary->state.g2_track.vt_open = true;
+   primary->state.g2_track.vr[1].all = true;
    /* Nor is it known what they do ahead of waits left to the submission. */
    if (primary->state.g2_track.open)
       primary->state.g2_track.early_all |= G2_EARLY_SECONDARY;

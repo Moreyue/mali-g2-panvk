@@ -641,6 +641,9 @@ struct g2_track {
     * of the compute subqueue on it stands for, [1] since. cv: what the vertex shaders of draws read
     * that shade their varyings when the fragment subqueue gets to them. */
    struct g2_ranges cw[2], ca[2], cv[2];
+   /* PANVK_G2_VT_ASYNC bit 2: what the vertex/tiler half of draws read that the compute subqueue
+    * has not waited for, in the same two parts. */
+   struct g2_ranges vr[2];
 };
 
 struct panvk_cmd_buffer {

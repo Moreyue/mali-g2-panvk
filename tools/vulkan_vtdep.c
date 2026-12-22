@@ -51,7 +51,8 @@
  *   vswr: a slow vertex shader writes the value into X, a barrier from everything to copies, a copy elsewhere, a
  *   barrier from copies to everything, and a vertex shader reads X: the vertex work follows its own only through
  *   the copy. vswar: the same way, but the first one slowly reads X and the second one overwrites it. vscopy: a
- *   slow vertex shader reads X, and the copy of the next step overwrites it.
+ *   slow vertex shader reads X, and the copy of the next step overwrites it. vsrc: a slow vertex shader writes
+ *   the value into X, a copy takes it from there to a place of its own, and the next pass reads that.
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
  * argument 1 cuts at every such place, 2 also submits each command buffer on its own, with no wait
  * in between.
@@ -356,9 +357,9 @@ pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, 
 /* W_FILL writes buffers only, and the same word everywhere: only readers of word 8 take it. */
 enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_FILL, W_COUNT, W_IMG = W_FILL };
 enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_WAR, M_IMGCS, M_IMGCS2, M_IMGTWO, M_WARFS, M_IMGFS, M_IMGFS2, M_SELF,
-       M_SELFWAR, M_IMGWAR, M_FULL, M_VSWR, M_VSWAR, M_VSCOPY, M_COUNT };
+       M_SELFWAR, M_IMGWAR, M_FULL, M_VSWR, M_VSWAR, M_VSCOPY, M_VSRC, M_COUNT };
 static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img", "war", "imgcs", "imgcs2", "imgtwo", "warfs",
-                              "imgfs", "imgfs2", "self", "selfwar", "imgwar", "full", "vswr", "vswar", "vscopy"};
+                              "imgfs", "imgfs2", "self", "selfwar", "imgwar", "full", "vswr", "vswar", "vscopy", "vsrc"};
 enum { R_VB, R_IB, R_IND, R_VSUBO, R_VSSSBO, R_FSUBO, R_BDA, R_BDAU, R_COUNT };
 static const char *wname[] = {"comp", "frag", "copy", "ximg", "fill"};
 static const char *rname[] = {"vb", "ib", "ind", "vsubo", "vsssbo", "fsubo", "bda", "bdau"};
@@ -717,6 +718,27 @@ main(int argc, char **argv)
                if (cut_mid) CUT();
                PUSH(v);
                pass(cmd, self ? big : out, self ? BIG : STEPS, self ? DUMMY : 1, self ? BIG - STEPS + k : k, 1, 1, g_from_tex);
+               vkCmdDraw(cmd, 3, 1, 0, 0);
+               vkCmdEndRenderPass(cmd);
+               barrier(cmd);
+               if (cut_end) CUT();
+               continue;
+            }
+            if (mrg && mk == M_VSRC) {
+               const VkDeviceSize own = (k + 1) * SLOT - X_SIZE + 32;
+               VkBufferCopy take = {32, own, 4};
+
+               PUSH(v);
+               pass(cmd, dummy, DUMMY, DUMMY, 0, 1, 1, g_vs_store);
+               vkCmdDraw(cmd, 3, 1, 0, 0);
+               vkCmdEndRenderPass(cmd);
+               to_copy(cmd);
+               if (cut_mid) CUT();
+               vkCmdCopyBuffer(cmd, x, ring, 1, &take);
+               from_copy(cmd);
+               PUSH(v);
+               pass(cmd, out, STEPS, 1, k, 1, 1, g_use[R_VB]);
+               vkCmdBindVertexBuffers(cmd, 0, 1, &ring, &own);
                vkCmdDraw(cmd, 3, 1, 0, 0);
                vkCmdEndRenderPass(cmd);
                barrier(cmd);

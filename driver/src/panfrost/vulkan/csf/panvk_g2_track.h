@@ -438,6 +438,21 @@ g2_track_cf_defer(struct g2_track *t)
    g2_ranges_clear(&t->cv[1]);
 }
 
+/* The same for the vertex/tiler subqueue (PANVK_G2_VT_ASYNC bit 2). */
+static inline void
+g2_track_cv_defer(struct g2_track *t)
+{
+   g2_ranges_merge(&t->vr[0], &t->vr[1]);
+   g2_ranges_clear(&t->vr[1]);
+}
+
+/* Two addresses may stand for the same memory, which comparing addresses would miss. */
+static inline bool
+g2_track_aliased(struct panvk_device *dev)
+{
+   return p_atomic_read(&dev->g2_sparse_buffer_seen) || p_atomic_read(&dev->g2_host_imports) > 1;
+}
+
 /* Bit 11: the compute subqueue waits for the fragment work in [0]. */
 static inline void
 g2_track_cf_waited(struct g2_track *t)

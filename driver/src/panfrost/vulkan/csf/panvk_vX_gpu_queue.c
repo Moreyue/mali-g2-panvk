@@ -1677,7 +1677,8 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      "over_v=%.0f early=%.0f over_all=%.0f cap=vf%.0f/vc%.0f/fv%.0f/fc%.0f/cv%.0f/cf%.0f handed=%.0f sig_emit=%.0f vt_compute=%.0f cunk_site=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f "
                      "cunk_tag=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f "
                      "ev_src=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f "
-                     "ev_dst=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f ev_kept=%.0f vt_async=%.0f",
+                     "ev_dst=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f ev_kept=%.0f vt_async=%.0f "
+                     "cv=skip%.0f/not%.0f/over%.0f/all%.0f/handed%.0f/sig%.0f",
                      rec[PANVK_G2_REC_CF_SKIP] / secs, rec[PANVK_G2_REC_CF_OVER_W] / secs,
                      rec[PANVK_G2_REC_CF_OVER_R] / secs, rec[PANVK_G2_REC_CF_NOT_BUF] / secs,
                      rec[PANVK_G2_REC_CF_OVER_V] / secs, rec[PANVK_G2_REC_IDVS_EARLY] / secs,
@@ -1703,7 +1704,10 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      rec[PANVK_G2_REC_EV_DST + 2] / secs, rec[PANVK_G2_REC_EV_DST + 3] / secs,
                      rec[PANVK_G2_REC_EV_DST + 4] / secs, rec[PANVK_G2_REC_EV_DST + 5] / secs,
                      rec[PANVK_G2_REC_EV_DST + 6] / secs, rec[PANVK_G2_REC_EV_DST + 7] / secs,
-                     rec[PANVK_G2_REC_EV_KEPT] / secs, rec[PANVK_G2_REC_VT_ASYNC] / secs);
+                     rec[PANVK_G2_REC_EV_KEPT] / secs, rec[PANVK_G2_REC_VT_ASYNC] / secs,
+                     rec[PANVK_G2_REC_CV_SKIP] / secs, rec[PANVK_G2_REC_CV_NOT] / secs,
+                     rec[PANVK_G2_REC_CV_OVER] / secs, rec[PANVK_G2_REC_CV_ALL] / secs,
+                     rec[PANVK_G2_REC_CV_HANDED] / secs, rec[PANVK_G2_REC_CV_SIG_EMIT] / secs);
       {
          const unsigned long *m = &rec[PANVK_G2_REC_MERGE_WHY];
 
@@ -1911,8 +1915,7 @@ g2_carry_waits(struct panvk_device *dev, struct g2_carry *c, const struct g2_tra
          why = G2_CARRY_EARLY_ALL;
       else if (t->early_w)
          why = G2_CARRY_EARLY_W;
-      else if (p_atomic_read(&dev->g2_sparse_buffer_seen) ||
-               p_atomic_read(&dev->g2_host_imports) > 1)
+      else if (g2_track_aliased(dev))
          why = G2_CARRY_ALIAS;
       else if (c->q[k].w.all)
          why = k ? G2_CARRY_UNKNOWN_C : G2_CARRY_UNKNOWN_F;
