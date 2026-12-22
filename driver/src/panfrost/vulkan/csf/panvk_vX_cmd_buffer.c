@@ -2658,7 +2658,10 @@ g2_ird_relax_barrier(struct panvk_cmd_buffer *cmdbuf,
  * vertex/tiler one having drained, then waits for its signal, too. Bit 1, pricing only: whatever
  * vertex shaders write. Bit 2, with bit 0: a buffer copy does not wait for vertex/tiler work that
  * reads nothing of what it writes (g2_track_vertex()), as PANVK_G2_VT_TRACK bit 11 has it for
- * fragment work. */
+ * fragment work. Bit 3, with bit 0 and PANVK_G2_INV_LAZY bit 0: barriers with vertex stages in the
+ * second scope (everything -> everything) as well. Later vertex work then waits for the other two
+ * subqueues as before, and has nothing to wait for in its own as long as no vertex shader
+ * writes. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_vt_async, "PANVK_G2_VT_ASYNC", 0)
 
 unsigned
@@ -2716,7 +2719,9 @@ g2_vt_relax_barrier(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *inf
    const uint32_t dst = vk_stages_to_subqueue_mask(vk_collect_dependency_info_dst_stages(info),
                                                    SYNC_SCOPE_SECOND);
    const bool frag = dst & BITFIELD_BIT(f);
-   if ((dst & BITFIELD_BIT(vt)) || (deps->dst[vt].wait_subqueue_mask & ~BITFIELD_BIT(vt)) ||
+   const bool into_vt = (dst & BITFIELD_BIT(vt)) ||
+                        (deps->dst[vt].wait_subqueue_mask & ~BITFIELD_BIT(vt));
+   if ((into_vt && (!(mode & 8) || deps->dst[vt].conditional)) ||
        !(frag || (deps->dst[c].wait_subqueue_mask & BITFIELD_BIT(vt))) ||
        deps->dst[c].conditional || deps->dst[f].conditional ||
        !panvk_cache_flush_is_nop(&deps->src[vt].cache_flush) || g2_barrier_touches_host(info))

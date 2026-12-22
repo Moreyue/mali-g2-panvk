@@ -27,6 +27,9 @@ neg() { l=$1; shift; o=$(vt 0); for c in "$@"; do echo "$o" | grep -q "^$c bad=[
   echo "control $l: $(echo "$o" | grep -v 'bad=0/' | cut -d' ' -f1,2 | tr '\n' ' ' | cut -c1-600)"; [ "$(faults)" = 0 ] || { echo fault; exit 5; }; }
 va=$(getprop $P.g2.vt.async); A=$P.g2.vt.async; K=$P.g2.barrier.skip.pairs
 setprop $K 128; neg skip128 mrg-full; setprop $K ""
+# Vertex work going on at a barrier for everything, and nothing left that makes it wait.
+li=$(getprop $P.g2.inv.lazy); setprop $K 6; setprop $A 15; setprop $P.g2.inv.lazy 3; neg async15,skip6 mrg-vswar
+setprop $K ""; setprop $A "$va"; setprop $P.g2.inv.lazy "$li"
 export VTDEP_COPYBAR=1
 setprop $A 7; neg async7 mrg-vswar; setprop $K 64; neg async7,skip64 mrg-vswr; setprop $A "$va"
 neg skip64 mrg-vscopy mrg-vsrc mrg-cpvb mrg-cpvsubo mrg-cpvsssbo mrg-cpbda
