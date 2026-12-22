@@ -10,7 +10,7 @@ layout(location = 0) flat out uint val;
 layout(location = 0) in uint in_val;
 #elif MODE == 3
 layout(std140, set = 0, binding = 1) uniform U { uvec4 w[4]; } u;
-#elif MODE == 4 || MODE == 6
+#elif MODE == 4 || MODE == 6 || MODE == 12 || MODE == 13
 layout(std430, set = 0, binding = 0) buffer X { uint w[]; } x;
 #elif MODE == 8
 layout(set = 0, binding = 3) uniform usampler2D tex;
@@ -44,12 +44,16 @@ void main()
    val = Ref(p.addr).w[8];
 #elif MODE == 11
    val = h.w[1];
+#elif MODE == 12 /* writes, after a while */
+   x.w[8] = pc.value + slow(i);
+#elif MODE == 13 /* reads, after a while */
+   val = x.w[8u + slow(i)];
 #elif MODE == 6 /* writes what an earlier fragment shader reads */
    x.w[8] = 0xdeadu;
 #elif MODE == 7
    y.w[8] = x.w[8] + 1u;
 #endif
-#if MODE == 0 || MODE == 1 || MODE == 3 || MODE == 4 || (MODE >= 8 && MODE <= 11)
+#if MODE == 0 || MODE == 1 || MODE == 3 || MODE == 4 || (MODE >= 8 && MODE <= 11) || MODE == 13
    /* The hardware may shade varyings much later than positions: let the position depend on the
     * value too. A stale one moves the triangle off the target and the pixel keeps what it had. */
    if (val != pc.value)

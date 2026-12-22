@@ -136,6 +136,8 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_CF_OVER_ALL,
    /* source subqueues of an event that kept the waits left pending (PANVK_G2_EVENT_LAZY bit 2) */
    PANVK_G2_REC_EV_KEPT,
+   /* barriers the vertex/tiler subqueue did not stop at (PANVK_G2_VT_ASYNC) */
+   PANVK_G2_REC_VT_ASYNC,
    /* tokens left out because the entry was full (PANVK_G2_SBW_LEAVE) */
    PANVK_G2_REC_SBW_LEFT,
    /* SBW_CAP by source * 3 + the subqueue that had to wait */

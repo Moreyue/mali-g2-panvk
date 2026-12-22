@@ -1863,6 +1863,7 @@ g2_quiet_prepare(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps *deps,
       if (q->pos[j] && plan->start[j] == q->pos[j] &&
           q->point[j] == cmdbuf->state.cs[j].relative_sync_point &&
           !(deps->src[j].wait_sb_mask & ~q->sb[j]) &&
+          (j != PANVK_SUBQUEUE_VERTEX_TILER || !(deps->g2_signal_defer_sb[j] & ~q->vt_sb)) &&
           !(deps->g2_defer_others[j] & ~q->flush[j].others) &&
           g2_flush_covered(&deps->src[j].cache_flush, &q->flush[j]))
          plan->quiet |= BITFIELD_BIT(j);
@@ -1988,6 +1989,11 @@ g2_quiet_record(struct panvk_cmd_buffer *cmdbuf,
       if (signaled & BITFIELD_BIT(j)) {
          q->point[j] = cmdbuf->state.cs[j].relative_sync_point;
          q->sb[j] = deps->src[j].wait_sb_mask | deps->g2_signal_defer_sb[j];
+         /* A signal that waited for the jobs instead of the subqueue is no wait of its own. */
+         if (j == PANVK_SUBQUEUE_VERTEX_TILER) {
+            q->vt_sb = q->sb[j];
+            q->sb[j] = deps->src[j].wait_sb_mask;
+         }
          q->flush[j] = deps->src[j].cache_flush;
          q->flush[j].others |= deps->g2_defer_others[j];
          keep = true;
@@ -2162,6 +2168,11 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
             cmdbuf->wls.blocks[w].busy = false;
          cmdbuf->wls.shared_busy = 0;
       }
+#if PAN_ARCH == 15
+      if (i == PANVK_SUBQUEUE_VERTEX_TILER &&
+          (deps.src[i].wait_sb_mask & dev->csf.sb.all_iters_mask) == dev->csf.sb.all_iters_mask)
+         cmdbuf->state.g2_track.vt_wrote = cmdbuf->state.g2_track.vt_open = false;
+#endif
 
       struct panvk_cache_flush_info cache_flush = deps.src[i].cache_flush;
       if (!panvk_cache_flush_is_nop(&cache_flush)) {
@@ -2505,6 +2516,52 @@ g2_ird_relax_barrier(struct panvk_cmd_buffer *cmdbuf,
    deps->dst[frag].wait_subqueue_mask &= ~BITFIELD_BIT(frag);
    ird->owed = true;
 }
+
+/* PANVK_G2_VT_ASYNC (debug.mesa.panvk.g2.vt.async). Every source subqueue of a barrier drains
+ * before it signals, whether or not its own later work has to wait. Before a copy (everything ->
+ * transfer, what emulators record between render passes) that stops the vertex/tiler subqueue
+ * until all its jobs are done, though only the compute subqueue has to wait for them. Bit 0: with
+ * nothing but compute stages in the second scope the vertex/tiler subqueue goes on, and its signal
+ * waits for the jobs. Later vertex work can still follow through the compute subqueue, but has
+ * nothing to wait for there unless a vertex shader writes memory: not before one has, nor in a
+ * draw that does (g2_vt_async_draw()). Barriers with fragment stages in the second scope drain:
+ * the fragment subqueue only follows the tiling of its own pass. Bit 1, pricing only: whatever
+ * vertex shaders write. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_vt_async, "PANVK_G2_VT_ASYNC", 0)
+
+unsigned
+panvk_per_arch(g2_vt_async)(void)
+{
+   return debug_get_option_g2_vt_async();
+}
+
+static void
+g2_vt_relax_barrier(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info,
+                    struct panvk_cs_deps *deps)
+{
+   const struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   const uint32_t vt = PANVK_SUBQUEUE_VERTEX_TILER, c = PANVK_SUBQUEUE_COMPUTE;
+   const uint32_t iters = dev->csf.sb.all_iters_mask;
+   const unsigned mode = debug_get_option_g2_vt_async();
+
+   if (!(mode & 1) || !(deps->src[vt].wait_sb_mask & iters) || !debug_get_option_g2_barrier_sb() ||
+       cmdbuf->vk.level != VK_COMMAND_BUFFER_LEVEL_PRIMARY || cmdbuf->state.g2_lazy.in_render ||
+       deps->crc.count || cmdbuf->state.uses_poly_heap ||
+       (cmdbuf->state.g2_track.vt_wrote && !(mode & 2)))
+      return;
+   if (vk_stages_to_subqueue_mask(vk_collect_dependency_info_dst_stages(info),
+                                  SYNC_SCOPE_SECOND) != BITFIELD_BIT(c) ||
+       (deps->dst[vt].wait_subqueue_mask & ~BITFIELD_BIT(vt)) ||
+       !(deps->dst[c].wait_subqueue_mask & BITFIELD_BIT(vt)) || deps->dst[c].conditional ||
+       !panvk_cache_flush_is_nop(&deps->src[vt].cache_flush) || g2_barrier_touches_host(info))
+      return;
+
+   deps->g2_signal_defer_sb[vt] = iters;
+   deps->src[vt].wait_sb_mask &= ~iters;
+   deps->dst[vt].wait_subqueue_mask &= ~BITFIELD_BIT(vt);
+   cmdbuf->state.g2_track.vt_open = true;
+   panvk_g2_rec_stat(PANVK_G2_REC_VT_ASYNC);
+}
 #endif
 
 VKAPI_ATTR void VKAPI_CALL
@@ -2612,6 +2669,7 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
    }
    if (panvk_per_arch(g2_ird_mode)() & 2)
       g2_ird_relax_barrier(cmdbuf, pDependencyInfo, &deps);
+   g2_vt_relax_barrier(cmdbuf, pDependencyInfo, &deps);
    if (cmdbuf->state.g2_pm.barrier_ok) {
       /* Whoever waits here waits for the held job, and that invalidates them once it is done. */
       cmdbuf->state.g2_pm.others |= deps.g2_defer_others[PANVK_SUBQUEUE_FRAGMENT];
@@ -2966,6 +3024,7 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
     * too, whatever bit 6 does for the vertex/tiler subqueue. */
    cmdbuf->state.g2_track.cw[1].all = cmdbuf->state.g2_track.ca[1].all =
       !(panvk_per_arch(g2_vt_track)() & 4);
+   cmdbuf->state.g2_track.vt_wrote = cmdbuf->state.g2_track.vt_open = true;
    cmdbuf->state.g2_idvs_early = g2_early_begin(to_panvk_device(cmdbuf->vk.base.device));
 #endif
 
@@ -3064,6 +3123,7 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
       primary->state.g2_ird.owed = false;
       primary->state.g2_ird.set_any = false;
    }
+   primary->state.g2_track.vt_wrote = primary->state.g2_track.vt_open = true;
    /* Nor is it known what they do ahead of waits left to the submission. */
    if (primary->state.g2_track.open)
       primary->state.g2_track.early_all |= G2_EARLY_SECONDARY;

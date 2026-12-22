@@ -5588,6 +5588,21 @@ g2_mem_writes(const struct panvk_g2_mem_info *m)
    return false;
 }
 
+/* PANVK_G2_VT_ASYNC: the vertex shader of a draw may write memory. What earlier draws did with it
+ * comes first, and barriers no longer let the vertex/tiler subqueue go on until it has waited for
+ * this. */
+static void
+g2_vt_async_draw(struct panvk_cmd_buffer *cmdbuf)
+{
+   struct g2_track *t = &cmdbuf->state.g2_track;
+
+   if (t->vt_open && !(panvk_per_arch(g2_vt_async)() & 2))
+      cs_wait_slots(&cmdbuf->state.cs[PANVK_SUBQUEUE_VERTEX_TILER].builder,
+                    to_panvk_device(cmdbuf->vk.base.device)->csf.sb.all_iters_mask);
+   t->vt_open = false;
+   t->vt_wrote = true;
+}
+
 /* PANVK_G2_VT_TRACK: whether the vertex/tiler half of this draw has to wait for what subqueue x
  * did before the last barrier. */
 static enum panvk_g2_track_why
@@ -6094,6 +6109,11 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
       const unsigned track = panvk_per_arch(g2_vt_track)();
       const uint32_t track_need = track ? g2_track_draw(cmdbuf, &draw, vs, get_fs(cmdbuf)) : 0;
       const bool track_wait = track_need != 0;
+
+      if ((panvk_per_arch(g2_vt_async)() & 1) &&
+          (vs->info.writes_global ||
+           g2_mem_writes(&cmdbuf->state.gfx.vs.shader->desc_info.g2_mem)))
+         g2_vt_async_draw(cmdbuf);
 
       if (lazy->mask[PANVK_SUBQUEUE_VERTEX_TILER] &&
           ((track & 2) ? track_wait

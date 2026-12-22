@@ -48,11 +48,17 @@
  *   full: a copy puts the value into X, then six copies elsewhere, each with a barrier, a pass and a barrier, none
  *   of which has to wait for anything, then a slow fragment shader reads X, and the copy of the next step
  *   overwrites it: a driver that keeps count of the waits it left out must not lose this one.
+ *   vswr: a slow vertex shader writes the value into X, a barrier from everything to copies, a copy elsewhere, a
+ *   barrier from copies to everything, and a vertex shader reads X: the vertex work follows its own only through
+ *   the copy. vswar: the same way, but the first one slowly reads X and the second one overwrites it. vscopy: a
+ *   slow vertex shader reads X, and the copy of the next step overwrites it.
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
  * argument 1 cuts at every such place, 2 also submits each command buffer on its own, with no wait
  * in between.
  * VTDEP_PUSH=1 in the environment binds the descriptors with vkCmdPushDescriptorSetKHR instead of a set, and
  * pushes them again before every draw and dispatch (Eden binds everything this way).
+ * VTDEP_COPYBAR=1: in the dvs cases and in fs, vb, ringvb, ringfs and full of mrg, the barrier before a copy goes
+ * from everything to copies only, and the one after it from copies to everything (Eden's, around each copy).
  * VTDEP_EVENT puts an event next to the barrier after each write (Eden sets and waits ~70 per frame):
  * 1: the barrier, then an event from compute to compute that orders nothing of the case;
  * 2: a barrier from everything to the compute shader only, then an event from the compute shader to
@@ -316,6 +322,24 @@ stage_barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags sa, V
 }
 
 static void
+to_copy(VkCommandBuffer cmd)
+{
+   VkMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+      .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
+   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                        1, &b, 0, NULL, 0, NULL);
+}
+
+static void
+from_copy(VkCommandBuffer cmd)
+{
+   VkMemoryBarrier b = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+      .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+   vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+                        1, &b, 0, NULL, 0, NULL);
+}
+
+static void
 pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, uint32_t sw, uint32_t sh,
      VkPipeline p)
 {
@@ -332,9 +356,9 @@ pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, 
 /* W_FILL writes buffers only, and the same word everywhere: only readers of word 8 take it. */
 enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_FILL, W_COUNT, W_IMG = W_FILL };
 enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_WAR, M_IMGCS, M_IMGCS2, M_IMGTWO, M_WARFS, M_IMGFS, M_IMGFS2, M_SELF,
-       M_SELFWAR, M_IMGWAR, M_FULL, M_COUNT };
+       M_SELFWAR, M_IMGWAR, M_FULL, M_VSWR, M_VSWAR, M_VSCOPY, M_COUNT };
 static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img", "war", "imgcs", "imgcs2", "imgtwo", "warfs",
-                              "imgfs", "imgfs2", "self", "selfwar", "imgwar", "full"};
+                              "imgfs", "imgfs2", "self", "selfwar", "imgwar", "full", "vswr", "vswar", "vscopy"};
 enum { R_VB, R_IB, R_IND, R_VSUBO, R_VSSSBO, R_FSUBO, R_BDA, R_BDAU, R_COUNT };
 static const char *wname[] = {"comp", "frag", "copy", "ximg", "fill"};
 static const char *rname[] = {"vb", "ib", "ind", "vsubo", "vsssbo", "fsubo", "bda", "bdau"};
@@ -354,6 +378,8 @@ main(int argc, char **argv)
    const int push = push_env && atoi(push_env);
    const char *event_env = getenv("VTDEP_EVENT");
    const int evmode = event_env ? atoi(event_env) : 0;
+   const char *copybar_env = getenv("VTDEP_COPYBAR");
+   const int copybar_on = copybar_env && atoi(copybar_env);
 
    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
    if (!library) { fprintf(stderr, "%s\n", dlerror()); return 1; }
@@ -537,6 +563,7 @@ main(int argc, char **argv)
    VkPipeline g_plain = graphics(plain, fs, 0), g_chain_vs = graphics(M(vs_chain), fs, 0);
    VkPipeline g_store = graphics(M(vs_store), fs, 0), g_slow = graphics(plain, M(fs_slow), 0);
    VkPipeline g_load = graphics(plain, M(fs_load), 0);
+   VkPipeline g_vs_store = graphics(M(vs_slow_store), fs, 0), g_vs_load = graphics(M(vs_slow_load), fs, 0);
    VkPipeline c_tex = compute(M(comp_tex)), g_tex = graphics(plain, M(fs_value), 0), g_use_tex = graphics(M(vs_tex), fs, 0);
    VkPipeline g_use[R_COUNT];
    g_use[R_VB] = graphics(M(vs_vb), fs, 1);
@@ -696,6 +723,49 @@ main(int argc, char **argv)
                if (cut_end) CUT();
                continue;
             }
+            if (mrg && (mk == M_VSWR || mk == M_VSWAR || mk == M_VSCOPY)) {
+               VkBufferCopy other = {k * SLOT, k * SLOT, 64};
+
+               if (mk != M_VSWR) {
+                  staging[k * X_SIZE / 4 + 8] = v;
+                  VkBufferCopy region = {k * X_SIZE, 0, 64};
+                  vkCmdCopyBuffer(cmd, s, x, 1, &region);
+                  from_copy(cmd);
+               }
+               PUSH(v);
+               if (mk == M_VSWR)
+                  pass(cmd, dummy, DUMMY, DUMMY, 0, 1, 1, g_vs_store);
+               else
+                  pass(cmd, out, STEPS, 1, k, 1, 1, g_vs_load);
+               vkCmdDraw(cmd, 3, 1, 0, 0);
+               vkCmdEndRenderPass(cmd);
+               to_copy(cmd);
+               if (cut_mid) CUT();
+               if (mk == M_VSCOPY)
+                  continue;
+               vkCmdCopyBuffer(cmd, ring_s, ring, 1, &other);
+               from_copy(cmd);
+               if (many) CUT();
+               PUSH(v);
+               if (mk == M_VSWR)
+                  pass(cmd, out, STEPS, 1, k, 1, 1, g_use[R_VSSSBO]);
+               else
+                  pass(cmd, dummy, DUMMY, DUMMY, 0, 1, 1, g_store);
+               vkCmdDraw(cmd, 3, 1, 0, 0);
+               vkCmdEndRenderPass(cmd);
+               to_copy(cmd);
+               if (cut_end) CUT();
+               if (mk == M_VSWR) {
+                  /* The next step begins with vertex work. */
+                  vkCmdCopyBuffer(cmd, ring_s, ring, 1, &other);
+                  from_copy(cmd);
+               }
+               continue;
+            }
+            const int copybar = copybar_on && (dvs || mk == M_FS || mk == M_VB || mk == M_RINGVB || mk == M_RINGFS ||
+                                               mk == M_FULL);
+#define BEFORE_COPY() do { if (copybar) to_copy(cmd); else barrier(cmd); } while (0)
+#define AFTER_COPY() do { if (copybar) from_copy(cmd); else barrier(cmd); } while (0)
             if (dvs || mrg) {
                if (dvs) {
                   PUSH(v);
@@ -749,24 +819,27 @@ main(int argc, char **argv)
                   VkBufferCopy region = {k * X_SIZE, 0, 64};
                   vkCmdCopyBuffer(cmd, s, x, 1, &region);
                }
-               barrier(cmd);
+               AFTER_COPY();
                if (mrg && mk == M_FULL) {
                   for (uint32_t i = 0; i < 6; i++) {
                      VkBufferCopy other = {k * SLOT + i * X_SIZE, k * SLOT + i * X_SIZE, 64};
+                     if (copybar)
+                        to_copy(cmd);
                      vkCmdCopyBuffer(cmd, ring_s, ring, 1, &other);
-                     barrier(cmd);
+                     AFTER_COPY();
                      PUSH(v);
                      pass(cmd, dummy, DUMMY, DUMMY, 0, DUMMY, DUMMY, g_plain);
                      vkCmdDraw(cmd, 3, 1, 0, 0);
                      vkCmdEndRenderPass(cmd);
-                     barrier(cmd);
+                     if (!copybar)
+                        barrier(cmd);
                   }
                   if (cut_mid) CUT();
                   PUSH(v);
                   pass(cmd, out, STEPS, 1, k, 1, 1, g_slow);
                   vkCmdDraw(cmd, 3, 1, 0, 0);
                   vkCmdEndRenderPass(cmd);
-                  barrier(cmd);
+                  BEFORE_COPY();
                   if (cut_end) CUT();
                   continue;
                }
@@ -817,7 +890,7 @@ main(int argc, char **argv)
                if (in_ring && !push)
                   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
                vkCmdEndRenderPass(cmd);
-               barrier(cmd);
+               BEFORE_COPY();
                if (cut_end) CUT();
                continue;
             }

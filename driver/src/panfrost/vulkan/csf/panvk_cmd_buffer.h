@@ -614,6 +614,11 @@ struct g2_track {
    uintptr_t compute_pos;
    /* What is being recorded on the compute subqueue touches nothing a shader can. */
    bool own_compute;
+   /* PANVK_G2_VT_ASYNC: a vertex shader may have written memory since the vertex/tiler subqueue
+    * last waited for all of its own work. */
+   bool vt_wrote;
+   /* And: a barrier let that subqueue go on, or earlier command buffers may have. */
+   bool vt_open;
    /* Bit 6: the vertex/tiler subqueue leaves the waits still pending at the end of this command
     * buffer to the submission of the next ones, and those for work of earlier command buffers to
     * its own (g2_carry_waits() in panvk_vX_gpu_queue.c). open: the subqueues it has not waited
@@ -713,6 +718,8 @@ struct panvk_cmd_buffer {
          uintptr_t pos[PANVK_SUBQUEUE_COUNT];
          int32_t point[PANVK_SUBQUEUE_COUNT];
          uint32_t sb[PANVK_SUBQUEUE_COUNT];
+         /* of the vertex/tiler subqueue, with what only its signal waited for */
+         uint32_t vt_sb;
          struct panvk_cache_flush_info flush[PANVK_SUBQUEUE_COUNT];
          int32_t waited[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT];
       } g2_quiet;
@@ -1048,6 +1055,7 @@ unsigned panvk_per_arch(g2_vt_split)(void);
 unsigned panvk_per_arch(g2_vt_follow_buffers)(void);
 unsigned panvk_per_arch(g2_vt_track)(void);
 unsigned panvk_per_arch(g2_idvs_early)(void);
+unsigned panvk_per_arch(g2_vt_async)(void);
 uintptr_t panvk_per_arch(g2_compute_pos)(struct panvk_cmd_buffer *cmdbuf);
 /* Around what the driver records on the compute subqueue for itself and no shader can see. */
 void panvk_per_arch(g2_track_own_compute)(struct panvk_cmd_buffer *cmdbuf, bool begin);

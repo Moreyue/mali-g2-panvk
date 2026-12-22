@@ -1,6 +1,7 @@
 #!/system/bin/sh
 # Quick look at the dependencies of a build before it goes into a game: vulkan_vtdep with event modes 0, 2, 5 and 6, merge 1 and 0,
-# early varyings on, uncut and cut, then 8 at once; mrg-full has to fail with barrier.skip.pairs=128. About 5 min.
+# early varyings on, uncut and cut, the barriers Eden puts around copies (VTDEP_COPYBAR), then 8 at once; mrg-full has to fail with
+# barrier.skip.pairs=128, mrg-vswr and mrg-vswar with vt.async=3. About 5 min.
 # usage: [B=<binary>] sh vq.sh <tag> [prop=value...]   (props under debug.mesa.panvk., on for all of it)
 R=/data/local/tmp/mali-g2; cd $R; LV=/vendor/lib64:/vendor/lib64/egl:/system/lib64; t=$1; shift; B=${B:-vulkan_vtdep_all}; P=debug.mesa.panvk; bad=0
 if pidof io.github.freefrank.lostodyssey com.totkrecompandroid com.miHoYo.Yuanshen.nightly > /dev/null; then echo busy; echo VQ_DONE; exit 3; fi
@@ -15,9 +16,11 @@ for m in 1 0; do setprop $P.g2.pass.merge $m
   for ev in 0 2 5 6; do for cut in 0 1 2; do export VTDEP_EVENT=$ev; one $cut "merge=$m event=$ev"; done; done
   export VTDEP_EVENT=0; VTDEP_PUSH=1; export VTDEP_PUSH; one 0 "merge=$m push"; one 2 "merge=$m push"; unset VTDEP_PUSH
 done
-setprop $P.g2.pass.merge ""; setprop $P.g2.idvs.early 1
+setprop $P.g2.pass.merge ""; export VTDEP_COPYBAR=1; for cut in 0 1 2; do one $cut "copybar"; done; VTDEP_PUSH=1; export VTDEP_PUSH; one 0 "copybar push"; unset VTDEP_PUSH
+setprop $P.g2.idvs.early 1; one 0 "copybar early"; one 2 "copybar early"; unset VTDEP_COPYBAR
 for ev in 0 5; do for cut in 0 1 2; do export VTDEP_EVENT=$ev; one $cut "early event=$ev"; done; done
 setprop $P.g2.idvs.early ""; export VTDEP_EVENT=0
 for cut in 0 2; do for i in 1 2 3 4 5 6 7 8; do vt $cut > /data/local/tmp/vm$i.txt & done; wait
   n=$(cat /data/local/tmp/vm?.txt | grep -c 'RESULT bad=0$'); [ $n = 8 ] || bad=$((bad + 1)); echo "8 at once cut=$cut: $n good $(cat /data/local/tmp/vm?.txt | grep -v 'bad=0/' | grep -v RESULT | cut -d' ' -f1 | sort | uniq -c | tr '\n' ' ')"; rm -f /data/local/tmp/vm?.txt; done
 setprop $P.g2.barrier.skip.pairs 128; echo "has to be wrong: $(vt 0 | grep -E 'mrg-full|RESULT' | tr '\n' ' ')"; setprop $P.g2.barrier.skip.pairs ""
+va=$(getprop $P.g2.vt.async); setprop $P.g2.vt.async 3; echo "vswr and vswar have to be wrong: $(VTDEP_COPYBAR=1 vt 0 | grep -E 'mrg-vs|RESULT' | tr '\n' ' ')"; setprop $P.g2.vt.async "$va"

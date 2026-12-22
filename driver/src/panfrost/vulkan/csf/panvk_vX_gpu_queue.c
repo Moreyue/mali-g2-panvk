@@ -1677,7 +1677,7 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      "over_v=%.0f early=%.0f over_all=%.0f cap=vf%.0f/vc%.0f/fv%.0f/fc%.0f/cv%.0f/cf%.0f handed=%.0f sig_emit=%.0f vt_compute=%.0f cunk_site=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f "
                      "cunk_tag=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f "
                      "ev_src=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f "
-                     "ev_dst=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f ev_kept=%.0f",
+                     "ev_dst=%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f/%.0f ev_kept=%.0f vt_async=%.0f",
                      rec[PANVK_G2_REC_CF_SKIP] / secs, rec[PANVK_G2_REC_CF_OVER_W] / secs,
                      rec[PANVK_G2_REC_CF_OVER_R] / secs, rec[PANVK_G2_REC_CF_NOT_BUF] / secs,
                      rec[PANVK_G2_REC_CF_OVER_V] / secs, rec[PANVK_G2_REC_IDVS_EARLY] / secs,
@@ -1703,7 +1703,7 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      rec[PANVK_G2_REC_EV_DST + 2] / secs, rec[PANVK_G2_REC_EV_DST + 3] / secs,
                      rec[PANVK_G2_REC_EV_DST + 4] / secs, rec[PANVK_G2_REC_EV_DST + 5] / secs,
                      rec[PANVK_G2_REC_EV_DST + 6] / secs, rec[PANVK_G2_REC_EV_DST + 7] / secs,
-                     rec[PANVK_G2_REC_EV_KEPT] / secs);
+                     rec[PANVK_G2_REC_EV_KEPT] / secs, rec[PANVK_G2_REC_VT_ASYNC] / secs);
       {
          const unsigned long *m = &rec[PANVK_G2_REC_MERGE_WHY];
 
