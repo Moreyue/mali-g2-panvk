@@ -1068,6 +1068,25 @@ main(int argc, char **argv)
             vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, render_pipeline);
             vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
             if (bda) vkCmdPushConstants(command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 8, 8, &bda_address);
+            /* MALI_G2_TILES_BOX=n: every draw (the pass's first and the MALI_G2_TILES_DRAWS
+             * extras) covers an n x n box instead of the whole target, the k-th draw of the frame
+             * box k. Boxes cluster near the centre, or spread over the target with
+             * MALI_G2_TILES_BOX_SPREAD. N passes of one draw against one pass of N draws then
+             * cost the same shading, and the difference is what splitting into passes costs. */
+            const uint32_t box = getenv("MALI_G2_TILES_BOX") ?
+               strtoul(getenv("MALI_G2_TILES_BOX"), NULL, 10) : 0;
+            const int spread = getenv("MALI_G2_TILES_BOX_SPREAD") != NULL;
+            const uint32_t per_pass = 1 + (getenv("MALI_G2_TILES_DRAWS") ?
+               strtoul(getenv("MALI_G2_TILES_DRAWS"), NULL, 10) : 0);
+#define TILES_BOX(k) ((VkRect2D){{(int32_t)(spread ? ((k) * 197u) % (w > box ? w - box : 1) : \
+                                                     w / 2 - box / 2 + ((k) * 37u) % 97u - 48), \
+                                   (int32_t)(spread ? ((k) * 113u) % (h > box ? h - box : 1) : \
+                                                     h / 2 - box / 2 + ((k) * 23u) % 61u - 30)}, \
+                                  {box, box}})
+            if (box && box + 100 <= w && box + 64 <= h) {
+               VkRect2D first = TILES_BOX(repeat * per_pass);
+               vkCmdSetScissor(command, 0, 1, &first);
+            } else
             vkCmdSetScissor(command, 0, 1, &scissor);
             if (index_bits) vkCmdBindIndexBuffer(command, buffers[5], 0,
                index_bits == 16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
@@ -1089,6 +1108,8 @@ main(int argc, char **argv)
                strtoul(getenv("MALI_G2_TILES_DRAWS"), NULL, 10) : 0;
             for (uint32_t d = 0; d < extra_draws; d++) {
                VkRect2D none = {{(int32_t)(d % w), 0}, {1, 1}};
+               if (box && box + 100 <= w && box + 64 <= h)
+                  none = TILES_BOX(repeat * per_pass + d + 1);
                vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
                if (bda) vkCmdPushConstants(command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 8, 8, &bda_address);
                vkCmdSetScissor(command, 0, 1, &none);
