@@ -2598,7 +2598,10 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_vt_async, "PANVK_G2_VT_ASYNC", 0)
 unsigned
 panvk_per_arch(g2_vt_async)(void)
 {
-   return debug_get_option_g2_vt_async();
+   const unsigned v = debug_get_option_g2_vt_async();
+
+   /* Draws list what they read as part of PANVK_G2_VT_TRACK. */
+   return panvk_per_arch(g2_vt_track)() & 2 ? v : v & ~4u;
 }
 
 static void

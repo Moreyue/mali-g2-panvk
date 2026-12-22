@@ -5620,12 +5620,13 @@ g2_track_vertex(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *d
 {
    struct g2_ranges *r = &cmdbuf->state.g2_track.vr[1];
    const struct panvk_g2_mem_info *m = &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem;
+   const struct panvk_shader_variant *vs = panvk_shader_hw_variant(cmdbuf->state.gfx.vs.shader);
 
    if (r->all)
       return;
-   if (g2_mem_writes(m) || m->unknown_r || m->global_r || m->img_unknown || m->img_count ||
-       panvk_shader_hw_variant(cmdbuf->state.gfx.vs.shader)->info.reads_images ||
-       cmdbuf->state.uses_poly_heap || !g2_track_vt_reads(cmdbuf, draw, fs, r))
+   if (vs->info.writes_global || g2_mem_writes(m) || m->unknown_r || m->global_r || m->img_unknown ||
+       m->img_count || vs->info.reads_images || cmdbuf->state.uses_poly_heap ||
+       !g2_track_vt_reads(cmdbuf, draw, fs, r))
       r->all = true;
 }
 

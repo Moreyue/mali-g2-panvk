@@ -52,7 +52,9 @@
  *   barrier from copies to everything, and a vertex shader reads X: the vertex work follows its own only through
  *   the copy. vswar: the same way, but the first one slowly reads X and the second one overwrites it. vscopy: a
  *   slow vertex shader reads X, and the copy of the next step overwrites it. vsrc: a slow vertex shader writes
- *   the value into X, a copy takes it from there to a place of its own, and the next pass reads that.
+ *   the value into X, a copy takes it from there to a place of its own, and the next pass reads that. cp<reader>:
+ *   a slow vertex shader that never touches X, a draw behind it in the same pass that reads X one of the ways
+ *   above, and the copy of the next step overwrites X.
  * Each frame is cut into 4 command buffers, half of the cuts between a write and its read. The last
  * argument 1 cuts at every such place, 2 also submits each command buffer on its own, with no wait
  * in between.
@@ -357,9 +359,10 @@ pass(VkCommandBuffer cmd, VkFramebuffer fb, uint32_t w, uint32_t h, uint32_t x, 
 /* W_FILL writes buffers only, and the same word everywhere: only readers of word 8 take it. */
 enum { W_COMP, W_FRAG, W_COPY, W_XIMG, W_FILL, W_COUNT, W_IMG = W_FILL };
 enum { M_FS, M_VB, M_RINGVB, M_RINGFS, M_STORE, M_IMG, M_WAR, M_IMGCS, M_IMGCS2, M_IMGTWO, M_WARFS, M_IMGFS, M_IMGFS2, M_SELF,
-       M_SELFWAR, M_IMGWAR, M_FULL, M_VSWR, M_VSWAR, M_VSCOPY, M_VSRC, M_COUNT };
+       M_SELFWAR, M_IMGWAR, M_FULL, M_VSWR, M_VSWAR, M_VSCOPY, M_VSRC, M_CP, M_COUNT = M_CP + 8 };
 static const char *mname[] = {"fs", "vb", "ringvb", "ringfs", "store", "img", "war", "imgcs", "imgcs2", "imgtwo", "warfs",
-                              "imgfs", "imgfs2", "self", "selfwar", "imgwar", "full", "vswr", "vswar", "vscopy", "vsrc"};
+                              "imgfs", "imgfs2", "self", "selfwar", "imgwar", "full", "vswr", "vswar", "vscopy", "vsrc",
+                              "cpvb", "cpib", "cpind", "cpvsubo", "cpvsssbo", "cpfsubo", "cpbda", "cpbdau"};
 enum { R_VB, R_IB, R_IND, R_VSUBO, R_VSSSBO, R_FSUBO, R_BDA, R_BDAU, R_COUNT };
 static const char *wname[] = {"comp", "frag", "copy", "ximg", "fill"};
 static const char *rname[] = {"vb", "ib", "ind", "vsubo", "vsssbo", "fsubo", "bda", "bdau"};
@@ -623,7 +626,7 @@ main(int argc, char **argv)
       const uint32_t mk = mrg ? c - (dvs0 + 2) : 0;
       const int img = c >= W_COUNT * R_COUNT + 4 && !dvs && !mrg, through = c == W_COUNT * R_COUNT + 3;
       const uint32_t wr = dvs || mrg ? W_COPY : img ? c - (W_COUNT * R_COUNT + 4) : through ? W_FRAG : c / R_COUNT;
-      const uint32_t rd = dvs ? (c == dvs0 ? R_VSUBO : R_VB) : mrg ? (mk == M_VB || mk == M_RINGVB ? R_VB : R_FSUBO) : c % R_COUNT;
+      const uint32_t rd = dvs ? (c == dvs0 ? R_VSUBO : R_VB) : mrg ? (mk >= M_CP ? mk - M_CP : mk == M_VB || mk == M_RINGVB ? R_VB : R_FSUBO) : c % R_COUNT;
       const int war = c == W_COUNT * R_COUNT, chain = c == W_COUNT * R_COUNT + 1,
          via = c == W_COUNT * R_COUNT + 2;
       uint32_t bad = 0, got0 = 0, want0 = 0;
@@ -722,6 +725,41 @@ main(int argc, char **argv)
                vkCmdEndRenderPass(cmd);
                barrier(cmd);
                if (cut_end) CUT();
+               continue;
+            }
+            if (mrg && mk >= M_CP) {
+               const VkDeviceSize at = 32;
+               uint32_t *d = staging + k * X_SIZE / 4;
+               VkBufferCopy region = {k * X_SIZE, 0, 64};
+
+               d[0] = 3 * v; d[1] = 3 * v + 1; d[2] = 3 * v + 2;
+               d[4] = 3; d[5] = 1; d[6] = 3 * v; d[7] = 0; d[8] = v;
+               vkCmdCopyBuffer(cmd, s, x, 1, &region);
+               from_copy(cmd);
+               dbi[0] = (VkDescriptorBufferInfo){ring, (k + 1) * SLOT - X_SIZE, X_SIZE};
+               PUSH(v);
+               if (!push)
+                  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &ring_sets[k], 0, NULL);
+               pass(cmd, out, STEPS, 1, k, 1, 1, g_vs_load);
+               vkCmdDraw(cmd, 3, 4, 0, 0);
+               dbi[0] = (VkDescriptorBufferInfo){x, 0, X_SIZE};
+               PUSH(v);
+               if (!push)
+                  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
+               vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_use[rd]);
+               if (rd == R_VB)
+                  vkCmdBindVertexBuffers(cmd, 0, 1, &x, &at);
+               if (rd == R_IB) {
+                  vkCmdBindIndexBuffer(cmd, x, 0, VK_INDEX_TYPE_UINT32);
+                  vkCmdDrawIndexed(cmd, 3, 1, 0, 0, 0);
+               } else if (rd == R_IND) {
+                  vkCmdDrawIndirect(cmd, x, 16, 1, 16);
+               } else {
+                  vkCmdDraw(cmd, 3, 1, 0, 0);
+               }
+               vkCmdEndRenderPass(cmd);
+               to_copy(cmd);
+               if (cut_mid) CUT();
                continue;
             }
             if (mrg && mk == M_VSRC) {
