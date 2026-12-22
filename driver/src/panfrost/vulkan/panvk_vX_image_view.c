@@ -191,6 +191,9 @@ prepare_tex_descs(struct panvk_image_view *view)
       view->has_g2_plain = true;
       pview.planes[0].image = swapped ? &other->planes[0].image : &image->planes[0].image;
       g2_plain_pview.planes[0].image = swapped ? &image->planes[0].image : &other->planes[0].image;
+      tex_payload_size = GENX(pan_texture_estimate_payload_size)(&pview);
+      alloc_info.size = tex_payload_size * tex_desc_count;
+      alloc_info.alignment = GENX(pan_texture_get_payload_alignment)(&pview);
       g2_plain_size = ALIGN_POT(GENX(pan_texture_estimate_payload_size)(&g2_plain_pview),
                                 GENX(pan_texture_get_payload_alignment)(&g2_plain_pview));
       alloc_info.alignment = MAX2(alloc_info.alignment,
