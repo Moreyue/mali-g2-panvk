@@ -5717,9 +5717,12 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
 {
    struct g2_track *t = &cmdbuf->state.g2_track;
    const unsigned opts = panvk_per_arch(g2_vt_track)();
+   /* A barrier can also leave a wait on a subqueue it does not name: what a source it does name had
+    * itself waited for (g2_quiet_prepare()). */
+   const uint32_t pend = t->pend | cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_VERTEX_TILER];
    uint32_t need = 0;
 
-   for (uint32_t x = 0; t->pend && x < PANVK_SUBQUEUE_COUNT; x++) {
+   for (uint32_t x = 0; pend && x < PANVK_SUBQUEUE_COUNT; x++) {
       const enum panvk_g2_track_why why = g2_track_draw_needs(cmdbuf, draw, vs, fs, x);
 
       if (why == PANVK_G2_TRACK_NONE) {
