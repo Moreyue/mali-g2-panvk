@@ -154,6 +154,12 @@ enum panvk_g2_rec_stat {
    /* why a pass was not held (enum panvk_g2_pm_no) */
    PANVK_G2_REC_PM_NO,
    PANVK_G2_REC_PM_NO_END = PANVK_G2_REC_PM_NO + 15,
+   /* PANVK_G2_OQ_LAZY: ends of occlusion queries put off, times they were seen to in the middle
+    * and at the end of a command buffer, jobs that still see to queries of their own */
+   PANVK_G2_REC_OQ_DEFER,
+   PANVK_G2_REC_OQ_SETTLE,
+   PANVK_G2_REC_OQ_END,
+   PANVK_G2_REC_OQ_CHAIN,
    PANVK_G2_REC_COUNT,
 };
 
@@ -198,7 +204,7 @@ enum panvk_g2_pm_no {
    PANVK_G2_PM_NO_ATT,    /* resolves, planes, extensions of an attachment, or none at all */
    PANVK_G2_PM_NO_EMPTY,  /* nothing drawn */
    PANVK_G2_PM_NO_SELF,   /* it may sample its attachments */
-   PANVK_G2_PM_NO_QUERY,  /* occlusion queries, timestamps */
+   PANVK_G2_PM_NO_QUERY,  /* queries active past its end, timestamps, no PANVK_G2_OQ_LAZY */
    PANVK_G2_PM_NO_SIZE,   /* too many vertices or passes */
    PANVK_G2_PM_NO_COUNT,
    PANVK_G2_PM_OK = PANVK_G2_PM_NO_COUNT,

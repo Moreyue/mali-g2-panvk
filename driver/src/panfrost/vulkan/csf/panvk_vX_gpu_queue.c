@@ -1738,6 +1738,10 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                         no[PANVK_G2_PM_NO_SELF] / secs, no[PANVK_G2_PM_NO_QUERY] / secs,
                         no[PANVK_G2_PM_NO_SIZE] / secs);
       }
+      panvk_g2_trace("recstat oq per_s defer=%.0f settle=%.0f end=%.0f chain=%.0f passes=%.0f",
+                     rec[PANVK_G2_REC_OQ_DEFER] / secs, rec[PANVK_G2_REC_OQ_SETTLE] / secs,
+                     rec[PANVK_G2_REC_OQ_END] / secs, rec[PANVK_G2_REC_OQ_CHAIN] / secs,
+                     rec[PANVK_G2_REC_PASSES] / secs);
       panvk_g2_trace("bufwstat per_s widen=%.0f/%.0f dispatch=%.0f draw=%.0f draw_writes=%.0f "
                      "noatest=%.0f/a2c%.0f/late%.0f nofs=%.0f/new%.0f clrmerge=%.0f ubobufs=%u/stor%u",
                      rec[PANVK_G2_REC_WIDEN_ELIG] / secs, rec[PANVK_G2_REC_WIDEN_APPLIED] / secs,

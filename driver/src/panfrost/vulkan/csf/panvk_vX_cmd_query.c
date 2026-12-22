@@ -26,6 +26,108 @@
 #include "panvk_query_pool.h"
 #include "panvk_queue.h"
 
+#if PAN_ARCH == 15
+/* PANVK_G2_OQ_LAZY, default 1: a pass with occlusion queries used to clean L2 and the load/store
+ * caches after its fragment job, then walk a list to make its queries available. An emulator that
+ * counts samples all the time has a query in every pass, several hundred per frame. Nobody can
+ * tell before the results are copied or the pool is reset, an event is set or waited for, or the
+ * command buffer ends, so it is done there, for all queries at once. 0: after each job. 2, unsafe, a
+ * negative control for tests: before the job. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_oq_lazy, "PANVK_G2_OQ_LAZY", 1)
+
+bool
+panvk_per_arch(g2_oq_defer)(struct panvk_cmd_buffer *cmdbuf, uint64_t addr, uint32_t count)
+{
+   __typeof__(cmdbuf->state.g2_oq) *oq = &cmdbuf->state.g2_oq;
+   const uint32_t size = sizeof(struct panvk_query_available_obj);
+
+   /* The job of a pass that is suspended or resumed may be in another command buffer. */
+   if (!debug_get_option_g2_oq_lazy() || cmdbuf->vk.level != VK_COMMAND_BUFFER_LEVEL_PRIMARY ||
+       (cmdbuf->state.gfx.render.flags &
+        (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT)))
+      return false;
+
+   if (debug_get_option_g2_oq_lazy() & 2) {
+      struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_FRAGMENT);
+      struct cs_index obj = cs_scratch_reg64(b, 0);
+      struct cs_index val = cs_scratch_reg32(b, 2);
+
+      cs_move32_to(b, val, 1);
+      for (uint32_t i = 0; i < count; i++) {
+         cs_move64_to(b, obj, addr + (uint64_t)i * size);
+         cs_sync32_set(b, true, MALI_CS_SYNC_SCOPE_CSG, val, obj, cs_now());
+      }
+      return true;
+   }
+
+   if (oq->n && oq->run[oq->n - 1].addr + (uint64_t)oq->run[oq->n - 1].count * size == addr) {
+      oq->run[oq->n - 1].count += count;
+   } else if (oq->n < ARRAY_SIZE(oq->run)) {
+      oq->run[oq->n].addr = addr;
+      oq->run[oq->n++].count = count;
+   } else {
+      return false;
+   }
+   panvk_g2_rec_stat(PANVK_G2_REC_OQ_DEFER);
+   return true;
+}
+
+void
+panvk_per_arch(g2_oq_settle)(struct panvk_cmd_buffer *cmdbuf, bool at_end)
+{
+   __typeof__(cmdbuf->state.g2_oq) *oq = &cmdbuf->state.g2_oq;
+   const uint32_t size = sizeof(struct panvk_query_available_obj);
+
+   if (!oq->n)
+      return;
+
+   assert(!cmdbuf->state.g2_pm.hold && !cmdbuf->state.g2_pm.cont);
+   panvk_g2_rec_stat(at_end ? PANVK_G2_REC_OQ_END : PANVK_G2_REC_OQ_SETTLE);
+
+   struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_FRAGMENT);
+
+   if (at_end) {
+      /* Nobody waits for the objects with a sync wait, and their memory isn't cached. */
+      struct cs_index vals = cs_scratch_reg_tuple(b, 0, 16);
+      struct cs_index addr = cs_scratch_reg64(b, 16);
+
+      STATIC_ASSERT(sizeof(struct panvk_query_available_obj) == 8);
+      for (uint32_t i = 0; i < 16; i += 2)
+         cs_move64_to(b, cs_scratch_reg64(b, i), 1);
+      for (uint32_t r = 0; r < oq->n; r++) {
+         for (uint32_t i = 0; i < oq->run[r].count; i += 8) {
+            const uint32_t n = MIN2(oq->run[r].count - i, 8), k = i % 2048;
+
+            /* The offset of a store has 16 bits and a sign. */
+            if (!k)
+               cs_move64_to(b, addr, oq->run[r].addr + (uint64_t)i * size);
+            cs_store(b, vals, addr, BITFIELD_MASK(2 * n), k * size);
+         }
+      }
+      cs_flush_stores(b);
+   } else {
+      struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+      struct cs_index obj = cs_scratch_reg64(b, 0);
+      struct cs_index val = cs_scratch_reg32(b, 2);
+
+      /* As in panvk_cmd_end_occlusion_query(). */
+      cs_move32_to(b, val, 0);
+      cs_flush_caches(b, MALI_CS_FLUSH_MODE_CLEAN, MALI_CS_FLUSH_MODE_CLEAN,
+                      MALI_CS_OTHER_FLUSH_MODE_NONE, val,
+                      cs_defer(dev->csf.sb.all_iters_mask, SB_ID(DEFERRED_FLUSH)));
+      cs_move32_to(b, val, 1);
+      for (uint32_t r = 0; r < oq->n; r++) {
+         for (uint32_t i = 0; i < oq->run[r].count; i++) {
+            cs_move64_to(b, obj, oq->run[r].addr + (uint64_t)i * size);
+            cs_sync32_set(b, true, MALI_CS_SYNC_SCOPE_CSG, val, obj,
+                          cs_defer(SB_MASK(DEFERRED_FLUSH), SB_ID(DEFERRED_SYNC)));
+         }
+      }
+   }
+   oq->n = 0;
+}
+#endif
+
 static enum panvk_subqueue_id
 panvk_subqueue_for_query_type(VkQueryType type)
 {
@@ -316,6 +418,11 @@ panvk_cmd_end_occlusion_query(struct panvk_cmd_buffer *cmd,
     * Therefore, if the occlusion query ends outside of a render pass, multiview
     * should not be active. */
    assert(cmd->state.gfx.render.view_mask == 0);
+
+#if PAN_ARCH == 15
+   if (panvk_per_arch(g2_oq_defer)(cmd, syncobj_addr, 1))
+      return;
+#endif
 
    struct cs_builder *b = panvk_get_cs_builder(cmd, PANVK_SUBQUEUE_FRAGMENT);
    struct cs_index oq_syncobj = cs_scratch_reg64(b, 0);
@@ -728,6 +835,7 @@ panvk_per_arch(CmdResetQueryPool)(VkCommandBuffer commandBuffer,
 #if PAN_ARCH == 15
    g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
    g2_pm_break(cmd, PANVK_G2_PM_CMD);
+   panvk_per_arch(g2_oq_settle)(cmd, false);
 #endif
 
    if (queryCount == 0)
@@ -845,6 +953,7 @@ panvk_per_arch(CmdCopyQueryPoolResults)(
 #if PAN_ARCH == 15
    g2_merge_note(cmd, PANVK_G2_MERGE_QUERY);
    g2_pm_break(cmd, PANVK_G2_PM_CMD);
+   panvk_per_arch(g2_oq_settle)(cmd, false);
 #endif
    VK_FROM_HANDLE(panvk_buffer, dst_buffer, dstBuffer);
 

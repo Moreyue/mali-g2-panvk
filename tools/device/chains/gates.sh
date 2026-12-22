@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # Gates for a build whose default barriers changed: all of vulkan_vtdep (bin/$B, vulkan_vtdep_all if not set) with
 # PANVK_G2_PASS_MERGE 0 and 1, descriptor sets and push descriptors, without and with events (VTDEP_EVENT=2), cut 0, 1, 2;
-# 8 at once; barrier.skip=6 as the negative control; the regression with the knob at 1 and 0 (REGRESS="1 0"). About 25 min.
+# 8 at once; barrier.skip=6 as the negative control; occlusion queries (oqtest.sh); the regression with the knob at 1 and 0 (REGRESS="1 0"). About 25 min.
 # Then $NEXT, given the same arguments, if nothing was wrong. exp328 and exp329 ran it as seq453.sh with k451.sh next.
 # usage: [B=<binary>] [REGRESS="1"] [NEXT=k451.sh] sh gates.sh <tag> [arguments for $NEXT]
 R=/data/local/tmp/mali-g2; cd $R; LV=/vendor/lib64:/vendor/lib64/egl:/system/lib64; O=/storage/emulated/0/Download/panvk-regress
@@ -16,6 +16,8 @@ restore() { for p in $(pidof $B); do kill -9 $p; done; clear; echo "dmesg $(faul
 trap restore EXIT; trap 'exit 4' INT TERM HUP
 vt() { LD_LIBRARY_PATH=$LV timeout 500 $R/bin/$B $R/drv/$new/libvulkan_panfrost.so 3 20000 ${1:-0} 2> /dev/null; }
 gate() { [ "$(faults)" = 0 ] || { echo "fault after $1, stop"; dmesg | tail -40 > sgtotk/gates-dmesg.txt; exit 5; }; }
+sh oqtest.sh $new > sgtotk/oqtest.txt 2>&1; grep -q '^wrong=0' sgtotk/oqtest.txt || wrong=1
+echo "queries: $(grep -E '^lazy|^wrong' sgtotk/oqtest.txt | tr '\n' ' ')"; gate queries
 for v in 0 1; do setprop $M $v
   for ev in 0 2; do for push in 0 1; do for cut in 0 1 2; do
     o=$(VTDEP_PUSH=$push VTDEP_EVENT=$ev vt $cut); r=$(echo "$o" | grep -o 'RESULT bad=.*'); [ "$r" = "RESULT bad=0" ] || wrong=1

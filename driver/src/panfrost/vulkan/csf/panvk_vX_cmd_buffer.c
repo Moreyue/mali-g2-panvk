@@ -178,7 +178,8 @@ finish_cs(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue)
    struct cs_index flush_id = cs_scratch_reg32(b, 0);
 
 #if PAN_ARCH == 15
-   if (debug_get_option_g2_finish_noflush() && pan_kmod_kbase_is_csf(dev->kmod.dev))
+   if (debug_get_option_g2_finish_noflush() && pan_kmod_kbase_is_csf(dev->kmod.dev) &&
+       !(subqueue == PANVK_SUBQUEUE_FRAGMENT && cmdbuf->state.g2_oq.n))
       goto skip_flush;
 #endif
    panvk_per_arch(panvk_instr_begin_work)(subqueue, cmdbuf,
@@ -198,6 +199,8 @@ finish_cs(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue)
       subqueue, cmdbuf, PANVK_INSTR_WORK_TYPE_FLUSH_CACHE, &instr_info_flush);
 #if PAN_ARCH == 15
 skip_flush:
+   if (subqueue == PANVK_SUBQUEUE_FRAGMENT)
+      panvk_per_arch(g2_oq_settle)(cmdbuf, true);
 #endif
 
    /* If this is a secondary command buffer, we don't poison the reg file to
@@ -2939,8 +2942,11 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
    if (primary->state.g2_pm.cont)
       panvk_per_arch(g2_pm_split)(primary, PANVK_G2_PM_CMD, true);
    primary->state.g2_pm.known = false;
-   if (!primary->state.g2_lazy.in_render)
+   if (!primary->state.g2_lazy.in_render) {
       panvk_per_arch(g2_flush_pending_clear)(primary);
+      /* They may copy the results. */
+      panvk_per_arch(g2_oq_settle)(primary, false);
+   }
 #endif
 
    primary->state.g2_vt_synced = 0;

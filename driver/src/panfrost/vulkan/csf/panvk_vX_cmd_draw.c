@@ -3603,6 +3603,13 @@ wrap_prev_oq(struct panvk_cmd_buffer *cmdbuf)
    const uint32_t n_views =
       MAX2(1, util_bitcount(cmdbuf->state.gfx.render.view_mask));
 
+#if PAN_ARCH == 15
+   if (panvk_per_arch(g2_oq_defer)(cmdbuf, last_syncobj, n_views)) {
+      cmdbuf->state.gfx.render.oq.last = 0;
+      return VK_SUCCESS;
+   }
+#endif
+
    for (uint32_t view_idx = 0; view_idx < n_views; ++view_idx) {
       struct pan_ptr new_oq_node = panvk_cmd_alloc_dev_mem(
          cmdbuf, desc, sizeof(struct panvk_cs_occlusion_query), 8);
@@ -5931,7 +5938,7 @@ g2_pm_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *fs, uint6
    const enum u_tristate pv = cmdbuf->state.gfx.render.first_provoking_vertex;
    int why = -1;
 
-   if (cmdbuf->state.gfx.occlusion_query.syncobj || cmdbuf->state.gfx.prims_generated_query.ptr)
+   if (cmdbuf->state.gfx.prims_generated_query.ptr)
       why = PANVK_G2_PM_QUERY;
    else if (!cmdbuf->state.gfx.vk_meta && pv != U_TRISTATE_UNSET &&
             pv != u_tristate_make(dyns->rs.provoking_vertex ==
@@ -7564,6 +7571,10 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
       &cmdbuf->state.cs[PANVK_SUBQUEUE_FRAGMENT].tracing;
    struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_FRAGMENT);
    bool has_oq_chain = cmdbuf->state.gfx.render.oq.chain != 0;
+#if PAN_ARCH == 15
+   if (has_oq_chain)
+      panvk_g2_rec_stat(PANVK_G2_REC_OQ_CHAIN);
+#endif
 
    /* Now initialize the fragment bits. */
    cs_update_frag_ctx(b) {
@@ -8010,11 +8021,16 @@ g2_pm_try_hold(struct panvk_cmd_buffer *cmdbuf)
       no = PANVK_G2_PM_NO_EMPTY;
    else if (cmdbuf->state.g2_self.read) /* another pass might write what this samples in some tile */
       no = PANVK_G2_PM_NO_SELF;
-   else if (render->oq.chain || render->oq.last || cmdbuf->state.gfx.occlusion_query.syncobj ||
-            cmdbuf->state.deferred_timestamps)
+   else if (render->oq.chain || cmdbuf->state.gfx.occlusion_query.syncobj ||
+            cmdbuf->state.gfx.prims_generated_query.syncobj || cmdbuf->state.deferred_timestamps)
       no = PANVK_G2_PM_NO_QUERY;
    else if (pm->verts > 256 * 1024 || (pm->cont && pm->passes >= 64))
       no = PANVK_G2_PM_NO_SIZE;
+   /* Once the shared job is recorded, g2_oq_settle() sees to the queries of all its passes. A
+    * query still active after the pass was refused above. */
+   else if (pm->known && render->oq.last &&
+            !panvk_per_arch(g2_oq_defer)(cmdbuf, render->oq.last, 1))
+      no = PANVK_G2_PM_NO_QUERY;
    if (!pm->known || no != PANVK_G2_PM_OK) {
       if (pm->known)
          panvk_g2_rec_stat(PANVK_G2_REC_PM_NO + no);
@@ -8038,6 +8054,7 @@ g2_pm_try_hold(struct panvk_cmd_buffer *cmdbuf)
    render->fbds = (struct pan_ptr){0};
    render->flags = 0;
    render->suspended = false;
+   memset(&render->oq, 0, sizeof(render->oq));
    /* The fragment subqueue has work the next barrier has to signal for, not recorded though. */
    cmdbuf->state.g2_quiet.pos[PANVK_SUBQUEUE_FRAGMENT] = 0;
    cmdbuf->state.g2_lazy.in_render = false;

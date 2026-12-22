@@ -158,6 +158,7 @@ panvk_per_arch(CmdSetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
    G2_CUNK_TAG(cmdbuf, 6);
    g2_merge_note(cmdbuf, PANVK_G2_MERGE_EVSET);
    g2_pm_break(cmdbuf, PANVK_G2_PM_CMD);
+   panvk_per_arch(g2_oq_settle)(cmdbuf, false);
 #endif
    VK_FROM_HANDLE(panvk_event, event, _event);
    struct panvk_cs_deps deps = {0};
@@ -363,6 +364,8 @@ panvk_per_arch(CmdWaitEvents2)(VkCommandBuffer commandBuffer,
 
 #if PAN_ARCH == 15
    if (!cmdbuf->state.g2_lazy.in_render) {
+      /* The host may set the event once it has seen the results. */
+      panvk_per_arch(g2_oq_settle)(cmdbuf, false);
       for (uint32_t i = 0; i < eventCount; i++)
          panvk_per_arch(g2_pending_clear_barrier)(cmdbuf, &pDependencyInfos[i]);
    }

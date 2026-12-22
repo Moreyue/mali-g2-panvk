@@ -899,6 +899,16 @@ struct panvk_cmd_buffer {
          /* memory of the attachments, known while cont is set */
          struct g2_ranges mem;
       } g2_pm;
+      /* PANVK_G2_OQ_LAZY: occlusion queries that have ended and whose fragment jobs are recorded,
+       * or held back in g2_pm, but that nothing makes available yet: runs of neighbours in a
+       * pool. See g2_oq_settle(). */
+      struct {
+         uint32_t n;
+         struct {
+            uint64_t addr;
+            uint32_t count;
+         } run[32];
+      } g2_oq;
 
       struct panvk_cond_render_state cond_render;
    } state;
@@ -935,6 +945,13 @@ g2_pm_break(struct panvk_cmd_buffer *cmdbuf, unsigned why)
    if (cmdbuf->state.g2_pm.hold)
       panvk_per_arch(g2_pm_close)(cmdbuf, why);
 }
+
+/* PANVK_G2_OQ_LAZY: leave it to g2_oq_settle() to make the occlusion queries with the count
+ * availability objects at addr available. False if the caller has to see to it. */
+bool panvk_per_arch(g2_oq_defer)(struct panvk_cmd_buffer *cmdbuf, uint64_t addr, uint32_t count);
+/* Outside render passes, with no fragment job held back: do it. at_end: finish_cs() has just
+ * waited for everything and cleaned the caches. */
+void panvk_per_arch(g2_oq_settle)(struct panvk_cmd_buffer *cmdbuf, bool at_end);
 #endif
 
 VK_DEFINE_HANDLE_CASTS(panvk_cmd_buffer, vk.base, VkCommandBuffer,
