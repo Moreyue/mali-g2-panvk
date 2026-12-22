@@ -57,7 +57,7 @@ Policy marker: biblioklept
 
 **驱动**：HEAD 见 `git log -- driver`，默认值见 [KNOBS.md](KNOBS.md)。最近的默认改动：exp185 的四项编译器默认（2.69 §63），`PAN_G2_MEDIUMP=1`（§73），`PAN_G2_ISEL` 加位 19 = 655615（exp192，§78），exp209 的五项（`FINISH_NOFLUSH`、`PROMO_REUSE`、`IDVS_STORE_POS`、`UBO_PUSH=23`、`PAN_G2_ISEL=3899647`，§108、§109，每三角形 `GPU_ACTIVE` −1.5 到 −1.9%），exp221 的 varying 打包加长顶点 shader 提前着色（`PAN_G2_LINK_VARY=2`、`PANVK_G2_EARLY_VS=8192`，§125、§126，每三角形 `GPU_ACTIVE` TOTK −2.0%、LOR −4.0%），exp236 的 `PANVK_G2_VT_TRACK=2`（顶点队列只在碰到前面写过的内存时才等，§132，TOTK 238.74 MHz 每三角形 −4.1%、+7.6% fps，LOR 不变）；exp301 起 `VT_TRACK` 对所有应用都是 226，不再按包名取（2.70 §45）；exp302 编译器两处提速、输出逐字节不变，TOTK 最慢的着色器主机上 6.7 → 0.6 s、平板上 decal 建管线 2.9 → 1.8 s（§46）。按包名取默认值的只剩 TOTKDroid 的录制线程、驱动补帧和客体堆导入。
 
-**平板上的驱动**：`drv/` 下每个 18 MB；最新是 exp302（`6a29c8752f5c0ca6106b942c0be05341`，exp301 加编译提速，回归 44 项全过，2.70 §46）和 exp301（`3394dada3e593781c13411445de924b9`，`VT_TRACK` 所有应用 226，回归 44 项、`astccheck` 120 例全过，§45），都还没有装进任何槽；当前推荐 exp295（`b77943d819494e31c0279863c58d16c4`，带 LSFG，exp293 加渲染线程少两处原子操作和计算队列拷贝的写入范围，回归 44 项全过，2.70 §38）；exp293（`049b0f1a169748657a11bf39a98a9eb4`，exp292 加 TOTKDroid 进程里 `VT_TRACK` 默认 226，2.70 §35）；exp292（`5d7b25288238a7202c7406c1ffe90d49`，2.70 §32 回归 44 项全过）；exp220 会让 LOR 崩，不要用。LOR 驱动槽没有换成新驱动，槽里的库以 `/data/local/tmp/mali-g2/lor-orig.so` 为准。TOTKDroid 的驱动槽（应用外部目录 `files/drivers`，只放一个包）2026-12-20 先换成 exp253，后换成 exp259（2.69 §140），2026-12-21 先换成 exp292（2.70 §32），当晚换成 exp295（用户让我自己决定；应用自己的加载方式核对过，山洞 60.0 fps，2.70 §41）。exp295 在 TOTKDroid 里默认 `VT_TRACK=226`、驱动补帧（模式 3）和录制线程；用户在 G2 补帧 APP 里把补帧设成“关”就能关掉补帧。平板 `drv/` 里有 exp282（`595e6f7d749ad6f750d35fb12a32b1e9`，2.70 的测试都用它）和 exp283（`f27ca3e28c3eee87c1bda96d19484aaa`，exp282 加 LOR 进程里 `VT_TRACK` 默认 162，还没有不加属性实测）、exp284、exp285、exp287、exp288（带 LSFG 的构建，2.70 §17、§20、§21），以及 exp289、exp290、exp291 和 exp292（浮层、限帧等，2.70 §22–§31；exp292 只修了版本号），以前的包在 `/storage/emulated/0/mali-g2-sync/drv/`（`exp259.zip`、`exp253.zip`、`exp252.zip`、`exp250.zip`），用 `tools/device/totkslot.sh` 换回；用户最早的包在 `/data/local/tmp/mali-g2/totk-driver-before`。Eden（`com.miHoYo.Yuanshen.nightly`）的驱动槽在卡比测试期间是 exp31x，测完要换回用户原来的 `test62`（库 md5 `dba5ef1e5fbd24d0e24c5fb3c9b27d89`，见下一步第 3 项）。测试前的备份每次重建：`edeninst.sh` 只在没有 `eden-before` 时备份，旧的要先挪走（chain424 结束时改名为 `eden-before-c424`）。LOR 现在选的是系统驱动（用户 12-21 14:44 自己改的），chain391 会因驱动槽对不上而停下，不要替用户改回。TOTK 的测试存档（`slot_00`）留底在 `/data/local/tmp/mali-g2/totk-save-1219`。
+**平板上的驱动**：推荐 exp338（见第 2 节第 3 项），没有装进任何槽。各应用的槽：TOTKDroid 是 exp295（用户让我自己决定时换的，2.70 §41），LOR 用系统驱动（用户自己设的，不要改回），Eden 平时是用户的 `test62`，测试时临时换掉、测完换回。以前各包的 md5 和验收见 2.70 各节。exp220 会让 LOR 崩，不要用。
 
 ## 2. 下一步
 
@@ -89,12 +89,15 @@ Policy marker: biblioklept
 3. **泛化到 TOTK 以外的游戏（现在在做）**（用户 2026-12-21 的 `/goal`：持续优化性能并覆盖大部分游戏）。能加载我们驱动的只有 TOTKDroid、LOR 和 Eden。测试游戏是 Eden 里的《星之卡比 探索发现》v1.0.0（`01004D300C5AE000`，`SwitchDroid/rom`），加 60 帧金手指（ChanseyIsTheBest 的 NX-60FPS-RES-GFX-Cheats，build ID `D9BA7DB72FFAFECD`，放 `load/01004D300C5AE000/<名字>/cheats/`，只放 `[60 FPS]` 一段）。脚本：`tools/device/eden/krun.sh`（一次站立加走动，`averageFPS` 和截图）、`kdiag2.sh`（诊断）、`kprof.sh`（每线程 CPU 剖析，符号化用 `tools/cpuprof_syms.py` 和 WSL `/root/syms/<tag>.so`）。
    - 已改成所有应用的默认值：exp305 push set 进地址追踪，exp309 push set 参与 UBO 提升，exp311 事件命令不再冲掉所有子队列推迟的等待，exp312 `VT_TRACK` 2274（计算队列上的缓冲拷贝按范围决定是否等片元队列），exp314 `KBASE_INFLIGHT_FRAMES` 2。卡比站立帧率：exp305 28.5 → 2274 约 35 → 两帧在途约 38（2.70 §47–§49）。TOTK 上 2274 不回退（chain428）。
    - 卡比的瓶颈（§49）：两帧在途后录制 CPU 不在关键路径上（k434 空转不掉帧）。GPU 忙碌九成是调频维持的，少干活时先降频：k438 给附件定价，G-buffer pass 不预载也不写回颜色 −21% 周期只 +4% 帧，所有 pass 不载入不写回 −63% 周期 +23%（深度测试随之变了，不是干净的上限）。每帧约 300 个 pass，大多 1–2 个 draw，pass 之间是 Eden 就地更新常量缓冲的 4 KB 拷贝（计算队列）和几道屏障。
-   - 发布的默认值有同步问题，exp318 起修了（§49）：v15 的 `RUN_IDVS2` 用 Deferred 模式，varying 在片元队列处理到 draw 时才着色，`VT_TRACK` 位 11 让拷贝跳过片元等待时没算顶点着色器读的内存。`vulkan_vtdep` 的 `dvs-vb` 在 exp316 上 85 / 192 错（c440），exp320 上 0 错（c441）。修后卡比帧率不变（k440，38.21 对 38.15），但每秒约 1050 次拷贝重新等片元；`PANVK_G2_IDVS_EARLY=1` 不用等，却慢 2.6%，默认不开。
+   - 发布的默认值有同步问题，exp318 起修了（§49）：v15 的 `RUN_IDVS2` 用 Deferred 模式，varying 在片元队列处理到 draw 时才着色，`VT_TRACK` 位 11 让拷贝跳过片元等待时没算顶点着色器读的内存。`vulkan_vtdep` 的 `dvs-vb` 在 exp316 上 85 / 192 错（c440），exp320 上 0 错（c441）。修后卡比帧率不变（k440，38.21 对 38.15），但每秒约 1050 次拷贝重新等片元。exp344 起 `PANVK_G2_IDVS_EARLY=2`（自动）：频繁就地改写内存的应用改成提前着色，拷贝就不用等，锁频 +14%（k468）。之前写的“慢 2.6%”是系统调频下量的，作废。
    - pass 合并（`PANVK_G2_PASS_MERGE`，exp337 起默认 1，写法见 [KNOBS.md](KNOBS.md)）：卡比每帧片元作业 380 → 115，GPU 周期少 15%（锁频）到 21%（系统调频）；锁 1593.6 MHz 帧率 39.5 → 41.6，系统调频下帧率不变、GPU 频率低两成。TOTK 几乎没有能合并的 pass，不变。
    - 默认设置里六个同步错误都修了（§49，和合并无关，每个都有合成用例）：计算、顶点着色器采样刚画的图（三种屏障写法）、片元着色器写前面 pass 还在读的内存（exp328），pass 采样自己的目标（exp329），复制查询结果之后的读不等它（exp335）。exp323 及更早的驱动都有。
+   - **计算队列多余的等待（现在在做，§49）**：找到四处，都不是卡比专有的：令牌上限（exp345）、命令缓冲结尾（exp346，2.62 起所有应用都有）、事件（exp347）、屏障自己的指令被算成未知写（exp348）。前三处合计卡比锁频 48.0 → 55.3 fps（k471）。**这些构建都还没跑过 `gates.sh`**。
+   - 正在测 `PANVK_G2_VT_ASYNC`（默认关）：位 0 让顶点队列在拷贝前的屏障处不自己排空；位 2 让拷贝不等无关的顶点工作。平板上 `seq472.sh` 用 exp352（`bdb57e351f5343e502011360ad97d079`）依次跑 `vq352.txt`、`kev5.txt`、`k472.txt`（都在 `sgtotk/`；设置依次是默认、`vt.async=1`、`=5`、`=5` 加不安全的 `skip.pairs=64` 估上限）。exp353（`31133df184b489d7488b97c36c46e714`，代码 `a774a75`）多了读取范围的保护和 `cp*` 用例，已编译，没有上机。
+   - 收尾顺序：k472 三轮里次序一致、差距超过约 3 fps 才改 `VT_ASYNC` 的默认值 → 最终构建跑 `vq.sh`、`gates.sh` → 系统调频对比和截图 → TOTK 用 `chain386.sh` 和 exp338 比（监视堡、卡卡利科村）→ 换推荐驱动 → 恢复 Eden、清理平板 → 汇报。第二款测试游戏 `LIVE A LIVE`（UE4）正在经 Syncthing 传到 `mali-g2-sync/rom/live-a-live.nsp`。
    - **推荐驱动 exp338**（`71ffb2c0129fa822f562b017b75ae8ad`，包 `panvk-mali-g2-exp338-9a5b8a6-1b8a5a13.zip`，代码 `9a5b8a6`）：`gates.sh` 全部通过（合并开、关，回归各 36 项），卡比不加任何属性时合并已生效（每帧 115 个片元作业）。TOTK 只用 exp335 测过，两者的差别只有合并默认值和诊断。没有装进任何应用的驱动槽。
    - 卡比不锁频时停在 38 fps 左右，限制是 Eden 自己的 GPU 线程（驱动只占它 0.9%）和 CPU 频率，GPU 每秒空约 0.12 s 等它（§49）。再省 GPU 时间只会换成更低的 GPU 频率，比较 GPU 侧的改动要锁频。
-   - 试过不用的：驱动录制线程（`record.thread=2`，Eden 里更慢）；计算队列上的拷贝不等顶点队列（`skip.pairs=64` 定价没有收益）；`idvs.early`（上面）；把线程绑到大核（慢 11%）；查询结果的复制挪到计算队列（上限约 2%）；在途三帧、轮询等待（空档不变）。
+   - 试过不用的：驱动录制线程（`record.thread=2`，Eden 里更慢）；把线程绑到大核（慢 11%）；查询结果的复制挪到计算队列（上限约 2%）；在途三帧、轮询等待（空档不变）。
    - 还可以做的：采样自己目标的 pass（每秒约 815 个，现在每次都要拆开）；录制线程 CPU（很平，最大单项不到 3%）；`vkGetCalibratedTimestamps` 的设备时间可能和 GPU 时间戳差一个固定值（只影响分析工具，没有验证）；大纹理的 BC5 / BC7 重测（§50）；换一个 GPU 更重的游戏。
    - exp320 在 TOTK 上和 exp314 的差距不超过约 2%，没有分辨出来（chain442）。exp335 对 exp323 在 TOTK 上不回退。
    - UBO 提升这条线不用再做：剩下没提升的都是动态下标的读（k441）。BC1–BC7 是 v15 原生解码，速度见 2.70 §50。
@@ -113,10 +116,10 @@ Policy marker: biblioklept
 - **只修驱动**，只管 Mali-G2-Ultra-NX（v15，XRing O3）。上游 `src/panfrost` 对 AI 的限制不适用于这个 fork。
 - **随时 commit push** 到 `origin/main`。不 force-push，不重写已推送的历史，不向 Mesa / GitLab 提交或评论。提交说明用中文，带 `Generated-by: LLM` 和 `Policy-marker: biblioklept`，不带 `Co-Authored-By`。
 - 用户说过“不需要询问我，你自己独立决定”：自己判断，在汇报里说明理由。先离线分析，少跑平板。
-- 用户在玩游戏或反馈整机卡时，不并行跑合成 GPU 测试。诊断默认关闭，排查完恢复。
+- 平板平时只有我们在用（用户 2026-12-22），偶尔的触摸是误碰，重跑那一轮。用户在玩游戏或反馈整机卡时，不并行跑合成 GPU 测试。诊断默认关闭，排查完恢复。
 - **不要卸载 LOR**（会丢存档），签名不同时也不要卸载。改 LOR 的 `settings.ini` 或驱动槽前先备份，结束还原。
 - 不做可能让平板重启或卡死的事：`PANVK_KBASE_FLUSH_MODE=1` 不进游戏，`PAN_G2_FAU_SLOTS` 不超过 64，不用 `PANVK_G2_FLAGS0_XOR`、`PANVK_G2_RT_XOR0/1/2`。
-- 大文件走 Syncthing，不走 adb。发按键的脚本先确认前台是目标应用。截图不同步，看之前裁掉右侧约 15%，看完删原图。
+- 文件走 Syncthing（经 QNAP 中转，QNAP 有 BBR；平板对 PC 的直连特意暂停，不要打开），不走 adb。发按键的脚本先确认前台是目标应用。截图不同步，看之前裁掉右侧约 15%，看完删原图。
 - 不打印 Syncthing API key。
 
 测量方法和注意事项见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#测量注意事项)。

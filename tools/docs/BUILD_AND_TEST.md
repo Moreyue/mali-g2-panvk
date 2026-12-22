@@ -14,7 +14,7 @@ Policy marker: biblioklept
 | 编译依赖 | apt：`llvm-17-dev libclang-17-dev clang-17 libclc-17-dev libllvmspirvlib-17-dev spirv-tools-dev`、meson、ninja、glslang-tools、python3-mako / packaging / yaml / pycparser。构建时 PATH 只留 Linux 路径并把 `/usr/lib/llvm-17/bin` 放最前 |
 | 平板 | XRing O3，Mali-G2-Ultra-NX（v15），adb `100.126.137.8:<端口>`（2026-12-15 起 39027；无线调试端口在平板重启或断网后会变，在 30000–49999 里扫，再 `adb connect`） |
 | 平板工作目录 | `/data/local/tmp/mali-g2/`：`drv/<名字>/` 驱动，`bin/` 测试程序，`sgtotk/cN/` 链结果，`lor-orig.so` LOR 驱动槽的备份 |
-| 大文件传输 | Syncthing 文件夹 `mali-g2-sync`（PC 本地目录 ↔ 平板 `/storage/emulated/0/mali-g2-sync`）。adb 直传只有约 40 KB/s，只用来传小文件 |
+| 大文件传输 | Syncthing 文件夹 `mali-g2-sync`（PC 本地目录 ↔ 平板 `/storage/emulated/0/mali-g2-sync`）。经 QNAP 中转，因为 QNAP 有 BBR，约 200–430 KB/s；平板对 PC 的直连特意暂停。adb 直传只有约 40–300 KB/s，只用来传几 KB 的脚本 |
 
 WSL 里的命令带 `$` 时写成脚本文件再用 `wsl -d Ubuntu-26.04 -u root -- bash <脚本>` 跑，不要内联在 `bash -c` 里（引号会被 Git Bash 改掉）。Git Bash 调 adb 时设 `MSYS_NO_PATHCONV=1`。
 
@@ -95,7 +95,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 - `tools/device/regress.sh <标签>...`：合成回归（MSAA 的清屏、采样、解析，3 种格式 × 2–16 采样 × 单层 / 数组；`vulkan_tiles` 的颜色、深度、模板；默认 36 例，`REGRESS_SUITES="msaa tiles depthrb"` 再加 8 例深度 / 模板读回，这 8 例每例约 40 秒），`vendor` 表示原厂驱动，结果在 `Download/panvk-regress/<标签>.txt`。每个新驱动先过这一步。改到压缩纹理布局或拷贝时再跑 `tools/device/astccheck.sh <标签>`：BC1 / BC3 / BC7 和 ASTC 4×4 到 12×12 的上传、分段上传、图像拷贝、mip 2 / 第 2 层，两种尺寸共 120 例，最后打印每种 ASTC 选中的 modifier（2.70 §43）。
 - 改了默认屏障、合并或查询之后的整套验收：[gates.sh](../device/chains/gates.sh) `<标签>`，约 35 分钟。先跑遮挡查询（[oqtest.sh](../device/chains/oqtest.sh)，`tools/oq-build.sh` 编出 `vulkan_oq`），再跑 `vulkan_vtdep` 全部用例（合并 0 / 1 × 事件 0 / 2 × 两种绑定 × cut 0 / 1 / 2，加 8 进程同时跑）、`skip6` 和 `early6` 两个负对照（`early6` 里 `dvs` 用例必须出错）、强制 `IDVS_EARLY=1` 的 `vulkan_vtdep` 和回归、合并开和关各一遍回归。要看到 `wrong=0` 和 `dmesg 0`；`NEXT=<脚本>` 指定通过后接着跑什么。单看卡比的计数用 [kd1.sh](../device/eden/kd1.sh)，约 2 分钟，属性名不带 `debug.mesa.panvk.` 前缀。
-- 只改了跨队列等待时，先跑 [vq.sh](../device/chains/vq.sh) `<标签> [属性=值]...`，约 6 分钟：`vulkan_vtdep` 的四种事件方式（0 / 2 / 5 / 6）、合并开和关、push 绑定、强制提前着色、8 个进程同时跑，最后一行是负对照（`mrg-full` 必须出错）。看到 `bad=0 dmesg 0` 再上游戏，收尾仍要跑 `gates.sh`。
+- 只改了跨队列等待时，先跑 [vq.sh](../device/chains/vq.sh) `<标签> [属性=值]...`，约 8 分钟：`vulkan_vtdep` 的四种事件方式（0 / 2 / 5 / 6）、合并开和关、push 绑定、Eden 在拷贝前后用的屏障（`VTDEP_COPYBAR=1`）、强制提前着色、8 个进程同时跑。最后是四个负对照（`skip.pairs=128`；`vt.async=7`；`vt.async=7` 加 `skip.pairs=64`；只有 `skip.pairs=64`），指定的用例必须出错，没出错也算进 `bad`。看到 `bad=0 dmesg 0` 再上游戏，收尾仍要跑 `gates.sh`。
 - 屏障和地址追踪（`PANVK_G2_VT_TRACK`、`BARRIER_*`）：[chain390.sh](../device/chains/chain390.sh) `<标签> "<值>..."` 跑 `vulkan_vtdep`（`tools/vtdep-build.sh`），每个值单跑一次、8 个进程同时跑一次；`<值>/1`、`<值>/2` 把每帧切成更多命令缓冲。全部要 0 错，负对照 `skip6` 必须出错。`VTDEP_PUSH=1` 改用 push 描述符绑定（Eden 的绑法）。`VTDEP_EVENT=5` / `6` 用源和目的都是全部阶段的 SetEvent + WaitEvents 代替屏障（Eden `WaitForIdle` 的做法，新旧两种接口）。`mrg-full` 先用六组不相干的拷贝和 pass 把令牌占满，再改写前一个 pass 还在读的内存。编译要在装了 NDK 的 WSL 发行版 `Ubuntu-26.04` 里跑；编完 `tools/vtdep_spv.h` 只是重新生成，不用提交。写入方有计算、片元、拷贝、经图像的拷贝和 `vkCmdFillBuffer`（fill 只配读第 8 个字的读取方）（2.70 §47、§48）。
 - 提交顺序和 multiview：`vulkan_order <驱动> [order|view|all|lost] [次数]`（`tools/order-build.sh`），结尾要是 `ORDER_RESULT PASS`。改动提交、fence 或顶点输入寄存器后跑；`lost` 要带 `PANVK_G2_DIAGNOSTICS=1 KBASE_CSF_TEST_LOST=20`（2.69 §137）。
 - 屏障和写回相关的开关：在 8 个进程的负载下跑 `vulkan_unatt` 各模式，单跑回归看不出问题。
