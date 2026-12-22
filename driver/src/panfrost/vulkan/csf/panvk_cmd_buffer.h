@@ -619,6 +619,8 @@ struct g2_track {
    bool vt_wrote;
    /* And: a barrier let that subqueue go on, or earlier command buffers may have. */
    bool vt_open;
+   /* Fragment work had to follow vertex work, and compute work has not waited for that since. */
+   bool vf_open;
    /* Bit 6: the vertex/tiler subqueue leaves the waits still pending at the end of this command
     * buffer to the submission of the next ones, and those for work of earlier command buffers to
     * its own (g2_carry_waits() in panvk_vX_gpu_queue.c). open: the subqueues it has not waited

@@ -29,4 +29,6 @@ va=$(getprop $P.g2.vt.async); A=$P.g2.vt.async; K=$P.g2.barrier.skip.pairs
 setprop $K 128; neg skip128 mrg-full; setprop $K ""
 export VTDEP_COPYBAR=1
 setprop $A 7; neg async7 mrg-vswar; setprop $K 64; neg async7,skip64 mrg-vswr; setprop $A "$va"
-neg skip64 mrg-vscopy mrg-vsrc mrg-cpvb mrg-cpvsubo mrg-cpvsssbo mrg-cpbda; setprop $K ""
+neg skip64 mrg-vscopy mrg-vsrc mrg-cpvb mrg-cpvsubo mrg-cpvsssbo mrg-cpbda
+# With early varyings only: late ones are listed with the fragment work, which is waited for.
+setprop $P.g2.idvs.early 1; neg early,skip64 mrg-vfcp; setprop $K ""; setprop $A 7; neg early,async7 mrg-vfwar

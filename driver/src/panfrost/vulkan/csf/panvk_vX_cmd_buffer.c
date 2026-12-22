@@ -884,6 +884,12 @@ collect_cs_deps(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info,
    uint32_t wait_masks[PANVK_SUBQUEUE_COUNT] = {0};
    add_execution_dependency(wait_masks, src.stages, dst.stages);
 
+#if PAN_ARCH == 15
+   if ((src.stages & panvk_get_subqueue_stages(PANVK_SUBQUEUE_VERTEX_TILER)) &&
+       (dst.stages & panvk_get_subqueue_stages(PANVK_SUBQUEUE_FRAGMENT)))
+      cmdbuf->state.g2_track.vf_open = true;
+#endif
+
    if (cmdbuf->state.gfx.render.tiler || inherits_render_ctx(cmdbuf)) {
       if (info->dependencyFlags & VK_DEPENDENCY_BY_REGION_BIT) {
          /* Instead of doing an actual fragment job dependency, use a FB
@@ -2587,8 +2593,9 @@ g2_ird_relax_barrier(struct panvk_cmd_buffer *cmdbuf,
  * nothing but compute stages in the second scope the vertex/tiler subqueue goes on, and its signal
  * waits for the jobs. Later vertex work can still follow through the compute subqueue, but has
  * nothing to wait for there unless a vertex shader writes memory: not before one has, nor in a
- * draw that does (g2_vt_async_draw()). Barriers with fragment stages in the second scope drain:
- * the fragment subqueue only follows the tiling of its own pass. Bit 1, pricing only: whatever
+ * draw that does (g2_vt_async_draw()). The same goes for barriers with fragment stages in the
+ * second scope, copies among them: the fragment subqueue, which otherwise relies on the
+ * vertex/tiler one having drained, then waits for its signal, too. Bit 1, pricing only: whatever
  * vertex shaders write. Bit 2, with bit 0: a buffer copy does not wait for vertex/tiler work that
  * reads nothing of what it writes (g2_track_vertex()), as PANVK_G2_VT_TRACK bit 11 has it for
  * fragment work. */
@@ -2603,12 +2610,43 @@ panvk_per_arch(g2_vt_async)(void)
    return panvk_per_arch(g2_vt_track)() & 2 ? v : v & ~4u;
 }
 
+/* PANVK_G2_VT_TRACK bit 11: copies go ahead of fragment work that touches other memory, and what
+ * that says about vertex shaders is only what they read when their varyings are shaded late. With
+ * vertex -> fragment -> compute barriers, though, the wait on the fragment subqueue stands for the
+ * vertex work before it as well. Have the compute subqueue wait for that itself. Called with the
+ * dependencies of a pipeline barrier just collected. */
+static void
+g2_vt_chain_barrier(struct panvk_cmd_buffer *cmdbuf, bool open, struct panvk_cs_deps *deps)
+{
+   const uint32_t vt = PANVK_SUBQUEUE_VERTEX_TILER, c = PANVK_SUBQUEUE_COMPUTE,
+                  f = PANVK_SUBQUEUE_FRAGMENT;
+   const uint32_t iters = to_panvk_device(cmdbuf->vk.base.device)->csf.sb.all_iters_mask;
+   bool *vf_open = &cmdbuf->state.g2_track.vf_open;
+
+   if (deps->dst[c].wait_subqueue_mask & BITFIELD_BIT(vt)) {
+      *vf_open = false;
+      return;
+   }
+   if (!open || !(deps->dst[c].wait_subqueue_mask & BITFIELD_BIT(f)) ||
+       (panvk_per_arch(g2_vt_track)() & (2 | 2048)) != (2 | 2048))
+      return;
+
+   deps->dst[c].wait_subqueue_mask |= BITFIELD_BIT(vt);
+   if (!(deps->src[vt].wait_sb_mask & iters))
+      deps->g2_signal_defer_sb[vt] = iters;
+   *vf_open = false;
+   panvk_g2_rec_stat(PANVK_G2_REC_VT_CHAIN);
+}
+
+/* f_follows: whatever the vertex/tiler subqueue may still have to wait for, the fragment subqueue
+ * waits for at this barrier itself. */
 static void
 g2_vt_relax_barrier(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info,
-                    struct panvk_cs_deps *deps)
+                    struct panvk_cs_deps *deps, bool f_follows)
 {
    const struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
-   const uint32_t vt = PANVK_SUBQUEUE_VERTEX_TILER, c = PANVK_SUBQUEUE_COMPUTE;
+   const uint32_t vt = PANVK_SUBQUEUE_VERTEX_TILER, c = PANVK_SUBQUEUE_COMPUTE,
+                  f = PANVK_SUBQUEUE_FRAGMENT;
    const uint32_t iters = dev->csf.sb.all_iters_mask;
    const unsigned mode = debug_get_option_g2_vt_async();
 
@@ -2617,13 +2655,21 @@ g2_vt_relax_barrier(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *inf
        deps->crc.count || cmdbuf->state.uses_poly_heap ||
        (cmdbuf->state.g2_track.vt_wrote && !(mode & 2)))
       return;
-   if (vk_stages_to_subqueue_mask(vk_collect_dependency_info_dst_stages(info),
-                                  SYNC_SCOPE_SECOND) != BITFIELD_BIT(c) ||
-       (deps->dst[vt].wait_subqueue_mask & ~BITFIELD_BIT(vt)) ||
-       !(deps->dst[c].wait_subqueue_mask & BITFIELD_BIT(vt)) || deps->dst[c].conditional ||
+
+   const uint32_t dst = vk_stages_to_subqueue_mask(vk_collect_dependency_info_dst_stages(info),
+                                                   SYNC_SCOPE_SECOND);
+   const bool frag = dst & BITFIELD_BIT(f);
+   if ((dst & BITFIELD_BIT(vt)) || (deps->dst[vt].wait_subqueue_mask & ~BITFIELD_BIT(vt)) ||
+       !(frag || (deps->dst[c].wait_subqueue_mask & BITFIELD_BIT(vt))) ||
+       deps->dst[c].conditional || deps->dst[f].conditional ||
        !panvk_cache_flush_is_nop(&deps->src[vt].cache_flush) || g2_barrier_touches_host(info))
       return;
+   if (frag && !f_follows &&
+       (cmdbuf->state.g2_lazy.mask[vt] || cmdbuf->state.g2_track.open))
+      return;
 
+   if (frag)
+      deps->dst[f].wait_subqueue_mask |= BITFIELD_BIT(vt);
    deps->g2_signal_defer_sb[vt] = iters;
    deps->src[vt].wait_sb_mask &= ~iters;
    deps->dst[vt].wait_subqueue_mask &= ~BITFIELD_BIT(vt);
@@ -2673,9 +2719,14 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
       panvk_g2_trace("%s", line);
    }
 
+#if PAN_ARCH == 15
+   const bool g2_vf_open = cmdbuf->state.g2_track.vf_open;
+#endif
    panvk_per_arch(add_cs_deps)(cmdbuf, pDependencyInfo, &deps, false);
 
 #if PAN_ARCH == 15
+   g2_vt_chain_barrier(cmdbuf, g2_vf_open, &deps);
+
    bool g2_covered = panvk_per_arch(g2_vt_track)() & 2;
    /* The fragment subqueue only follows the vertex/tiler one through the tiling of each pass. With
     * that no longer behind the compute work, it has to wait for it itself, or compute -> vertex ->
@@ -2684,6 +2735,10 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
        (deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask &
         BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE)))
       deps.dst[PANVK_SUBQUEUE_FRAGMENT].wait_subqueue_mask |= BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
+   const uint32_t g2_all_iters = to_panvk_device(cmdbuf->vk.base.device)->csf.sb.all_iters_mask;
+   const bool g2_f_follows =
+      (deps.dst[PANVK_SUBQUEUE_FRAGMENT].wait_subqueue_mask & BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE)) &&
+      (deps.src[PANVK_SUBQUEUE_FRAGMENT].wait_sb_mask & g2_all_iters) == g2_all_iters;
    /* What an earlier command buffer left pending: for compute work the fragment subqueue waits
     * itself since that barrier (above). */
    bool g2_open_covered = g2_covered;
@@ -2737,7 +2792,7 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
    }
    if (panvk_per_arch(g2_ird_mode)() & 2)
       g2_ird_relax_barrier(cmdbuf, pDependencyInfo, &deps);
-   g2_vt_relax_barrier(cmdbuf, pDependencyInfo, &deps);
+   g2_vt_relax_barrier(cmdbuf, pDependencyInfo, &deps, g2_f_follows);
    if (cmdbuf->state.g2_pm.barrier_ok) {
       /* Whoever waits here waits for the held job, and that invalidates them once it is done. */
       cmdbuf->state.g2_pm.others |= deps.g2_defer_others[PANVK_SUBQUEUE_FRAGMENT];
@@ -3193,6 +3248,7 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
       primary->state.g2_ird.set_any = false;
    }
    primary->state.g2_track.vt_wrote = primary->state.g2_track.vt_open = true;
+   primary->state.g2_track.vf_open = true;
    primary->state.g2_track.vr[1].all = true;
    /* Nor is it known what they do ahead of waits left to the submission. */
    if (primary->state.g2_track.open)
