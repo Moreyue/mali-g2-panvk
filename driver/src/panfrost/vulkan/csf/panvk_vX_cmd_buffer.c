@@ -414,10 +414,11 @@ DEBUG_GET_ONCE_BOOL_OPTION(g2_vt_no_frag_wait, "PANVK_G2_VT_NO_FRAG_WAIT", false
 #if PAN_ARCH == 15
 DEBUG_GET_ONCE_BOOL_OPTION(g2_frag_implicit_inv, "PANVK_G2_FRAG_IMPLICIT_INV", false)
 /* MEMORY_READ/MEMORY_WRITE only cover host accesses when the barrier's stage masks include
- * HOST. Expanding them with the host stage regardless turns every global ALL_COMMANDS barrier
- * into an L2 clean+invalidate on each subqueue. Host writes made before a submission are
- * covered by the clean+invalidate that ends the previous one. */
-DEBUG_GET_ONCE_BOOL_OPTION(g2_host_access_by_stage, "PANVK_G2_HOST_BY_STAGE", false)
+ * HOST, which ALL_COMMANDS does not. Expanding them with the host stage regardless turns every
+ * global ALL_COMMANDS barrier into an L2 clean+invalidate on each subqueue: some 900 a frame for
+ * Eden, which uses these access flags for every copy. Host writes made before a submission are
+ * covered by the clean+invalidate that ends the previous one, and so are host reads after it. */
+DEBUG_GET_ONCE_BOOL_OPTION(g2_host_access_by_stage, "PANVK_G2_HOST_BY_STAGE", true)
 /* Skip a cache flush a back-to-back barrier repeats on a subqueue that has no
  * new work to wait for. */
 DEBUG_GET_ONCE_BOOL_OPTION(g2_flush_dedup, "PANVK_G2_FLUSH_DEDUP", false)
