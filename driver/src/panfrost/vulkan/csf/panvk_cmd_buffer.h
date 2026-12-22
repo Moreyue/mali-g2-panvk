@@ -840,7 +840,8 @@ struct panvk_cmd_buffer {
           * barrier drains the fragment subqueue. */
          bool need_drain;
          /* A barrier dropped the fragment self-wait since the last fragment
-          * job, which has to drain itself unless it has IRD buffers. */
+          * job, which has to drain itself unless it has IRD buffers. Stays set after a job that
+          * did without a wait (G2_IRD_SKIP): one that writes something else may still need it. */
          bool owed;
          /* IRD does not order the job being recorded after the ones before it: it reads its
           * targets outside the tile, or its shaders write memory. */
@@ -913,6 +914,9 @@ struct panvk_cmd_buffer {
          bool known;
          /* g2_ird.owed, for the job */
          bool owed;
+         /* A barrier came between two of the passes: jobs after this one have to come after the
+          * passes before it, which the barrier left to g2_ird.owed. */
+         bool next_owed;
          uint32_t passes;
          /* vertices or indices drawn so far, see g2_pm_try_hold() */
          uint64_t verts;

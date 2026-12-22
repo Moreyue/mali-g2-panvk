@@ -6704,8 +6704,10 @@ g2_pm_continue(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
    render->tiler = pm->tiler;
    render->fbds = pm->fbds;
    render->flags = info->flags;
-   /* What the barriers since left to the next fragment job goes for the one they share, too. */
+   /* What the barriers since left to the next fragment job goes for the one they share, too, and
+    * for the jobs after it: they may write what the passes before the barrier read. */
    pm->owed |= cmdbuf->state.g2_ird.owed;
+   pm->next_owed |= cmdbuf->state.g2_ird.owed;
    cmdbuf->state.g2_ird.owed = false;
    /* For the load operations, should the rest of the pass need a job of its own. */
    g2_pm_remember(cmdbuf, info);
@@ -7698,7 +7700,8 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
          ird->set_self |= store->rts[i].store;
       if (!ird->cur_ok)
          ird->need_drain = true;
-      ird->owed = false;
+      /* Nothing was waited for: a job that writes something else still has to. */
+      ird->owed = ird->decision == G2_IRD_SKIP;
       ird->force_drain = false;
       ird->started = true;
    }
@@ -7984,6 +7987,8 @@ g2_pm_recorded(struct panvk_cmd_buffer *cmdbuf)
          *waited = pending ? point : pm->base;
    }
    cmdbuf->state.g2_quiet.pos[f] = 0;
+   cmdbuf->state.g2_ird.owed |= pm->next_owed;
+   pm->next_owed = false;
 
    if (pm->others) {
       /* Tokens for the job wait for this, too (g2_sbw_wait()). */
@@ -8038,7 +8043,7 @@ panvk_per_arch(g2_pm_close)(struct panvk_cmd_buffer *cmdbuf, unsigned why)
    /* What barriers after the passes left to the next job stays with that. */
    ird->owed = pm->owed;
    g2_pm_issue(cmdbuf);
-   ird->owed = owed;
+   ird->owed |= owed;
    pm->barrier_ok = barrier_ok;
 }
 
@@ -8098,7 +8103,7 @@ g2_pm_try_hold(struct panvk_cmd_buffer *cmdbuf)
 
    if (!pm->cont) {
       pm->passes = 0;
-      pm->owed = false;
+      pm->owed = pm->next_owed = false;
       pm->others = MALI_CS_OTHER_FLUSH_MODE_NONE;
       pm->base = cmdbuf->state.cs[PANVK_SUBQUEUE_FRAGMENT].relative_sync_point;
    }
