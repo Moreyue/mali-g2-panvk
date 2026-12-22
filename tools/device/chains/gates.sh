@@ -30,6 +30,8 @@ for v in 0 1; do setprop $M $v
     rm -f /data/local/tmp/vm?.txt; gate "8 at once"
   done; done
 setprop $M 0; setprop $S 6; echo "skip6: $(vt 0 | grep RESULT)"; setprop $S ""
+# Another one, exp340 or later: varyings tracked as shaded early, but shaded late. The dvs cases have to be wrong.
+setprop debug.mesa.panvk.g2.idvs.early 6; echo "early6: $(vt 0 | grep -E 'RESULT|^dvs' | tr '\n' ' ')"; setprop debug.mesa.panvk.g2.idvs.early ""
 for v in ${REGRESS-1 0}; do setprop $M $v
   sh regress.sh $new > /dev/null 2>&1; cp $O/$new.txt $O/$new-merge$v.txt; [ $(grep -c FAIL $O/$new-merge$v.txt) = 0 ] || wrong=1
   echo "regress merge=$v: $(grep -c PASS $O/$new-merge$v.txt) pass, $(grep -c FAIL $O/$new-merge$v.txt) fail"; gate "regress $v"

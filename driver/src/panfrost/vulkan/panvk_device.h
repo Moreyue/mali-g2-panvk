@@ -175,6 +175,7 @@ struct panvk_device {
    struct {
       simple_mtx_t lock;
       bool unknown;
+      uint32_t begun;
       uint32_t count;
       struct {
          uint64_t lo, hi;

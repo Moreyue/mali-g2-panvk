@@ -480,10 +480,10 @@ panvk_per_arch(g2_vt_track)(void)
 /* PANVK_G2_IDVS_EARLY (exp320): 1 shades varyings with positions, on the vertex/tiler subqueue,
  * instead of when the fragment subqueue gets to the draw. Then the fragment work reads no memory of
  * the vertex shader, and a copy that goes ahead of it (VT_TRACK bit 11) need not avoid that memory.
- * 2 (exp339): only for draws that read memory such a copy had to wait for before: applications that
+ * 2, the default from exp341: only for draws that read memory such a copy had to wait for before: applications that
  * update constants in place between draws otherwise make the next draw wait for all fragment work.
  * 6, unsafe, a negative control for tests: as 2, but the hardware shades them late all the same. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_idvs_early, "PANVK_G2_IDVS_EARLY", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_idvs_early, "PANVK_G2_IDVS_EARLY", 2)
 
 unsigned
 panvk_per_arch(g2_idvs_early)(void)
@@ -2897,7 +2897,7 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
       !(panvk_per_arch(g2_vt_track)() & 4);
    cmdbuf->state.g2_idvs_early = (panvk_per_arch(g2_idvs_early)() & 3) == 1;
    if (panvk_per_arch(g2_idvs_early)() & 2)
-      g2_track_hot_begin(to_panvk_device(cmdbuf->vk.base.device), &cmdbuf->state.g2_track);
+      g2_track_hot_begin(to_panvk_device(cmdbuf->vk.base.device), &cmdbuf->state.g2_track, true);
 #endif
 
    if (PANVK_DEBUG(FORCE_SIMULTANEOUS)) {
