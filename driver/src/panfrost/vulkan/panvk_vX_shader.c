@@ -1343,7 +1343,7 @@ g2_promote_ubo_consts(nir_shader *nir, struct panvk_shader_variant *shader,
          if (!nir_src_is_const(intr->src[0])) {
             why_hist[2]++;
             if (!first_fail[0]) {
-               nir_instr *p = intr->src[0].ssa->parent_instr;
+               nir_instr *p = nir_def_instr(intr->src[0].ssa);
                snprintf(first_fail, sizeof(first_fail), "h:%s",
                         p->type == nir_instr_type_intrinsic
                            ? nir_intrinsic_infos[nir_instr_as_intrinsic(p)->intrinsic].name
@@ -1355,7 +1355,7 @@ g2_promote_ubo_consts(nir_shader *nir, struct panvk_shader_variant *shader,
          if (!nir_src_is_const(intr->src[1])) {
             why_hist[3]++;
             if (!first_fail[0]) {
-               nir_instr *p = intr->src[1].ssa->parent_instr;
+               nir_instr *p = nir_def_instr(intr->src[1].ssa);
                snprintf(first_fail, sizeof(first_fail), "o:%s",
                         p->type == nir_instr_type_intrinsic
                            ? nir_intrinsic_infos[nir_instr_as_intrinsic(p)->intrinsic].name
