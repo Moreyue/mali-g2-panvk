@@ -2053,8 +2053,12 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
    uint32_t utrace_subqueue_mask = 0;
 #if PAN_ARCH == 15
    const bool g2_tracking = panvk_per_arch(g2_vt_track)();
+   const bool g2_own = cmdbuf->state.g2_track.own_compute;
    if (g2_tracking) {
       g2_track_check_compute(cmdbuf);
+      /* What the barrier records on the compute subqueue itself writes no memory. Emitting the
+       * waits left pending looks again, after it has begun to. */
+      cmdbuf->state.g2_track.own_compute = true;
       g2_track_barrier(&cmdbuf->state.g2_track,
                        deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask &
                           ~BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER));
@@ -2313,8 +2317,10 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
    cmdbuf->state.g2_lazy.compute_pos =
       g2_cs_pos(&cmdbuf->state.cs[PANVK_SUBQUEUE_COMPUTE].builder);
    cmdbuf->state.g2_lazy.suppress = g2_suppress;
-   if (g2_tracking)
+   if (g2_tracking) {
       cmdbuf->state.g2_track.compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
+      cmdbuf->state.g2_track.own_compute = g2_own;
+   }
    cmdbuf->state.g2_sbw.in_barrier--;
 #endif
 }

@@ -674,6 +674,7 @@ Policy marker: biblioklept
       1. **令牌上限**（exp345，`359b900`）：就是上一条。令牌满了以后不再给新的，也不让计算队列去等；真要等片元时当场给一个。开关 `PANVK_G2_SBW_LEAVE`，计数 `sbwstat` 的 `left`。用例 `mrg-full`。
       2. **命令缓冲结尾**（exp346，`b6d5e37`）：结束每条主命令缓冲时都调用 `finish_queries()`，它原来只在写了时间戳时才等；2.62 把屏障改成令牌以后，这个等待变成了无条件的，计算队列每条命令缓冲都要等完前面所有片元和顶点工作。从 2.62 到 exp345 所有应用都受影响。现在没有时间戳就不等，开关 `PANVK_G2_END_DRAIN`（1 是旧做法）。
       3. **事件**（exp347，`bd2afef`）：Eden 的 `WaitForIdle` 用源、目的都是全部阶段的 SetEvent + WaitEvents，每帧约 70 次。事件从不重置，等待本身立刻通过；慢的是 SetEvent 先让三个子队列把推迟的等待全部发出来，互相追上。等事件的一方本来就要等源范围里每个子队列，所以这些等待可以继续推迟。开关 `PANVK_G2_EVENT_LAZY` 位 2（默认 5），计数 `ev_kept`。k470（exp346）只跑了一次就停了：有这些事件在，前两处修复看不出差别。
+    - 让合并跨过事件不值得做（kev3 的 `recstat merge`）：事件每秒打断约 1800 个留着的片元作业，但后面接着画同样附件的只有约 234 个（每帧约 6 个），其余本来就换了目标（`key` 约 2280）。
 
 50. **BC 纹理：v15 原生解码 BC1–BC7，BC7 采样和 RGBA8 一样快，BC6H 慢约四成**（用户 2026-12-21 问；exp323 对原厂，`tools/device/bcrate.sh`，`vulkan_fsrun` 加随机 BC 块，1920×1280 RGBA8 目标，每像素 8 次双线性采样，锁 979.2 MHz，每格两次）。
     - 寄存器（直接用 `KBASE_IOCTL_GET_GPUPROPS` 读）：`TEXTURE_FEATURES_0 = 0xc3ffff9e`，BC1–BC3（位 7–9）、BC4–BC7（位 10–16）全有。驱动的转码路径 `panvk_bc_emu` 只在 arch 6–7 启用，之前 KNOBS 和第 48 条关于 `PANVK_G2_BC_SYNC` 的写法已更正。
