@@ -1,0 +1,18 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "pattern.glsl"
+#ifdef UINT
+layout(set = 0, binding = 0) uniform usampler2D source;
+#define BITS(v) (v)
+#else
+layout(set = 0, binding = 0) uniform sampler2D source;
+#define BITS(v) floatBitsToUint(v)
+#endif
+/* p.seed: where to, in vectors */
+layout(set = 0, binding = 1) buffer Log { uvec4 data[]; } log_;
+void main()
+{
+   ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+   if (all(lessThan(at, p.size))) log_.data[p.seed + uint(at.y * p.size.x + at.x)] = BITS(texelFetch(source, at, 0));
+}

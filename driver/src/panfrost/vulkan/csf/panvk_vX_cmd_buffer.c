@@ -896,15 +896,13 @@ collect_cache_flush_info(enum panvk_subqueue_id subqueue,
    /* A subqueue that only reads invalidates its caches before it waits, and RUN_FRAGMENT does so
     * before it loads the old contents of the attachments. When vertex or compute work reads what
     * the fragment subqueue wrote, that is too early: the fragment subqueue does it once its jobs
-    * are done, too. */
-   const VkAccessFlags2 frag_writes =
-      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
-      VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
-      VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-   if (subqueue == PANVK_SUBQUEUE_FRAGMENT && (src_access & frag_writes) &&
+    * are done, too. Whatever the access masks say: the write can have been in an earlier barrier
+    * of a chain, and the read in a later one. */
+   if (subqueue == PANVK_SUBQUEUE_FRAGMENT && (src.stages & subqueue_stages) &&
+       (dst.stages & (panvk_get_subqueue_stages(PANVK_SUBQUEUE_VERTEX_TILER) |
+                      panvk_get_subqueue_stages(PANVK_SUBQUEUE_COMPUTE))) &&
        debug_get_option_g2_inv_by_stage())
-      dst_stages |= dst.stages & (panvk_get_subqueue_stages(PANVK_SUBQUEUE_VERTEX_TILER) |
-                                  panvk_get_subqueue_stages(PANVK_SUBQUEUE_COMPUTE));
+      cache_flush->others |= MALI_CS_OTHER_FLUSH_MODE_INVALIDATE;
 #endif
    VkAccessFlags2 dst_access =
       panvk_filter_dst_access(dst_stages | dst_host, dst.access);

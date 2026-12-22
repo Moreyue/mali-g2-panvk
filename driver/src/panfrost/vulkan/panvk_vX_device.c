@@ -736,6 +736,8 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
    panvk_g2_bufs_init(&device->g2_bufs[0]);
    panvk_g2_bufs_init(&device->g2_bufs[1]);
    simple_mtx_init(&device->g2_alias.lock, mtx_plain);
+   simple_mtx_init(&device->g2_plain.lock, mtx_plain);
+   list_inithead(&device->g2_plain.images);
    rb_tree_init(&device->g2_alias.tree);
    if (PAN_ARCH == 15)
       device->g2_views.ht = _mesa_hash_table_u64_create(NULL);
@@ -923,6 +925,7 @@ err_free_priv_bos:
    panvk_g2_bufs_finish(&device->g2_bufs[0]);
    panvk_g2_bufs_finish(&device->g2_bufs[1]);
    simple_mtx_destroy(&device->g2_alias.lock);
+   simple_mtx_destroy(&device->g2_plain.lock);
 
 err_destroy_kdev:
    if (device->debug.decode_ctx)
@@ -999,6 +1002,7 @@ panvk_per_arch(destroy_device)(struct panvk_device *device,
    panvk_g2_bufs_finish(&device->g2_bufs[0]);
    panvk_g2_bufs_finish(&device->g2_bufs[1]);
    simple_mtx_destroy(&device->g2_alias.lock);
+   simple_mtx_destroy(&device->g2_plain.lock);
    panvk_device_cleanup_mempools(device);
    vk_free(&device->vk.alloc, device->dump_region_size);
    pan_kmod_vm_destroy(device->kmod.vm);

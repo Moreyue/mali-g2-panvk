@@ -18,6 +18,7 @@
 
 #define PANVK_MAX_PLANES 3
 
+struct panvk_device;
 struct panvk_device_memory;
 struct panvk_physical_device;
 
@@ -54,6 +55,22 @@ struct panvk_image {
     * possible. */
    bool crc_safe_external;
    struct panvk_g2_alias_entry g2_alias[PANVK_MAX_PLANES];
+   /* A storage descriptor was written for it (diagnostics). */
+   uint32_t g2_sto_seen;
+   /* PANVK_G2_AFBC_STORAGE: a compressed image for which storage usage was asked. Behind it in memory, at
+    * offset, is room for the same image without compression, described by other. size: of both, 0
+    * for all other images. When the first storage descriptor for the image is written, used is
+    * set: descriptors are for the uncompressed form from then on. When the same thread next binds
+    * descriptors (g2_plain_flush()), the two swap plane and modifier, which sets swapped, and the
+    * contents are copied. link: on panvk_device::g2_plain.images in between. */
+   struct {
+      struct panvk_image *other;
+      uint64_t offset, size;
+      uint32_t used;
+      bool swapped;
+      const void *thread;
+      struct list_head link;
+   } g2_plain;
    /* A linear image of an emulated BC format that shaders sample (panvk_bc_emu.h): on the
     * device's list once bound, with the submission that last refreshed it. */
    struct {
@@ -165,6 +182,10 @@ panvk_image_stencil_only_pfmt(const struct panvk_image *image)
    return util_format_stencil_only(
       image->planes[image->plane_count - 1].image.props.format);
 }
+
+const void *panvk_g2_plain_thread(void);
+void panvk_g2_plain_use(struct panvk_device *dev, struct panvk_image *image);
+void panvk_g2_plain_swap(struct panvk_device *dev, struct panvk_image *image);
 
 bool panvk_g2_wsi_afbc(void);
 bool panvk_g2_wsi_storage(void);

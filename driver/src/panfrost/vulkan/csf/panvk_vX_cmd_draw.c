@@ -6666,6 +6666,43 @@ g2_pm_remember(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
    pm->info.pStencilAttachment = &pm->att[n + 1];
 }
 
+/* PANVK_G2_AFBC_STORAGE: how to begin the rest of the pass. */
+static void
+g2_plain_remember(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
+{
+   __typeof__(cmdbuf->state.g2_plain_pass) *p = &cmdbuf->state.g2_plain_pass;
+   const uint32_t n = info->colorAttachmentCount;
+
+   p->ok = cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY && !info->pNext && n <= MAX_RTS &&
+           !(info->flags & ~VK_RENDERING_LOCAL_READ_CONCURRENT_ACCESS_CONTROL_BIT_KHR);
+   if (!p->ok)
+      return;
+   p->info = *info;
+   for (uint32_t i = 0; i < n + 2; i++) {
+      const VkRenderingAttachmentInfo *att = i < n ? &info->pColorAttachments[i]
+                                             : i == n ? info->pDepthAttachment
+                                                      : info->pStencilAttachment;
+
+      p->att[i] = (VkRenderingAttachmentInfo){
+         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+      };
+      if (!att || att->imageView == VK_NULL_HANDLE)
+         continue;
+      p->att[i] = *att;
+      p->att[i].pNext = NULL;
+      p->att[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+      p->ok &= att->storeOp == VK_ATTACHMENT_STORE_OP_STORE &&
+               att->resolveMode == VK_RESOLVE_MODE_NONE;
+      vk_foreach_struct_const(sType, ext, att->pNext) {
+         if (sType != VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INITIAL_LAYOUT_INFO_MESA)
+            p->ok = false;
+      }
+   }
+   p->info.pColorAttachments = p->att;
+   p->info.pDepthAttachment = &p->att[n];
+   p->info.pStencilAttachment = &p->att[n + 1];
+}
+
 /* Whether the pass renders to what the held one does, the same way, and clears nothing. */
 static bool
 g2_pm_same(const struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
@@ -6759,6 +6796,8 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
 #if PAN_ARCH == 15
+   if (unlikely(p_atomic_read(&to_panvk_device(cmdbuf->vk.base.device)->g2_plain.on)))
+      g2_plain_remember(cmdbuf, pRenderingInfo);
    if (unlikely(panvk_per_arch(g2_pass_merge)() & 1)) {
       __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
       const enum panvk_g2_pm_no no = g2_pm_plain(cmdbuf, pRenderingInfo);
@@ -7551,8 +7590,9 @@ g2_emit_ird_state(struct cs_builder *b, struct panvk_cmd_buffer *cmdbuf)
       else
          ird->decision = G2_IRD_DRAIN;
    }
-   if ((ird->decision == G2_IRD_SKIP || ird->decision == G2_IRD_WB) && !(mode & 128) &&
-       !g2_ird_no_crc_read(cmdbuf))
+   /* Also without a barrier: the one that covers this job can have been left to a job in between
+    * that waits for tile writeback only. */
+   if (ird->decision != G2_IRD_DRAIN && !(mode & 128) && !g2_ird_no_crc_read(cmdbuf))
       ird->decision = G2_IRD_DRAIN;
    const bool wb_wait = !ird->started || ird->decision == G2_IRD_WB;
 

@@ -938,6 +938,13 @@ struct panvk_cmd_buffer {
          /* memory of the attachments, known while cont is set */
          struct g2_ranges mem;
       } g2_pm;
+      /* PANVK_G2_AFBC_STORAGE: the render pass being recorded, for g2_plain_convert() to divide.
+       * ok: it can. */
+      struct {
+         bool ok;
+         VkRenderingInfo info;
+         VkRenderingAttachmentInfo att[MAX_RTS + 2];
+      } g2_plain_pass;
       /* PANVK_G2_OQ_LAZY: occlusion queries that have ended and whose fragment jobs are recorded,
        * or held back in g2_pm, but that nothing makes available yet: runs of neighbours in a
        * pool. See g2_oq_settle(). */

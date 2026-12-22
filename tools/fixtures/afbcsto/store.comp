@@ -1,0 +1,17 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "pattern.glsl"
+layout(set = 0, binding = 0) uniform writeonly image2D target;
+#ifdef TWO
+layout(set = 0, binding = 1) uniform writeonly image2D second;
+#endif
+void main()
+{
+   ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+   if (any(greaterThanEqual(at, p.size)) || !stored(at)) return;
+   imageStore(target, at, vec4(pattern(at)) / 255.0);
+#ifdef TWO
+   imageStore(second, at, vec4(pattern(at)).yzwx / 255.0);
+#endif
+}

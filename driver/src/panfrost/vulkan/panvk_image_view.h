@@ -51,6 +51,11 @@ struct panvk_image_view {
 #endif
    } descs;
 
+   /* PANVK_G2_AFBC_STORAGE: the descriptor to sample the image once it is not compressed any more
+    * (panvk_image::g2_plain); then has_g2_plain is set, and descs.storage_tex goes with this one. */
+   bool has_g2_plain;
+   struct mali_texture_packed g2_plain_tex;
+
    /* One image each for 2x 4x 8x 16x. We don't support more than 16x. */
    VkImageView ms_views[4];
 };

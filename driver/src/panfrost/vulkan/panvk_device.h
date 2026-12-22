@@ -177,6 +177,14 @@ struct panvk_device {
       simple_mtx_t lock;
       struct rb_tree tree;
    } g2_alias;
+   /* PANVK_G2_AFBC_STORAGE: images that storage descriptors were written for (panvk_image::g2_plain),
+    * until a command buffer has copied the contents of the count of them. on: there are images
+    * that can get there. */
+   struct {
+      simple_mtx_t lock;
+      uint32_t on, count;
+      struct list_head images;
+   } g2_plain;
    /* PANVK_G2_IDVS_EARLY=2: command buffers begun, copies that waited for nothing but draws with
     * varyings still to shade in the current window of them, and whether draws shade them early now. */
    struct {

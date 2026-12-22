@@ -797,6 +797,9 @@ panvk_image_plane_size(const struct panvk_image *image, unsigned plane)
 static uint64_t
 panvk_image_get_total_size(const struct panvk_image *image)
 {
+   if (image->g2_plain.size)
+      return image->g2_plain.size;
+
    uint64_t size = 0;
    for (uint8_t plane = 0; plane < image->plane_count; plane++)
       size = MAX2(size, panvk_image_plane_size(image, plane));
@@ -833,14 +836,17 @@ g2_alias_no_crc(struct panvk_image *image, bool bound)
                   image->vk.extent.height, image->vk.format, bound);
 }
 
-static void
+/* Returns false when nothing else is bound to any of the memory. */
+static bool
 g2_alias_add_locked(struct panvk_device *dev, struct panvk_g2_alias_entry *e,
                     struct panvk_image *image, uint64_t lo, uint64_t size)
 {
+   bool shared = false;
+
    simple_mtx_assert_locked(&dev->g2_alias.lock);
    if (!debug_get_option_g2_crc_alias() || e->listed || !lo || !size ||
        pan_arch(dev->kmod.dev->props.gpu_id) != 15)
-      return;
+      return true;
 
    /* The tree has 32-bit keys: pages, then a closer look. */
    assert((lo + size - 1) >> 44 == 0);
@@ -855,9 +861,11 @@ g2_alias_add_locked(struct panvk_device *dev, struct panvk_g2_alias_entry *e,
          continue;
       g2_alias_no_crc(o->crc, true);
       g2_alias_no_crc(e->crc, false);
+      shared = true;
    }
    uinterval_tree_insert(&dev->g2_alias.tree, &e->node);
    e->listed = true;
+   return shared;
 }
 
 void
@@ -913,6 +921,96 @@ panvk_image_get_sparse_size(const struct panvk_image *image)
    return ALIGN_POT(image_size, page_size);
 }
 
+/* PANVK_G2_AFBC_STORAGE (debug.mesa.panvk.g2.afbc.storage), default 0. Storage writes cannot go to AFBC, so
+ * images with storage usage are not compressed. yuzu and what came from it (Eden) ask for that usage
+ * on every colour target whose format allows it, and hardly ever store to one. 2: compress them, and
+ * decompress an image when a storage descriptor is written for it. That is only right for an
+ * application that writes its descriptors while it records the commands that use them, in the order
+ * the commands execute, as those do: descriptors written before that keep the compressed image. 3: 2
+ * for those only, by engine name. 1: MEASUREMENT ONLY, storage writes to the compressed images are
+ * dropped. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_afbc_storage, "PANVK_G2_AFBC_STORAGE", 0)
+
+static unsigned
+g2_afbc_storage_mode(const struct panvk_image *image, const VkImageCreateInfo *info)
+{
+   const VkImageUsageFlags both = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+   const struct vk_device *dev = image->vk.base.device;
+   const struct panvk_physical_device *phys_dev = to_panvk_physical_device(dev->physical);
+   unsigned mode = debug_get_option_g2_afbc_storage();
+
+   if (mode == 3) {
+      const char *engine = dev->physical->instance->app_info.engine_name;
+
+      mode = engine && !strcmp(engine, "yuzu Emulator") ? 2 : 0;
+   }
+   if (!mode || pan_arch(phys_dev->kmod.dev->props.gpu_id) != 15 ||
+       (image->vk.usage & both) != both || (info->usage & both) != both ||
+       (image->vk.usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT) ||
+       (image->vk.create_flags & ~(VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT |
+                                   VK_IMAGE_CREATE_EXTENDED_USAGE_BIT |
+                                   VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT)) ||
+       (image->vk.compr_flags & VK_IMAGE_COMPRESSION_DISABLED_EXT) ||
+       image->vk.external_handle_types || image->plane_count != 1 ||
+       image->vk.tiling != VK_IMAGE_TILING_OPTIMAL || image->vk.image_type != VK_IMAGE_TYPE_2D ||
+       image->vk.samples != 1 || vk_find_struct_const(info->pNext, WSI_IMAGE_CREATE_INFO_MESA))
+      return 0;
+   /* Leave textures alone: they get their contents once, from a buffer, which takes a render pass
+    * when they are compressed. */
+   if (image->vk.mip_levels != 1 || image->vk.array_layers != 1 ||
+       image->vk.extent.width * image->vk.extent.height < 128 * 128)
+      return 0;
+   return mode;
+}
+
+/* The same image without compression. */
+static VkResult
+g2_plain_init(struct panvk_image *plain, const VkImageCreateInfo *info)
+{
+   plain->vk.compr_flags |= VK_IMAGE_COMPRESSION_DISABLED_EXT;
+   return panvk_image_init(plain, info);
+}
+
+/* Something else for each thread. */
+const void *
+panvk_g2_plain_thread(void)
+{
+   static __thread char self;
+   return &self;
+}
+
+/* A storage descriptor is being written for the image. */
+void
+panvk_g2_plain_use(struct panvk_device *dev, struct panvk_image *image)
+{
+   if (p_atomic_read(&image->g2_plain.used))
+      return;
+   simple_mtx_lock(&dev->g2_plain.lock);
+   if (!image->g2_plain.used) {
+      p_atomic_set(&image->g2_plain.used, 1);
+      image->g2_plain.thread = panvk_g2_plain_thread();
+      list_addtail(&image->g2_plain.link, &dev->g2_plain.images);
+      p_atomic_inc(&dev->g2_plain.count);
+   }
+   simple_mtx_unlock(&dev->g2_plain.lock);
+}
+
+/* Commands recorded from here on use the uncompressed form, g2_plain.other is the compressed one.
+ * Holds g2_plain.lock, for views being made. */
+void
+panvk_g2_plain_swap(struct panvk_device *dev, struct panvk_image *image)
+{
+   struct panvk_image *other = image->g2_plain.other;
+
+   simple_mtx_assert_locked(&dev->g2_plain.lock);
+   assert(!image->g2_plain.swapped);
+   SWAP(image->planes[0], other->planes[0]);
+   image->planes[0].image.planes[0] = &image->planes[0].plane;
+   other->planes[0].image.planes[0] = &other->planes[0].plane;
+   SWAP(image->vk.drm_format_mod, other->vk.drm_format_mod);
+   image->g2_plain.swapped = true;
+}
+
 VkResult
 panvk_image_init(struct panvk_image *image,
                  const VkImageCreateInfo *pCreateInfo)
@@ -927,14 +1025,19 @@ panvk_image_init(struct panvk_image *image,
 
    /* Now that we've patched the create/usage flags, we can proceed with the
     * modifier selection. */
+   const VkImageUsageFlags usage = image->vk.usage;
+   const unsigned g2_storage = g2_afbc_storage_mode(image, pCreateInfo);
+   if (g2_storage)
+      image->vk.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
    image->vk.drm_format_mod = panvk_image_get_mod(image, pCreateInfo);
+   image->vk.usage = usage;
    if (panvk_g2_diagnostics) {
       static uint32_t g2_images;
       if (p_atomic_inc_return(&g2_images) <= 20000)
          panvk_g2_trace("image fmt=%u type=%u tiling=%u usage=%#x flags=%#x %ux%ux%u mips=%u "
                         "layers=%u samples=%u mod=%#" PRIx64,
                         image->vk.format, image->vk.image_type, image->vk.tiling,
-                        image->vk.usage, image->vk.create_flags, image->vk.extent.width,
+                        usage, image->vk.create_flags, image->vk.extent.width,
                         image->vk.extent.height, image->vk.extent.depth, image->vk.mip_levels,
                         image->vk.array_layers, image->vk.samples, image->vk.drm_format_mod);
    }
@@ -944,7 +1047,38 @@ panvk_image_init(struct panvk_image *image,
     * we apply additional flags here. */
    panvk_image_post_mod_select_meta_adjustments(image);
 
-   return panvk_image_init_layouts(image, pCreateInfo);
+   VkResult result = panvk_image_init_layouts(image, pCreateInfo);
+   if (result == VK_SUCCESS && g2_storage == 2 && drm_is_afbc(image->vk.drm_format_mod)) {
+      struct panvk_image plain = {0};
+
+      vk_image_init(image->vk.base.device, &plain.vk, pCreateInfo);
+      result = g2_plain_init(&plain, pCreateInfo);
+      if (result == VK_SUCCESS) {
+         image->g2_plain.offset = align64(panvk_image_get_total_size(image), 4096);
+         image->g2_plain.size = image->g2_plain.offset + panvk_image_get_total_size(&plain);
+      }
+      vk_image_finish(&plain.vk);
+   }
+   return result;
+}
+
+/* False when the memory cannot be mapped. */
+static bool
+g2_zero_mem(struct panvk_device_memory *mem, uint64_t offset, uint64_t size)
+{
+   const bool temporary_map = mem->addr.host == NULL;
+   uint8_t *cpu_map = temporary_map ? pan_kmod_bo_mmap(mem->bo, PROT_READ | PROT_WRITE,
+                                                       MAP_SHARED, NULL)
+                                    : mem->addr.host;
+
+   if (cpu_map == NULL || cpu_map == MAP_FAILED)
+      return false;
+   memset(cpu_map + offset, 0, size);
+   pan_kmod_queue_bo_map_sync(mem->bo, offset, cpu_map + offset, size,
+                              PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH);
+   if (temporary_map)
+      os_munmap(cpu_map, pan_kmod_bo_size(mem->bo));
+   return true;
 }
 
 static void
@@ -1100,6 +1234,15 @@ panvk_CreateImage(VkDevice device, const VkImageCreateInfo *pCreateInfo,
       return result;
    }
 
+   if (image->g2_plain.size) {
+      image->g2_plain.other = vk_image_create(&dev->vk, pCreateInfo, pAllocator, sizeof(*image));
+      result = image->g2_plain.other ? g2_plain_init(image->g2_plain.other, pCreateInfo)
+                                     : panvk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+      if (result != VK_SUCCESS)
+         goto err_destroy_image;
+      p_atomic_set(&dev->g2_plain.on, 1);
+   }
+
    /* The app's usage, not the one widened for vk_meta above. */
    image->bc_emu.linear_sampled = pCreateInfo->tiling == VK_IMAGE_TILING_LINEAR &&
                                   (pCreateInfo->usage & VK_IMAGE_USAGE_SAMPLED_BIT) &&
@@ -1179,6 +1322,8 @@ err_free_va:
                     panvk_image_get_sparse_size(image));
 
 err_destroy_image:
+   if (image->g2_plain.other)
+      vk_image_destroy(&dev->vk, pAllocator, &image->g2_plain.other->vk);
    vk_image_destroy(&dev->vk, pAllocator, &image->vk);
    return result;
 }
@@ -1238,6 +1383,16 @@ panvk_DestroyImage(VkDevice _device, VkImage _image,
    for (unsigned plane = 0; plane < image->plane_count; plane++) {
       if (image->planes[plane].crc_bo)
          panvk_priv_bo_unref(image->planes[plane].crc_bo);
+   }
+
+   if (image->g2_plain.other) {
+      simple_mtx_lock(&device->g2_plain.lock);
+      if (image->g2_plain.used && !image->g2_plain.swapped) {
+         list_del(&image->g2_plain.link);
+         p_atomic_dec(&device->g2_plain.count);
+      }
+      simple_mtx_unlock(&device->g2_plain.lock);
+      vk_image_destroy(&device->vk, pAllocator, &image->g2_plain.other->vk);
    }
 
    vk_image_destroy(&device->vk, pAllocator, &image->vk);
@@ -1750,10 +1905,26 @@ panvk_image_bind(struct panvk_device *dev,
    } else {
       /* Binding clears the CRCs. Keep others from binding, and then using, the memory till then. */
       simple_mtx_lock(&dev->g2_alias.lock);
-      g2_alias_add_locked(dev, &image->g2_alias[0], image, mem->addr.dev + offset,
-                          panvk_image_get_total_size(image));
+      const bool shared =
+         g2_alias_add_locked(dev, &image->g2_alias[0], image, mem->addr.dev + offset,
+                             panvk_image_get_total_size(image));
       for (unsigned plane = 0; plane < image->plane_count; plane++)
          panvk_image_plane_bind_mem(dev, &image->planes[plane], mem, offset);
+      if (image->g2_plain.other) {
+         const struct pan_image_slice_layout *slice = &image->planes[0].plane.layout.slices[0];
+
+         panvk_image_plane_bind_mem(dev, &image->g2_plain.other->planes[0], mem,
+                                    offset + image->g2_plain.offset);
+         /* The emulator starts passes with the old contents of new images. Whatever was in the
+          * memory is no valid header, and what another resource has there is not ours to clear. */
+         if (shared ||
+             !g2_zero_mem(mem, offset + slice->offset_B, slice->afbc.header.surface_size_B)) {
+            simple_mtx_lock(&dev->g2_plain.lock);
+            image->g2_plain.used = 1;
+            panvk_g2_plain_swap(dev, image);
+            simple_mtx_unlock(&dev->g2_plain.lock);
+         }
+      }
       simple_mtx_unlock(&dev->g2_alias.lock);
       panvk_image_report_binding(dev, image,
                                  VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);

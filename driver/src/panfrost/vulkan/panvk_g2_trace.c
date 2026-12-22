@@ -88,7 +88,7 @@ panvk_g2_trace(const char *format, ...)
        strncmp(format, "dvsstat", 7) && strncmp(format, "acqstat", 7) &&
        strncmp(format, "sbwstat", 7) && strncmp(format, "earlyzs", 7) &&
        strncmp(format, "latstat", 7) && strncmp(format, "gapstat", 7) &&
-       strncmp(format, "shader ready", 12))
+       strncmp(format, "shader ready", 12) && strncmp(format, "image ", 6))
       goto out;
    char message[1024];
    int prefix = snprintf(message, sizeof(message),
@@ -121,7 +121,7 @@ panvk_g2_trace(const char *format, ...)
                         strncmp(format, "acqstat", 7) == 0 ||
                         strncmp(format, "gapstat", 7) == 0 ||
                         strncmp(format, "track", 5) == 0 ||
-                        strncmp(format, "image fmt", 9) == 0;
+                        strncmp(format, "image ", 6) == 0;
    if (trace_file_fd >= 0 &&
        (atomic_fetch_add_explicit(&trace_file_bytes, length + 1,
                                   memory_order_relaxed) < 8388608 || is_stat)) {

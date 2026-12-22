@@ -12,7 +12,7 @@ for kv in "$@"; do setprop debug.mesa.panvk.${kv%%=*} ${kv#*=}; done
 echo "#### $l $(date +%T) props: $(getprop | grep -E 'debug.mesa.*\[[^]]' | tr '\n' ' ')"
 sh edenrun.sh $l kirby-forgotten-land.nsp 45 | tail -1
 sh edenpad.sh A wait:25 > /dev/null
-grep -E 'ubopush|bdapush' $L > $C/$l-load.log; : > $L
+grep -E 'ubopush|bdapush|image ' $L > $C/$l-load.log; : > $L
 sh edenplay.sh $l-still wait:30 | grep -E 'averageFPS|clock|faults'
 cp $L $C/$l-ev.log; : > $L
 grep -E 'recstat (waitwhy|vttrack|cftrack|merge)|irdstat|bufwstat' $C/$l-ev.log | tail -12 | cut -c1-900

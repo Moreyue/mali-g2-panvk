@@ -18,6 +18,8 @@
 #include "panvk_device.h"
 #include "panvk_device_memory.h"
 #include "panvk_entrypoints.h"
+#include "panvk_g2_trace.h"
+#include "panvk_image.h"
 
 #include "pan_pool.h"
 
@@ -399,6 +401,113 @@ cmd_clean_imported_ubos(struct panvk_cmd_buffer *cmdbuf,
 }
 #endif
 
+#if PAN_ARCH == 15
+/* PANVK_G2_AFBC_STORAGE: this thread just wrote storage descriptors for images that are compressed.
+ * Copy the contents to where they are not, and use that from here on. */
+static void
+g2_plain_convert(struct panvk_cmd_buffer *cmdbuf)
+{
+   struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   VkCommandBuffer cmd = panvk_cmd_buffer_to_handle(cmdbuf);
+   const bool in_render = cmdbuf->state.g2_lazy.in_render || inherits_render_ctx(cmdbuf);
+   const VkMemoryBarrier2 mem = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+      .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+      .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT,
+      .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+      .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+   };
+   const VkDependencyInfo dep = {
+      .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+      .memoryBarrierCount = 1,
+      .pMemoryBarriers = &mem,
+   };
+   static uint32_t logged;
+   struct list_head images;
+   VkRenderingInfo info;
+   VkRenderingAttachmentInfo att[MAX_RTS + 2];
+   bool split = false;
+
+   /* All of them first: the copies bind descriptors, too. */
+   list_inithead(&images);
+   simple_mtx_lock(&dev->g2_plain.lock);
+   list_for_each_entry_safe(struct panvk_image, image, &dev->g2_plain.images, g2_plain.link) {
+      if (image->g2_plain.thread != panvk_g2_plain_thread())
+         continue;
+      list_del(&image->g2_plain.link);
+      list_addtail(&image->g2_plain.link, &images);
+      p_atomic_dec(&dev->g2_plain.count);
+   }
+   simple_mtx_unlock(&dev->g2_plain.lock);
+   if (list_is_empty(&images))
+      return;
+
+   if (in_render && !cmdbuf->state.g2_plain_pass.ok) {
+      mesa_loge("panvk g2: a compressed image is stored to in a render pass that cannot be divided, "
+                "what it held is lost");
+   } else if (in_render) {
+      /* The rest of the pass becomes one of its own. */
+      split = true;
+      info = cmdbuf->state.g2_plain_pass.info;
+      memcpy(att, cmdbuf->state.g2_plain_pass.att, sizeof(att));
+      info.pColorAttachments = att;
+      info.pDepthAttachment = &att[info.colorAttachmentCount];
+      info.pStencilAttachment = &att[info.colorAttachmentCount + 1];
+      panvk_per_arch(CmdEndRendering2KHR)(cmd, NULL);
+   }
+   /* Also has the fragment job of a pass held back recorded while the images are what they were. */
+   if (!in_render || split)
+      panvk_per_arch(CmdPipelineBarrier2)(cmd, &dep);
+
+   list_for_each_entry_safe(struct panvk_image, image, &images, g2_plain.link) {
+      list_del(&image->g2_plain.link);
+      simple_mtx_lock(&dev->g2_plain.lock);
+      panvk_g2_plain_swap(dev, image);
+      simple_mtx_unlock(&dev->g2_plain.lock);
+      if (panvk_g2_diagnostics || p_atomic_inc_return(&logged) <= 16)
+         mesa_logi("panvk g2: a %ux%u image of format %d is stored to, no longer compressed%s",
+                   image->vk.extent.width, image->vk.extent.height, image->vk.format,
+                   in_render ? " (in a render pass)" : "");
+      if (in_render && !split)
+         continue;
+
+      const VkImageCopy2 region = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_COPY_2,
+         .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+         .extent = image->vk.extent,
+      };
+      const VkCopyImageInfo2 copy = {
+         .sType = VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2,
+         .srcImage = panvk_image_to_handle(image->g2_plain.other),
+         .srcImageLayout = VK_IMAGE_LAYOUT_GENERAL,
+         .dstImage = panvk_image_to_handle(image),
+         .dstImageLayout = VK_IMAGE_LAYOUT_GENERAL,
+         .regionCount = 1,
+         .pRegions = &region,
+      };
+      panvk_per_arch(CmdCopyImage2)(cmd, &copy);
+   }
+
+   if (!in_render || split)
+      panvk_per_arch(CmdPipelineBarrier2)(cmd, &dep);
+   if (split)
+      panvk_per_arch(CmdBeginRendering)(cmd, &info);
+}
+
+static inline void
+g2_plain_flush(struct panvk_cmd_buffer *cmdbuf)
+{
+   if (unlikely(p_atomic_read(&to_panvk_device(cmdbuf->vk.base.device)->g2_plain.count)))
+      g2_plain_convert(cmdbuf);
+}
+#else
+static inline void
+g2_plain_flush(struct panvk_cmd_buffer *cmdbuf)
+{
+}
+#endif
+
 VKAPI_ATTR void VKAPI_CALL
 panvk_per_arch(CmdBindDescriptorSets2KHR)(
    VkCommandBuffer commandBuffer,
@@ -428,6 +537,7 @@ panvk_per_arch(CmdBindDescriptorSets2KHR)(
 
       compute_state_set_dirty(cmdbuf, DESC_STATE);
    }
+   g2_plain_flush(cmdbuf);
 }
 
 static void
@@ -494,6 +604,7 @@ panvk_per_arch(CmdPushDescriptorSet2KHR)(
 
       compute_state_set_dirty(cmdbuf, DESC_STATE);
    }
+   g2_plain_flush(cmdbuf);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -535,4 +646,5 @@ panvk_per_arch(CmdPushDescriptorSetWithTemplate2KHR)(
       gfx_state_set_dirty(cmdbuf, DESC_STATE);
    else
       compute_state_set_dirty(cmdbuf, DESC_STATE);
+   g2_plain_flush(cmdbuf);
 }

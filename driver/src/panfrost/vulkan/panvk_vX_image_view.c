@@ -86,6 +86,10 @@ g2_list_view(struct panvk_device *dev, struct panvk_image_view *view, uint32_t c
       lo = MIN2(lo, plane->base);
       hi = MAX2(hi, plane->base + plane->layout.slices[0].offset_B + plane->layout.data_size_B);
    }
+   if (view->has_g2_plain) {
+      lo = MIN2(image->planes[0].plane.base, image->g2_plain.other->planes[0].plane.base);
+      hi = lo + image->g2_plain.size;
+   }
    if (hi <= lo)
       return;
    view->g2_mem.lo = lo;
@@ -95,6 +99,11 @@ g2_list_view(struct panvk_device *dev, struct panvk_image_view *view, uint32_t c
    for (uint32_t k = 0; k < count; k++) {
       pan_unpack(&view->descs.tex[k], TEXTURE, desc);
       view->g2_mem.key[k] = desc.surfaces;
+      _mesa_hash_table_u64_insert(dev->g2_views.ht, desc.surfaces, view);
+   }
+   if (view->has_g2_plain) {
+      pan_unpack(&view->g2_plain_tex, TEXTURE, desc);
+      view->g2_mem.key[1] = desc.surfaces;
       _mesa_hash_table_u64_insert(dev->g2_views.ht, desc.surfaces, view);
    }
    simple_mtx_unlock(&dev->g2_views.lock);
@@ -126,7 +135,8 @@ prepare_tex_descs(struct panvk_image_view *view)
    struct panvk_device *dev = to_panvk_device(view->vk.base.device);
 #if PAN_ARCH >= 9
    bool has_storage = (view->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT) &&
-                      !vk_format_is_compressed(view->vk.format);
+                      !vk_format_is_compressed(view->vk.format) &&
+                      !drm_is_afbc(image->vk.drm_format_mod);
 #endif
 
    if (util_format_is_depth_or_stencil(view->pview.format)) {
@@ -168,6 +178,28 @@ prepare_tex_descs(struct panvk_image_view *view)
       .size = tex_payload_size * tex_desc_count,
    };
 
+#if PAN_ARCH == 15
+   /* Descriptors for both forms of the image, whichever it has now. */
+   struct pan_image_view g2_plain_pview = pview;
+   uint32_t g2_plain_size = 0;
+
+   if (image->g2_plain.other) {
+      struct panvk_image *other = image->g2_plain.other;
+
+      simple_mtx_lock(&dev->g2_plain.lock);
+      const bool swapped = image->g2_plain.swapped;
+      view->has_g2_plain = true;
+      pview.planes[0].image = swapped ? &other->planes[0].image : &image->planes[0].image;
+      g2_plain_pview.planes[0].image = swapped ? &image->planes[0].image : &other->planes[0].image;
+      g2_plain_size = ALIGN_POT(GENX(pan_texture_estimate_payload_size)(&g2_plain_pview),
+                                GENX(pan_texture_get_payload_alignment)(&g2_plain_pview));
+      alloc_info.alignment = MAX2(alloc_info.alignment,
+                                  GENX(pan_texture_get_payload_alignment)(&g2_plain_pview));
+      alloc_info.size = ALIGN_POT(alloc_info.size, alloc_info.alignment) + 2 * g2_plain_size;
+      has_storage = false;
+   }
+#endif
+
 #if PAN_ARCH >= 9
    uint32_t storage_payload_size = 0;
    if (has_storage) {
@@ -178,8 +210,13 @@ prepare_tex_descs(struct panvk_image_view *view)
 #endif
 
    view->mem = panvk_pool_alloc_mem(&dev->mempools.rw, alloc_info);
-   if (!panvk_priv_mem_check_alloc(view->mem))
+   if (!panvk_priv_mem_check_alloc(view->mem)) {
+#if PAN_ARCH == 15
+      if (view->has_g2_plain)
+         simple_mtx_unlock(&dev->g2_plain.lock);
+#endif
       return panvk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+   }
 
    panvk_priv_mem_write_array(view->mem, 0, uint8_t, alloc_info.size, cpu_ptr) {
       struct pan_ptr ptr = {
@@ -230,9 +267,27 @@ prepare_tex_descs(struct panvk_image_view *view)
          }
 #endif
       }
+#if PAN_ARCH == 15
+      if (view->has_g2_plain) {
+         struct pan_ptr plain_ptr = {
+            .gpu = panvk_priv_mem_dev_addr(view->mem) + alloc_info.size - 2 * g2_plain_size,
+            .cpu = (uint8_t *)cpu_ptr + alloc_info.size - 2 * g2_plain_size,
+         };
+
+         GENX(pan_sampled_texture_emit)(&g2_plain_pview, &view->g2_plain_tex, &plain_ptr);
+         if (view->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT) {
+            struct pan_image_view spview = panvk_storage_pview(view, &g2_plain_pview);
+
+            plain_ptr = pan_ptr_offset(plain_ptr, g2_plain_size);
+            GENX(pan_storage_texture_emit)(&spview, &view->descs.storage_tex[0], &plain_ptr);
+         }
+      }
+#endif
    }
 #if PAN_ARCH == 15
    g2_list_view(dev, view, tex_desc_count);
+   if (view->has_g2_plain)
+      simple_mtx_unlock(&dev->g2_plain.lock);
 #endif
 
    return VK_SUCCESS;

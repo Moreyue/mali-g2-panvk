@@ -30,6 +30,7 @@
 #include "panvk_device.h"
 #include "panvk_device_memory.h"
 #include "panvk_entrypoints.h"
+#include "panvk_g2_trace.h"
 #include "panvk_image.h"
 #include "panvk_image_view.h"
 #include "panvk_macros.h"
@@ -202,10 +203,38 @@ write_image_view_desc(struct panvk_descriptor_set *set,
 
    VK_FROM_HANDLE(panvk_image_view, view, pImageInfo->imageView);
 
+#if PAN_ARCH == 15
+   if (panvk_g2_diagnostics && type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
+      struct panvk_image *image = container_of(view->vk.image, struct panvk_image, vk);
+      if (!p_atomic_xchg(&image->g2_sto_seen, 1))
+         panvk_g2_trace("image stored %ux%u fmt=%d view=%d usage=%#x afbc=%d", image->vk.extent.width,
+                        image->vk.extent.height, image->vk.format, view->vk.view_format,
+                        image->vk.usage, drm_is_afbc(image->vk.drm_format_mod));
+   }
+#endif
+
+#if PAN_ARCH == 15
+   if (view->has_g2_plain) {
+      struct panvk_image *image = container_of(view->vk.image, struct panvk_image, vk);
+
+      if (type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+         panvk_g2_plain_use(to_panvk_device(image->vk.base.device), image);
+      const struct mali_texture_packed *desc =
+         type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? &view->descs.storage_tex[0]
+         : p_atomic_read(&image->g2_plain.used)   ? &view->g2_plain_tex
+                                                  : &view->descs.tex[0];
+      for (uint8_t plane = 0; plane < binding_layout->textures_per_desc; plane++)
+         write_desc(set, binding, elem, desc, get_tex_subdesc_info(type, plane));
+      return;
+   }
+#endif
+
    for (uint8_t plane = 0; plane < binding_layout->textures_per_desc; plane++) {
       struct panvk_subdesc_info subdesc = get_tex_subdesc_info(type, plane);
 #if PAN_ARCH >= 9
-      if (type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
+      if (type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && drm_is_afbc(view->vk.image->drm_format_mod))
+         write_nulldesc(set, binding, elem, subdesc); /* PANVK_G2_AFBC_STORAGE=1 */
+      else if (type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
          write_desc(set, binding, elem, &view->descs.storage_tex[plane],
                     subdesc);
       else
