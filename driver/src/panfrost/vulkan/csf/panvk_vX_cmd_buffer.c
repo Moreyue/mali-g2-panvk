@@ -332,6 +332,9 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
    if (cmdbuf->state.g2_merge.held)
       panvk_g2_rec_stat(PANVK_G2_REC_MERGE_WHY + PANVK_G2_MERGE_END);
    cmdbuf->state.g2_merge.held = false;
+   /* With carry set the next submission looks at all that was written. */
+   if (!cmdbuf->state.g2_track.carry)
+      panvk_per_arch(g2_vt_relay_settle)(cmdbuf);
 #endif
 
    /* Finishing queries requires a barrier. We don't want to do that more
@@ -1074,6 +1077,26 @@ DEBUG_GET_ONCE_BOOL_OPTION(g2_bda_widen_never, "PANVK_G2_BDA_WIDEN_NEVER", false
  * recorded since the vertex/tiler subqueue last waited for it (state.g2_vt_synced). */
 DEBUG_GET_ONCE_BOOL_OPTION(g2_bda_widen_track, "PANVK_G2_BDA_WIDEN_TRACK", true)
 
+#if PAN_ARCH == 15
+static bool
+g2_writes_buffers(const struct panvk_sync_scope *src)
+{
+   return src->access &
+          (VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+           VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT |
+           VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT |
+           VK_ACCESS_2_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT);
+}
+
+static bool
+g2_fs_reads_buffers(const struct panvk_sync_scope *dst)
+{
+   return (dst->stages & VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT) &&
+          (dst->access & (VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                          VK_ACCESS_2_SHADER_READ_BIT));
+}
+#endif
+
 static void
 g2_bda_push_widen_dst(struct panvk_cmd_buffer *cmdbuf,
                       const struct panvk_sync_scope *src,
@@ -1087,16 +1110,7 @@ g2_bda_push_widen_dst(struct panvk_cmd_buffer *cmdbuf,
    /* Only writes that can land in a buffer matter. A barrier whose source is
     * attachment writes alone (what a game records between passes) keeps the
     * tiler free to run ahead of the previous pass's fragment job. */
-   if (!(src->access &
-         (VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
-          VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT |
-          VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT |
-          VK_ACCESS_2_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT)))
-      return;
-   if (!(dst->stages & VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT) ||
-       !(dst->access &
-         (VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
-          VK_ACCESS_2_SHADER_READ_BIT)))
+   if (!g2_writes_buffers(src) || !g2_fs_reads_buffers(dst))
       return;
 
    panvk_g2_rec_stat(PANVK_G2_REC_WIDEN_ELIG);
@@ -1118,12 +1132,136 @@ g2_bda_push_widen_dst(struct panvk_cmd_buffer *cmdbuf,
 
    panvk_g2_rec_stat(PANVK_G2_REC_WIDEN_APPLIED);
    dst->stages |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
-   /* The vertex/tiler subqueue now waits for every source subqueue at this barrier, unless
-    * a switch takes the wait away or leaves it pending. */
-   if (!debug_get_option_g2_lazy_waits() && !debug_get_option_g2_vt_no_frag_wait())
-      cmdbuf->state.g2_vt_synced |= src_subqueues;
 #endif
 }
+
+#if PAN_ARCH == 15
+/* The vertex/tiler subqueue waits at a pipeline barrier for all the subqueues in mask have done so
+ * far, unless a switch takes the wait away or leaves it pending. A wait for an event is no such
+ * thing: more may have been recorded since it was set. */
+static void
+g2_vt_waits(struct panvk_cmd_buffer *cmdbuf, uint32_t mask)
+{
+   if (debug_get_option_g2_lazy_waits() || debug_get_option_g2_vt_no_frag_wait())
+      return;
+   cmdbuf->state.g2_vt_synced |= mask & ~BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER);
+   for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++)
+      cmdbuf->state.g2_vt_owed[i] &= ~cmdbuf->state.g2_vt_synced;
+}
+
+static void
+g2_vt_wait_for(struct panvk_cmd_buffer *cmdbuf, uint32_t mask)
+{
+   const VkMemoryBarrier2 barrier = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+      .srcStageMask = (mask & BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT)
+                          ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : 0) |
+                      (mask & BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE)
+                          ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : 0),
+      .srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT,
+      .dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+      .dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT,
+   };
+   const VkDependencyInfo info = {
+      .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+      .memoryBarrierCount = 1,
+      .pMemoryBarriers = &barrier,
+   };
+
+   panvk_g2_rec_stat(PANVK_G2_REC_WIDEN_APPLIED);
+   panvk_per_arch(CmdPipelineBarrier2)(panvk_cmd_buffer_to_handle(cmdbuf), &info);
+}
+
+/* g2_bda_push_widen_dst() sees one barrier. The write and the fragment shader that reads it can
+ * be two or more apart: compute -> colour output, then colour output -> fragment shader. The
+ * fragment subqueue follows, but the vertex/tiler subqueue, which copies the constants, was in
+ * neither. So keep what the later work of a subqueue comes after that the vertex/tiler subqueue
+ * has not waited for, and when a barrier hands that on to a fragment shader that reads buffers,
+ * make it wait first. Image barriers hand on the order as well, but let nobody see a buffer. */
+void
+panvk_per_arch(g2_vt_relay)(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info)
+{
+   const struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   uint8_t *owed = cmdbuf->state.g2_vt_owed;
+   uint8_t next[PANVK_SUBQUEUE_COUNT];
+   uint32_t now = 0;
+
+   if (!((pan_g2_bda_push() | pan_g2_ubo_push()) & 1) || cmdbuf->state.gfx.render.tiler ||
+       inherits_render_ctx(cmdbuf) || debug_get_option_g2_bda_widen_never() ||
+       (!p_atomic_read(&dev->g2_bda_buffer_seen) && !p_atomic_read(&dev->g2_promo_seen) &&
+        !debug_get_option_g2_bda_widen_always()))
+      return;
+
+   memcpy(next, owed, sizeof(next));
+   const uint32_t buffers = info->memoryBarrierCount + info->bufferMemoryBarrierCount;
+   for (uint32_t k = 0; k < buffers + info->imageMemoryBarrierCount; k++) {
+      struct panvk_sync_scope src, dst;
+      uint32_t src_qfi = VK_QUEUE_FAMILY_IGNORED, dst_qfi = VK_QUEUE_FAMILY_IGNORED;
+
+      if (k < info->memoryBarrierCount) {
+         const VkMemoryBarrier2 *b = &info->pMemoryBarriers[k];
+         src = (struct panvk_sync_scope){b->srcStageMask, b->srcAccessMask};
+         dst = (struct panvk_sync_scope){b->dstStageMask, b->dstAccessMask};
+      } else if (k < buffers) {
+         const VkBufferMemoryBarrier2 *b =
+            &info->pBufferMemoryBarriers[k - info->memoryBarrierCount];
+         src = (struct panvk_sync_scope){b->srcStageMask, b->srcAccessMask};
+         dst = (struct panvk_sync_scope){b->dstStageMask, b->dstAccessMask};
+         src_qfi = b->srcQueueFamilyIndex;
+         dst_qfi = b->dstQueueFamilyIndex;
+      } else {
+         const VkImageMemoryBarrier2 *b = &info->pImageMemoryBarriers[k - buffers];
+         src = (struct panvk_sync_scope){b->srcStageMask, b->srcAccessMask};
+         dst = (struct panvk_sync_scope){b->dstStageMask, b->dstAccessMask};
+         src_qfi = b->srcQueueFamilyIndex;
+         dst_qfi = b->dstQueueFamilyIndex;
+      }
+      normalize_dependency(&src, &dst, src_qfi, dst_qfi);
+
+      /* The vertex/tiler subqueue waits for the sources itself then. */
+      if (dst.stages & panvk_get_subqueue_stages(PANVK_SUBQUEUE_VERTEX_TILER))
+         continue;
+
+      uint32_t before = 0;
+      for (uint32_t i = PANVK_SUBQUEUE_FRAGMENT; i <= PANVK_SUBQUEUE_COMPUTE; i++) {
+         if (src.stages & panvk_get_subqueue_stages(i))
+            before |= owed[i];
+      }
+      before &= ~cmdbuf->state.g2_vt_synced;
+      if (k < buffers && g2_fs_reads_buffers(&dst))
+         now |= before;
+      if (k < buffers && g2_writes_buffers(&src)) {
+         for (uint32_t i = PANVK_SUBQUEUE_FRAGMENT; i <= PANVK_SUBQUEUE_COMPUTE; i++) {
+            if (src.stages & panvk_get_subqueue_stages(i))
+               before |= BITFIELD_BIT(i) & ~cmdbuf->state.g2_vt_synced;
+         }
+      }
+      for (uint32_t i = PANVK_SUBQUEUE_FRAGMENT; before && i <= PANVK_SUBQUEUE_COMPUTE; i++) {
+         if (dst.stages & panvk_get_subqueue_stages(i))
+            next[i] |= before;
+      }
+   }
+
+   if (now)
+      g2_vt_wait_for(cmdbuf, now);
+   for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++)
+      owed[i] = next[i] & ~cmdbuf->state.g2_vt_synced;
+}
+
+/* What is recorded next starts without g2_vt_owed. */
+void
+panvk_per_arch(g2_vt_relay_settle)(struct panvk_cmd_buffer *cmdbuf)
+{
+   uint32_t mask = 0;
+
+   for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++)
+      mask |= cmdbuf->state.g2_vt_owed[i];
+   mask &= ~cmdbuf->state.g2_vt_synced;
+   if (mask)
+      g2_vt_wait_for(cmdbuf, mask);
+   memset(cmdbuf->state.g2_vt_owed, 0, sizeof(cmdbuf->state.g2_vt_owed));
+}
+#endif
 
 void
 panvk_per_arch(add_cs_deps)(struct panvk_cmd_buffer *cmdbuf,
@@ -2225,10 +2363,9 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
       /* What the barrier records on the compute subqueue itself writes no memory. Emitting the
        * waits left pending looks again, after it has begun to. */
       cmdbuf->state.g2_track.own_compute = true;
-      g2_track_barrier(&cmdbuf->state.g2_track,
-                       deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask &
-                          ~BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER));
    }
+   const uint32_t g2_vt_waits_for = deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask &
+                                    ~BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER);
    if (cmdbuf->state.g2_lazy.owed_frag) {
       bool resolve = deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask &
                      BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
@@ -2441,6 +2578,11 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
    }
 
 #if PAN_ARCH == 15
+   /* Not before the signals: they emit the waits earlier barriers left to the vertex/tiler
+    * subqueue, which then owes nothing any more. What it waits for at this barrier can be more, a
+    * job held back (g2_pm) among it. */
+   if (g2_tracking)
+      g2_track_barrier(&cmdbuf->state.g2_track, g2_vt_waits_for);
    g2_defer_waits(cmdbuf, &deps);
 #endif
 
@@ -2815,9 +2957,13 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
       panvk_g2_trace("%s", line);
    }
 
+#if PAN_ARCH == 15
+   panvk_per_arch(g2_vt_relay)(cmdbuf, pDependencyInfo);
+#endif
    panvk_per_arch(add_cs_deps)(cmdbuf, pDependencyInfo, &deps, false);
 
 #if PAN_ARCH == 15
+   g2_vt_waits(cmdbuf, deps.dst[PANVK_SUBQUEUE_VERTEX_TILER].wait_subqueue_mask);
    g2_track_stand_in(&cmdbuf->state.g2_track, &deps);
    g2_inv_defer(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER,
                 &deps.src[PANVK_SUBQUEUE_VERTEX_TILER].cache_flush);
@@ -3326,6 +3472,10 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
    }
 #endif
 
+#if PAN_ARCH == 15
+   if (!primary->state.g2_lazy.in_render)
+      panvk_per_arch(g2_vt_relay_settle)(primary);
+#endif
    primary->state.g2_vt_synced = 0;
    primary->state.gfx.render.g2_zs_dirty = primary->state.gfx.render.g2_zs_used =
       primary->state.gfx.render.g2_zs_read = true;

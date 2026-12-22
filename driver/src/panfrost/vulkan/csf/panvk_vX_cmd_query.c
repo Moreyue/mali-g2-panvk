@@ -517,6 +517,8 @@ vk_stage_to_timestamp_subqueue_mask(VkPipelineStageFlagBits2 vk_stage)
       /* We need to map host to something, so map it to compute to not interfer
        * with drawing. */
       return BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
+   if (vk_stage == VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT)
+      return BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER);
 
    uint32_t result = vk_stages_to_subqueue_mask(vk_stage, SYNC_SCOPE_FIRST);
 

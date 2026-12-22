@@ -863,6 +863,9 @@ struct panvk_cmd_buffer {
        * dispatches, fragment shaders that store, query result copies, secondary command
        * buffers). Zero at the start: nothing is known about earlier command buffers. */
       uint8_t g2_vt_synced;
+      /* g2_vt_relay(): per subqueue, those whose buffer writes its later work comes after by way of
+       * a barrier the vertex/tiler subqueue had no part in, and has not waited for since. */
+      uint8_t g2_vt_owed[PANVK_SUBQUEUE_COUNT];
       /* PANVK_G2_BDA_WIDEN_TRACK: inside a transfer command, 1 when its destination buffer
        * cannot be read by a promoted load (no uniform and no device address usage), 2 when it
        * can; 0 outside. g2_meta_compute counts open meta compute brackets. */
@@ -1338,6 +1341,13 @@ void panvk_per_arch(add_cs_deps)(
    struct panvk_cs_deps *out,
    bool is_set_event);
 
+#if PAN_ARCH == 15
+/* Before a pipeline barrier or a wait for an event is recorded; before what follows cannot know
+ * of g2_vt_owed. */
+void panvk_per_arch(g2_vt_relay)(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info);
+void panvk_per_arch(g2_vt_relay_settle)(struct panvk_cmd_buffer *cmdbuf);
+#endif
+
 VkResult panvk_per_arch(cmd_prepare_exec_cmd_for_draws)(
    struct panvk_cmd_buffer *primary, struct panvk_cmd_buffer *secondary);
 
@@ -1422,7 +1432,9 @@ panvk_get_subqueue_stages(enum panvk_subqueue_id subqueue)
              VK_PIPELINE_STAGE_2_BLIT_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT |
              VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT;
    case PANVK_SUBQUEUE_COMPUTE:
-      return VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+      /* vkCmdDispatchIndirect reads its arguments at this stage, too. */
+      return VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
              VK_PIPELINE_STAGE_2_COPY_BIT |
              VK_PIPELINE_STAGE_2_COPY_INDIRECT_BIT_KHR |
              VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT;

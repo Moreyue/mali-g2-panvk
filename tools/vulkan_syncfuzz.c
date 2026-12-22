@@ -108,8 +108,9 @@ static const uint32_t stacc[] = {
    VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
 
 enum { I_CS, I_PASS, I_COPY, I_BAR, I_SET, I_WAIT, I_CUT };
-enum { C_CELL, C_CELL_LONG, C_LOG, C_TO_IMG, C_IMG_LOG, C_IMG, C_FILL, C_UPDATE, C_QUERY, C_COUNT };
-static const char *cname[] = {"cell", "cell-long", "log", "to-image", "image-log", "image", "fill", "update", "query"};
+enum { C_CELL, C_CELL_LONG, C_LOG, C_TO_IMG, C_IMG_LOG, C_IMG, C_FILL, C_UPDATE, C_QUERY, C_CLEAR, C_COUNT };
+static const char *cname[] = {"cell", "cell-long", "log", "to-image", "image-log", "image", "fill", "update", "query", "clear"};
+#define FROM_VALUE(k) ((k) == C_FILL || (k) == C_UPDATE || (k) == C_CLEAR)
 /* where a shader reads: see common.glsl */
 enum { K_NONE, K_SSBO, K_SSBO0, K_UBO, K_UBO0, K_BDA, K_TEX, K_ATTR, K_INDEX, K_VARYING, K_IND };
 /* A dispatch with K_IND takes its size from the cell; the shader writes down how large it is, GROUPS(value). */
@@ -130,7 +131,7 @@ typedef struct {
    uint8_t legacy, ends;      /* not vkCmdPipelineBarrier2; TOP/BOTTOM_OF_PIPE where they mean everything */
 } Bar;
 typedef struct {
-   uint8_t type, target, ndraws, kind, src, spot, dstk, dst, dspot, ev, submit;
+   uint8_t type, target, ndraws, kind, src, spot, dstk, dst, dspot, ev, submit; /* kind of a pass: 1 clears the target to value */
    int8_t query;
    uint16_t slot;
    uint32_t iters, value;
@@ -257,7 +258,7 @@ uses(const Item *it, Use *u)
       n += read_use(u + n, it->kind, ST_CS, it->src);
       if (it->dstk) u[n++] = (Use){it->dst, ST_CS, 1, VK_ACCESS_SHADER_WRITE_BIT};
    } else if (it->type == I_COPY) {
-      if (it->kind != C_FILL && it->kind != C_UPDATE && it->kind != C_QUERY)
+      if (!FROM_VALUE(it->kind) && it->kind != C_QUERY)
          u[n++] = (Use){it->src, ST_XFER, 0, VK_ACCESS_TRANSFER_READ_BIT};
       if (it->kind != C_LOG && it->kind != C_IMG_LOG && it->kind != C_QUERY)
          u[n++] = (Use){it->dst, ST_XFER, 1, VK_ACCESS_TRANSFER_WRITE_BIT};
@@ -311,11 +312,13 @@ model_item(Model *m, const Item *it)
       if (it->kind == K_IND) m->log[it->slot] = GROUPS(m->log[it->slot]);
       if (it->dstk) m->r[it->dst].value[it->dstk == 1 ? 0 : it->dspot] = it->value;
    } else if (it->type == I_COPY) {
-      uint32_t v = it->kind == C_FILL || it->kind == C_UPDATE ? it->value : it->kind == C_QUERY ? 1 :
+      uint32_t v = FROM_VALUE(it->kind) ? it->value : it->kind == C_QUERY ? 1 :
                    m->r[it->src].value[it->src < CELLS ? 0 : it->spot];
       if (it->kind == C_LOG || it->kind == C_IMG_LOG || it->kind == C_QUERY) { m->log[it->slot] = v; m->has_log[it->slot] = true; }
+      else if (it->kind == C_CLEAR) for (int s = 0; s < SPOTS; s++) m->r[it->dst].value[s] = v;
       else m->r[it->dst].value[it->dst < CELLS ? 0 : it->dspot] = v;
    } else {
+      for (int s = 0; it->kind && s < SPOTS; s++) m->r[CELLS + it->target].value[s] = it->value;
       for (int i = 0; i < it->ndraws; i++) {
          const Draw *d = &it->d[i];
          uint32_t v = d->value;
@@ -507,12 +510,14 @@ make_op(Item *it, int slot)
       case C_IMG: it->src = CELLS + si; it->spot = read_spot(si); it->dst = CELLS + di; it->dspot = rnd(SHARED); break;
       case C_FILL: it->dst = CELLS - 2 + rnd(2); break;
       case C_UPDATE: it->dst = rnd(CELLS); break;
+      case C_CLEAR: it->dst = CELLS + (CHANCE(60) ? g.last_target : (uint32_t)di); break;
       case C_QUERY: if (!g.queries) return false; it->query = rnd(g.queries); if (CHANCE(60)) it->query = g.queries - 1; break;
       }
    } else {
       it->type = I_PASS;
       it->target = CHANCE(65) ? g.last_target : rnd(TARGETS);
       it->ndraws = CHANCE(60) ? 1 : 2 + rnd(MAX_DRAWS - 1);
+      it->kind = CHANCE(12);
       for (int i = 0; i < it->ndraws; i++) {
          Draw *d = &it->d[i];
          d->query = -1;
@@ -627,12 +632,13 @@ print_program(const Item *its, int n)
       case I_COPY:
          printf("copy %s", cname[it->kind]);
          if (it->kind == C_QUERY) printf(" %d", it->query);
-         else if (it->kind != C_FILL && it->kind != C_UPDATE) { printf(" "); print_res(it->src, it->spot); }
+         else if (!FROM_VALUE(it->kind)) { printf(" "); print_res(it->src, it->spot); }
          if (it->kind == C_LOG || it->kind == C_IMG_LOG || it->kind == C_QUERY) printf(" to log %u", it->slot);
-         else { printf(" to "); print_res(it->dst, it->dspot); if (it->kind == C_FILL || it->kind == C_UPDATE) printf(" = %u", it->value); }
+         else { printf(" to "); print_res(it->dst, it->dspot); if (FROM_VALUE(it->kind)) printf(" = %u", it->value); }
          break;
       case I_PASS:
          printf("pass target%d", it->target);
+         if (it->kind) printf(" cleared to %u", it->value);
          for (int k = 0; k < it->ndraws; k++) {
             const Draw *d = &it->d[k];
             printf("%s draw", k ? ";" : ":");
@@ -662,7 +668,7 @@ print_program(const Item *its, int n)
 static VkDevice device;
 static VkQueue queue;
 static VkPhysicalDeviceMemoryProperties mp;
-static VkRenderPass render_pass;
+static VkRenderPass render_pass, clear_pass;
 static VkPipelineLayout layout;
 static VkCommandPool cpool;
 static VkCommandBuffer cmds[MAX_ITEMS + 2];
@@ -934,6 +940,11 @@ record_copy(VkCommandBuffer cmd, const Item *it)
       break; }
    case C_FILL: vkCmdFillBuffer(cmd, cellbuf[it->dst & 1], cell_base(it->dst), CELL, it->value); break;
    case C_UPDATE: make_cell(w, it->value); vkCmdUpdateBuffer(cmd, cellbuf[it->dst & 1], cell_at(it->dst), 64, w); break;
+   case C_CLEAR: {
+      const VkClearColorValue c = {.uint32 = {it->value}};
+      const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      vkCmdClearColorImage(cmd, images[it->dst - CELLS], ly, &c, 1, &all);
+      break; }
    case C_QUERY:
       vkCmdCopyQueryPoolResults(cmd, queries, it->query, 1, logs, it->slot * 4, 4, VK_QUERY_RESULT_WAIT_BIT);
       break;
@@ -942,8 +953,9 @@ record_copy(VkCommandBuffer cmd, const Item *it)
 static void
 record_pass(VkCommandBuffer cmd, const Item *it, const Model *m, VkDescriptorSet *set)
 {
-   VkRenderPassBeginInfo rbi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = render_pass,
-      .framebuffer = fbs[it->target], .renderArea = {{0, 0}, {SPAN, SPAN}}};
+   const VkClearValue clear = {.color.uint32 = {it->value}};
+   VkRenderPassBeginInfo rbi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = it->kind ? clear_pass : render_pass,
+      .framebuffer = fbs[it->target], .renderArea = {{0, 0}, {SPAN, SPAN}}, .clearValueCount = it->kind, .pClearValues = &clear};
    vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
    for (int i = 0; i < it->ndraws; i++) {
       const Draw *d = &it->d[i];
@@ -1245,6 +1257,8 @@ main(int argc, char **argv)
    VkRenderPassCreateInfo rpi = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = 1,
       .pAttachments = &att, .subpassCount = 1, .pSubpasses = &sub};
    CHECK(vkCreateRenderPass(device, &rpi, NULL, &render_pass));
+   att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+   CHECK(vkCreateRenderPass(device, &rpi, NULL, &clear_pass));
    for (int i = 0; i < IMAGES; i++) {
       images[i] = image(SPAN, (i < TARGETS ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0) |
                               (i >= STORAGE_FROM ? VK_IMAGE_USAGE_STORAGE_BIT : 0), &views[i]);

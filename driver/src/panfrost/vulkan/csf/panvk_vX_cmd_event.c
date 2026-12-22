@@ -395,6 +395,9 @@ panvk_per_arch(CmdWaitEvents2)(VkCommandBuffer commandBuffer,
       VK_FROM_HANDLE(panvk_event, event, pEvents[i]);
       const VkDependencyInfo *info = &pDependencyInfos[i];
 
+#if PAN_ARCH == 15
+      panvk_per_arch(g2_vt_relay)(cmdbuf, info);
+#endif
       cmd_wait_event(cmdbuf, event, info);
    }
 }
