@@ -2213,6 +2213,10 @@ g2_quiet_defer(struct panvk_cmd_buffer *cmdbuf,
             lazy->fs_storage_after = false;
             lazy->fs_global_before |= lazy->fs_global_after;
             lazy->fs_global_after = false;
+            /* It can stand for compute work the fragment subqueue has waited for. */
+            if (cmdbuf->state.g2_quiet.waited[x][PANVK_SUBQUEUE_COMPUTE] >
+                cmdbuf->state.g2_quiet.waited[i][PANVK_SUBQUEUE_COMPUTE])
+               lazy->vt_any = true;
          } else {
             lazy->vt_any = true;
          }
