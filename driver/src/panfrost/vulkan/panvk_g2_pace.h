@@ -73,7 +73,9 @@ g2_pace_set_refresh(struct g2_pace *p, int64_t refresh_ns, unsigned rate)
    p->refresh_ns = refresh_ns;
    p->frame_ns = n >= 2 && off * 25 < want && off * 25 > -want ? n * refresh_ns : 0;
    p->planned_ns = p->grid_ns = 0;
-   p->lead_ns = G2_PACE_LEAD_NS;
+   /* Kept from the last time: the screen may go up and down every few seconds. */
+   if (!p->lead_ns)
+      p->lead_ns = G2_PACE_LEAD_NS;
    p->clean_frames = 0;
    g2_pace_calm(p);
 }

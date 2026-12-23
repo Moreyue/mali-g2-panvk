@@ -25,6 +25,7 @@
 #include "util/bitscan.h"
 #include "util/log.h"
 #include "util/u_debug.h"
+#include "panvk_g2_framegen.h"
 #include "panvk_g2_trace.h"
 #include "panvk_g2_track.h"
 #include "vk_drm_syncobj.h"
@@ -2030,11 +2031,15 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
       const unsigned others = pan_kmod_kbase_sync_csf_split(waits, vk_submit->wait_count,
                                                             queue->kbase_group, &wait_seq);
       if (others) {
-         const uint64_t t0 = panvk_g2_diagnostics ? g2_now_ns() : 0;
+         const uint64_t t0 = g2_now_ns();
          dev->vk.sync->wait(dev->vk.sync, waits, others, INT64_MAX,
                             DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, NULL);
-         if (panvk_g2_diagnostics)
-            g2_extwait_ns += MAX2(g2_now_ns() - t0, 1);
+         const uint64_t waited = MAX2(g2_now_ns() - t0, 1);
+         g2_extwait_ns += waited;
+#if DETECT_OS_ANDROID
+         p_atomic_inc(&panvk_g2_foreign_waits);
+         p_atomic_add(&panvk_g2_foreign_wait_ns, waited);
+#endif
       }
    }
 

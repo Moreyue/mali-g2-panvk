@@ -6,6 +6,8 @@
 #ifndef PANVK_G2_FRAMEGEN_H
 #define PANVK_G2_FRAMEGEN_H
 
+#include <stdint.h>
+
 /* Frame generation at present time, for any application. On Android the swapchain belongs to the
  * system's Vulkan loader and the driver only sees single images, so with the switch on the driver
  * puts its own functions in the loader's table of swapchain entry points (the copy of the loader
@@ -36,5 +38,8 @@
  * Every 5 s the frame rates go into <package>.status for the G2 补帧 app (panvk_app_status).
  */
 void panvk_g2_framegen_hook_loader(const void *caller);
+
+/* Submissions that waited on the CPU for a fence of somebody else's, the screen's mostly, and for how long. */
+extern uint64_t panvk_g2_foreign_waits, panvk_g2_foreign_wait_ns;
 
 #endif

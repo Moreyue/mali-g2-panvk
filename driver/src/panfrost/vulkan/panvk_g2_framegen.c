@@ -46,6 +46,9 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_hud_size, "PANVK_G2_HUD_SIZE", 2)
 DEBUG_GET_ONCE_NUM_OPTION(g2_fps_limit, "PANVK_G2_FPS_LIMIT", 0)
 DEBUG_GET_ONCE_NUM_OPTION(g2_refresh, "PANVK_G2_REFRESH", 120)
 DEBUG_GET_ONCE_NUM_OPTION(g2_pace, "PANVK_G2_PACE", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_pace_mode, "PANVK_G2_PACE_MODE", 1)
+
+uint64_t panvk_g2_foreign_waits, panvk_g2_foreign_wait_ns;
 
 enum {
    FG_OFF = 0,
@@ -92,6 +95,18 @@ fg_pace_rate(void)
    const int64_t rate = debug_get_option_g2_pace();
    return rate >= 20 && rate <= 144 ? rate : 0;
 }
+
+/* PANVK_G2_PACE_MODE: what is done for it. */
+enum {
+   /* Each frame gets the time from which it may be shown. */
+   FG_PACE_TIMES = 1,
+   /* The window asks for that refresh rate: with one refresh a frame there is nothing to even out. */
+   FG_PACE_VOTE = 2,
+   /* Frames queue up for the screen, and none replaces another. */
+   FG_PACE_FIFO = 4,
+   /* Spare images. */
+   FG_PACE_IMAGES = 8,
+};
 
 /* PANVK_G2_REFRESH: the refresh rate asked for while generating, 60..144. */
 static int
@@ -508,6 +523,13 @@ fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
          mesa_logi("panvk pace: the screen refreshes every %.2f ms, a frame every %.2f ms", p->refresh_ns / 1e6,
                    p->frame_ns / 1e6);
       sc->pace_watch_ns = now;
+      /* Again and again: the application may ask for its own rate at any time. */
+      if ((debug_get_option_g2_pace_mode() & FG_PACE_VOTE) && now - sc->last_watch_ns > 5000000000ll) {
+         const int asked = fg_ask_refresh(sc->surface, fg_pace_rate());
+         if (!sc->last_watch_ns)
+            mesa_logi("panvk pace: asked for %d Hz (%d)", fg_pace_rate(), asked);
+         sc->last_watch_ns = now;
+      }
    }
 
    VkPastPresentationTimingGOOGLE past[G2_PACE_FRAMES];
@@ -517,7 +539,8 @@ fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
       g2_pace_shown(p, past[i].presentID, past[i].actualPresentTime);
 
    const int64_t from = g2_pace_present(p, now);
-   fg_show_from(sc, from ? from : NATIVE_WINDOW_TIMESTAMP_AUTO);
+   const bool set = from && (debug_get_option_g2_pace_mode() & FG_PACE_TIMES);
+   fg_show_from(sc, set ? from : NATIVE_WINDOW_TIMESTAMP_AUTO);
    /* The number to know it by later; the time is set already, and 0 leaves it alone. */
    *time = (VkPresentTimeGOOGLE){.presentID = p->id};
 
@@ -527,9 +550,11 @@ fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
       const int64_t waited = p_atomic_xchg(&sc->window_waiting_ns, 0);
       const unsigned frames = MAX2(p->id - sc->pace_reported_id, 1);
       mesa_logi("panvk pace: frame %u, %u shown late, %u moved later, %u earlier, lead %.1f ms, screen %.1f ms, %u images, "
-                "a frame: %.2f ms waiting for them, %.2f here, %.2f presenting", p->id, p->missed, p->later, p->earlier,
+                "a frame: %.2f ms waiting for them, %.2f here, %.2f presenting, %.2f in %.2f waits for fences, %.2f frames/s", p->id, p->missed, p->later, p->earlier,
                 p->lead_ns / 1e6, p->refresh_ns / 1e6, sc->image_count, waited / 1e6 / frames,
-                sc->pace_in_ns / 1e6 / frames, sc->pace_present_ns / 1e6 / frames);
+                sc->pace_in_ns / 1e6 / frames, sc->pace_present_ns / 1e6 / frames,
+                p_atomic_xchg(&panvk_g2_foreign_wait_ns, 0) / 1e6 / frames,
+                (double)p_atomic_xchg(&panvk_g2_foreign_waits, 0) / frames, frames * 1e9 / (now - sc->pace_report_ns));
       sc->pace_in_ns = sc->pace_present_ns = 0;
       p->missed = p->later = p->earlier = 0;
       sc->pace_report_ns = now;
@@ -565,13 +590,16 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
       /* Frames stay with the screen about one frame longer. Without spare images the application would get the one that has
        * just been replaced, and its next submission waits until the screen has let go of that. */
       VkSwapchainCreateInfoKHR paced = *info;
-      paced.minImageCount += FG_EXTRA_IMAGES;
+      if (debug_get_option_g2_pace_mode() & FG_PACE_IMAGES)
+         paced.minImageCount += FG_EXTRA_IMAGES;
+      if ((debug_get_option_g2_pace_mode() & FG_PACE_FIFO) && paced.presentMode == VK_PRESENT_MODE_MAILBOX_KHR)
+         paced.presentMode = VK_PRESENT_MODE_FIFO_KHR;
       result = real_CreateSwapchain(device, &paced, alloc, swapchain);
       if (result == VK_SUCCESS) {
          fg_add_paced(device, info->surface, *swapchain);
          return result;
       }
-      paced.minImageCount = info->minImageCount;
+      paced = *info;
       /* The old one is retired by the first try, and a retired one is refused. */
       paced.oldSwapchain = VK_NULL_HANDLE;
       return real_CreateSwapchain(device, &paced, alloc, swapchain);
