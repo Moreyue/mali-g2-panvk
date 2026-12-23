@@ -15,6 +15,7 @@
 #include "c11/threads.h"
 #include "util/log.h"
 #include "util/os_time.h"
+#include "util/simple_mtx.h"
 #include "util/u_atomic.h"
 #include "util/u_debug.h"
 #include "util/u_thread.h"
@@ -37,6 +38,9 @@ enum {
    REC_WORKER = 2,
    REC_STATS = 4,
    REC_AUTO = 8,
+   /* With REC_AUTO, to find out what it costs while it does nothing: the application calls the driver's vkCmd* functions
+    * themselves, and nothing ever goes to the worker. */
+   REC_NO_FORWARD = 16,
 };
 
 /* REC_AUTO: whether a thread's command buffers go to the worker, from how much of a core the two of them use. A thread that is
@@ -261,6 +265,59 @@ rec_report(struct panvk_g2_rec *rec)
    rec->stats.since_ns = now;
 }
 
+/* The vkCmd* functions the application has with REC_AUTO only jump to what is in vk_cmd_forward_table: the driver's own, and
+ * from the first time a thread's commands go to the worker the ones that can queue them. It stays like that: a command buffer
+ * begun before a thread went back may still be recorded. One table for the process, so only for devices with the same
+ * functions, which all of one GPU have. */
+static simple_mtx_t rec_forward_lock = SIMPLE_MTX_INITIALIZER;
+static struct vk_device_dispatch_table rec_forward_real;
+static bool rec_forward_set, rec_forward_queues;
+
+/* A dispatch table as an array. */
+typedef PFN_vkVoidFunction __attribute__((may_alias)) rec_entry;
+#define REC_ENTRIES (sizeof(struct vk_device_dispatch_table) / sizeof(rec_entry))
+static_assert(sizeof(struct vk_device_dispatch_table) % sizeof(rec_entry) == 0, "only function pointers");
+
+/* Puts the functions of a set into a table, where the driver has the command. */
+static void
+rec_use(struct vk_device_dispatch_table *table, const struct vk_device_dispatch_table *real,
+        const struct vk_device_entrypoint_table *set)
+{
+   /* Only the vkCmd* functions that can be queued: filling a table clears the rest of it. */
+   struct vk_device_dispatch_table with;
+   vk_device_dispatch_table_from_entrypoints(&with, set, true);
+   rec_entry *to = (rec_entry *)table;
+   const rec_entry *from = (const rec_entry *)&with, *have = (const rec_entry *)real;
+   for (size_t i = 0; i < REC_ENTRIES; i++)
+      if (from[i] && have[i])
+         __atomic_store_n(&to[i], from[i], __ATOMIC_RELEASE);
+}
+
+static bool
+rec_forward_init(const struct vk_device_dispatch_table *real)
+{
+   simple_mtx_lock(&rec_forward_lock);
+   if (!rec_forward_set) {
+      rec_forward_real = *real;
+      vk_cmd_forward_table = *real;
+      rec_forward_set = true;
+   }
+   const bool same = !memcmp(&rec_forward_real, real, sizeof(*real));
+   simple_mtx_unlock(&rec_forward_lock);
+   return same;
+}
+
+static void
+rec_forward_to_queue(void)
+{
+   simple_mtx_lock(&rec_forward_lock);
+   if (rec_forward_set && !rec_forward_queues) {
+      rec_use(&vk_cmd_forward_table, &rec_forward_real, &vk_cmd_enqueue_if_deferred_device_entrypoints);
+      rec_forward_queues = true;
+   }
+   simple_mtx_unlock(&rec_forward_lock);
+}
+
 static int64_t
 rec_cpu_ns(clockid_t clock)
 {
@@ -309,6 +366,7 @@ rec_auto(struct panvk_g2_rec *rec)
       if (!__atomic_compare_exchange_n(&rec->owner, &owner, (uintptr_t)a, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
          return false;
       p_atomic_set(&rec->owner_seen_ns, now);
+      rec_forward_to_queue();
       mesa_logi("panvk record: a thread that records is busy %d%% of the time, the driver's thread takes part of it",
                 (int)share);
       return true;
@@ -340,7 +398,7 @@ rec_BeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBegin
    const VkResult result = rec->real.BeginCommandBuffer(commandBuffer, info);
    if (result != VK_SUCCESS || cmd->level != VK_COMMAND_BUFFER_LEVEL_PRIMARY || !cmd->cmd_queue.ctx)
       return result;
-   if ((rec->mode & REC_AUTO) && !rec_auto(rec))
+   if ((rec->mode & REC_NO_FORWARD) || ((rec->mode & REC_AUTO) && !rec_auto(rec)))
       return VK_SUCCESS;
 
    cmd->deferred.count = 0;
@@ -530,17 +588,9 @@ panvk_g2_rec_init(struct panvk_device *dev)
 
    dev->cmd_dispatch = rec->real;
    struct vk_device_dispatch_table *t = &dev->vk.dispatch_table;
-   /* Only the vkCmd* functions that can be queued: filling a table clears the rest of it. */
-   struct vk_device_dispatch_table queued;
-   vk_device_dispatch_table_from_entrypoints(&queued, &vk_cmd_enqueue_if_deferred_device_entrypoints,
-                                             true);
-   static_assert(sizeof(queued) % sizeof(PFN_vkVoidFunction) == 0, "only function pointers");
-   for (size_t i = 0; i < sizeof(queued) / sizeof(PFN_vkVoidFunction); i++) {
-      PFN_vkVoidFunction f;
-      memcpy(&f, (const char *)&queued + i * sizeof(f), sizeof(f));
-      if (f)
-         memcpy((char *)t + i * sizeof(f), &f, sizeof(f));
-   }
+   if (!(mode & REC_NO_FORWARD))
+      rec_use(t, &rec->real, (mode & REC_AUTO) && rec_forward_init(&rec->real)
+                                ? &vk_cmd_forward_device_entrypoints : &vk_cmd_enqueue_if_deferred_device_entrypoints);
    t->BeginCommandBuffer = rec_BeginCommandBuffer;
    t->EndCommandBuffer = rec_EndCommandBuffer;
    t->ResetCommandBuffer = rec_ResetCommandBuffer;

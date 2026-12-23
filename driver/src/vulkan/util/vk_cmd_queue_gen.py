@@ -219,6 +219,12 @@ void vk_cmd_queue_execute_range(struct vk_cmd_queue *queue,
                                 VkCommandBuffer commandBuffer,
                                 const struct vk_device_dispatch_table *disp);
 
+/* Where the vk_cmd_forward_* entrypoints go, for a driver that may have to put other functions in the place of its own later
+ * on: an application asks for the address of a function once. They look at nothing but this table, so it is the same for every
+ * device of the process.
+ */
+extern struct vk_device_dispatch_table vk_cmd_forward_table;
+
 #ifdef __cplusplus
 }
 #endif
@@ -249,6 +255,8 @@ TEMPLATE_C = Template(COPYRIGHT + """
 #else
 #define IF_DEFERRED_SECTION
 #endif
+
+struct vk_device_dispatch_table vk_cmd_forward_table;
 
 const char *vk_cmd_queue_type_names[] = {
 % for c in commands:
@@ -662,6 +670,12 @@ vk_cmd_enqueue_if_deferred_${c.name}(${c.decl_params()})
       defer_${c.name}(${c.call_params()});
    else
       cmd_buffer->base.device->command_dispatch_table->${c.name}(${c.call_params()});
+}
+
+VKAPI_ATTR IF_DEFERRED_SECTION void VKAPI_CALL
+vk_cmd_forward_${c.name}(${c.decl_params()})
+{
+   vk_cmd_forward_table.${c.name}(${c.call_params()});
 }
 % if c.guard is not None:
 #endif // ${c.guard}

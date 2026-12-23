@@ -98,7 +98,7 @@ vk_cmd_enqueue_entrypoints = custom_target(
     prog_python, '@INPUT0@', '--xml', '@INPUT1@', '--proto', '--weak',
     '--out-h', '@OUTPUT0@', '--out-c', '@OUTPUT1@',
     '--prefix', 'vk_cmd_enqueue', '--prefix', 'vk_cmd_enqueue_unless_primary',
-    '--prefix', 'vk_cmd_enqueue_if_deferred',
+    '--prefix', 'vk_cmd_enqueue_if_deferred', '--prefix', 'vk_cmd_forward',
     '--beta', with_vulkan_beta.to_string()
   ],
   depend_files : vk_entrypoints_gen_depend_files,
