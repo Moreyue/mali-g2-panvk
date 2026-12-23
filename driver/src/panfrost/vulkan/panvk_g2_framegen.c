@@ -477,8 +477,9 @@ fg_watch_refresh(struct fg_swapchain *sc)
    sc->last_watch_ns = now;
 }
 
+/* An application that asked for frames as soon as possible, torn or not, is left alone. */
 static void
-fg_add_paced(VkDevice device, VkSurfaceKHR surface, VkSwapchainKHR swapchain)
+fg_add_paced(VkDevice device, VkSurfaceKHR surface, VkSwapchainKHR swapchain, VkPresentModeKHR mode)
 {
    struct fg_swapchain sc = {
       .handle = swapchain,
@@ -488,13 +489,17 @@ fg_add_paced(VkDevice device, VkSurfaceKHR surface, VkSwapchainKHR swapchain)
       .spare = UINT32_MAX,
       .previous = UINT32_MAX,
    };
-   if (real_GetSwapchainImages(device, swapchain, &sc.image_count, NULL) != VK_SUCCESS || sc.image_count > FG_MAX_IMAGES)
-      return;
+   const bool can = mode >= VK_PRESENT_MODE_MAILBOX_KHR && mode <= VK_PRESENT_MODE_FIFO_RELAXED_KHR &&
+                    real_GetSwapchainImages(device, swapchain, &sc.image_count, NULL) == VK_SUCCESS &&
+                    sc.image_count <= FG_MAX_IMAGES;
    pthread_mutex_lock(&fg.lock);
    for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++)
       if (fg.surfaces[i].surface == surface)
          sc.window = fg.surfaces[i].window;
-   for (unsigned i = 0; sc.window && i < FG_MAX_SWAPCHAINS; i++) {
+   /* A paced swapchain before this one may have left its last time behind, whether or not this one is paced. */
+   if (sc.window)
+      fg_show_from(&sc, NATIVE_WINDOW_TIMESTAMP_AUTO);
+   for (unsigned i = 0; can && sc.window && i < FG_MAX_SWAPCHAINS; i++) {
       if (!fg.swapchains[i].handle) {
          fg.swapchains[i] = sc;
          break;
@@ -578,8 +583,8 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
              usable ? "" : overlay ? ", only the overlay" : ", left as it is");
    if (!usable && !overlay) {
       result = real_CreateSwapchain(device, info, alloc, swapchain);
-      if (result == VK_SUCCESS && fg_pace_mode() != FG_PACE_OFF && info->presentMode <= VK_PRESENT_MODE_FIFO_RELAXED_KHR)
-         fg_add_paced(device, info->surface, *swapchain);
+      if (result == VK_SUCCESS && fg_pace_mode() != FG_PACE_OFF)
+         fg_add_paced(device, info->surface, *swapchain, info->presentMode);
       return result;
    }
 

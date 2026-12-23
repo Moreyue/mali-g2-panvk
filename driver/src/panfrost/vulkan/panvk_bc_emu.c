@@ -319,15 +319,18 @@ VkResult
 panvk_bc_emu_get_buffer(struct panvk_device *dev, VkBuffer *buffer_out)
 {
    struct panvk_bc_emu_state *st = &dev->bc_emu;
+   const struct vk_device_dispatch_table *t = &dev->vk.dispatch_table;
+   VkDevice h = panvk_device_to_handle(dev);
+   /* What did not work out goes without the lock: the recording thread may wait for it, and destroying waits for that thread. */
+   VkBuffer unused_buffer = VK_NULL_HANDLE;
+   VkDeviceMemory unused_memory = VK_NULL_HANDLE;
    VkResult result = VK_SUCCESS;
 
    simple_mtx_lock(&st->lock);
    if (st->buffer != VK_NULL_HANDLE)
       goto out;
 
-   const struct vk_device_dispatch_table *t = &dev->vk.dispatch_table;
    const struct panvk_physical_device *pdev = to_panvk_physical_device(dev->vk.physical);
-   VkDevice h = panvk_device_to_handle(dev);
    const VkBufferCreateInfo bci = {
       .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
       .size = PANVK_BC_EMU_TABLES_OFFSET + PANVK_BC_EMU_TABLES_SIZE,
@@ -358,7 +361,7 @@ panvk_bc_emu_get_buffer(struct panvk_device *dev, VkBuffer *buffer_out)
    VkDeviceMemory memory;
    result = t->AllocateMemory(h, &mai, NULL, &memory);
    if (result != VK_SUCCESS) {
-      t->DestroyBuffer(h, buffer, NULL);
+      unused_buffer = buffer;
       goto out;
    }
    t->BindBufferMemory(h, buffer, memory, 0);
@@ -366,8 +369,8 @@ panvk_bc_emu_get_buffer(struct panvk_device *dev, VkBuffer *buffer_out)
    uint8_t *map;
    result = t->MapMemory(h, memory, 0, VK_WHOLE_SIZE, 0, (void **)&map);
    if (result != VK_SUCCESS) {
-      t->DestroyBuffer(h, buffer, NULL);
-      t->FreeMemory(h, memory, NULL);
+      unused_buffer = buffer;
+      unused_memory = memory;
       goto out;
    }
    memset(map, 0, PANVK_BC_EMU_STATS_SIZE);
@@ -382,6 +385,10 @@ panvk_bc_emu_get_buffer(struct panvk_device *dev, VkBuffer *buffer_out)
 out:
    *buffer_out = st->buffer;
    simple_mtx_unlock(&st->lock);
+   if (unused_buffer != VK_NULL_HANDLE)
+      t->DestroyBuffer(h, unused_buffer, NULL);
+   if (unused_memory != VK_NULL_HANDLE)
+      t->FreeMemory(h, unused_memory, NULL);
    return result;
 }
 

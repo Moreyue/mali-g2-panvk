@@ -18,8 +18,9 @@
  *
  * Nothing is known about the application. Its rate is measured, and its frames are left alone until some come too short on
  * screen: only those can be evened out. The short ones after a frame that took two refreshes more do not count: there the
- * application stopped for a moment and catches up, which this does not mend. They are also left alone with one refresh a frame, at a rate that does not fit the
- * screen, and with few images: a frame that waits keeps its image, and an application without a free one stands still.
+ * application stopped for a moment and catches up, which this does not mend. They are also left alone with one refresh a
+ * frame, at a rate that does not fit the screen, and with few images: a frame that waits keeps its image, and an application
+ * without a free one stands still.
  *
  * A frame that waits is also seen later. Many applications are even by themselves except while their presents drift past the
  * time the compositor looks: when that is over the frames come out sooner again, a refresh at a time, and are left alone.
@@ -52,14 +53,14 @@ struct g2_pace {
    /* From the present to the time at which the compositor takes a frame that is left alone, for a fast and a slow screen: the
     * least from present to screen among frames that came out short. 0 for not known. */
    int64_t alone_ns[2];
+   /* Uneven frames were seen on such a screen, and since then not for long enough none. */
+   bool wanted[2];
    int64_t block_least_ns;
    int64_t presented_ns[G2_PACE_FRAMES];
    /* Frames of this block that would have been near that time, blocks in a row with hardly any, and how many it takes. */
    unsigned block_near, away, away_wanted;
    bool leaving;
    int64_t left_ns;
-   /* Uneven frames were seen at this rate. */
-   bool wanted;
    /* What a frame is to take, a whole number of refreshes. 0: nothing to do on this screen, or not known yet. */
    int64_t frame_ns;
    int64_t refresh_ns;
@@ -94,16 +95,25 @@ g2_pace_near(int64_t a, int64_t b, int percent)
    return (a - b) * 100 < b * percent && (b - a) * 100 < b * percent;
 }
 
+/* Which of the two kinds of screen it is now: the application's frames may need help on one and not on the other, and the system
+ * goes from one to the other with every touch. */
+static inline unsigned
+g2_pace_screen(const struct g2_pace *p)
+{
+   return p->refresh_ns > 12000000;
+}
+
 /* What a frame is to take on this screen. */
 static inline void
 g2_pace_choose(struct g2_pace *p)
 {
    const int64_t r = p->refresh_ns;
+   bool *wanted = &p->wanted[g2_pace_screen(p)];
    const int64_t want = p->rate ? 1000000000ll / p->rate : p->interval_ns;
    const int64_t n = r > 0 ? (want + r / 2) / r : 0;
    /* The measured rate is that of an application that may not quite keep up, and must fit better to begin than to go on. */
-   const bool fits = n >= 2 && g2_pace_near(want, n * r, p->rate ? 4 : p->wanted ? 10 : 6);
-   int64_t frame = fits && (p->rate || p->wanted) ? n * r : 0;
+   const bool fits = n >= 2 && g2_pace_near(want, n * r, p->rate ? 4 : *wanted ? 10 : 6);
+   int64_t frame = fits && (p->rate || *wanted) ? n * r : 0;
    if (frame) {
       /* A frame moves by whole refreshes: with less room than that and some more it would go back and forth. */
       p->room_ns = frame < G2_PACE_ROOM_NS ? frame : G2_PACE_ROOM_NS;
@@ -117,7 +127,7 @@ g2_pace_choose(struct g2_pace *p)
          p->lead_ns = p->hold_ns - p->room_ns;
    }
    if (!fits)
-      p->wanted = p->leaving = false;
+      *wanted = p->leaving = false;
    if (frame == p->frame_ns)
       return;
    p->frame_ns = frame;
@@ -156,11 +166,8 @@ g2_pace_set_refresh(struct g2_pace *p, int64_t refresh_ns)
    p->lead_max_ns = 10000000 + refresh_ns * 2;
    if (p->lead_ns < p->lead_min_ns || p->lead_ns > p->lead_max_ns)
       p->lead_ns = 10000000 + refresh_ns * 6 / 5;
-   /* A rate that does not fit this screen may fit the last one again soon. */
-   const bool wanted = p->wanted;
    p->frame_ns = 0;
    g2_pace_choose(p);
-   p->wanted = wanted;
 }
 
 /* The first refresh at or after a time. */
@@ -171,23 +178,27 @@ g2_pace_refresh_from(const struct g2_pace *p, int64_t time)
    return past == 0 ? time : past > 0 ? time + p->refresh_ns - past : time - past;
 }
 
-static inline int64_t *
-g2_pace_alone(struct g2_pace *p)
+/* How far beyond the longest a frame may wait this one would be, in whole refreshes. More than one when the application has become
+ * faster, which is only noticed at the end of a block: without this the times would run away from it. */
+static inline int64_t
+g2_pace_too_far(const struct g2_pace *p, int64_t now, int64_t next)
 {
-   return &p->alone_ns[p->refresh_ns > 12000000];
+   const int64_t over = next - (now + p->lead_ns) - p->room_ns;
+   return over > 0 ? (over + p->refresh_ns - 1) / p->refresh_ns * p->refresh_ns : 0;
 }
 
 /* At the end of a block of frames: is the application to be helped, or can it be left alone again? */
 static inline void
 g2_pace_decide(struct g2_pace *p, int64_t now)
 {
-   if (!p->wanted) {
+   int64_t *alone = &p->alone_ns[g2_pace_screen(p)];
+   if (!p->wanted[g2_pace_screen(p)]) {
       if (p->block_short < G2_PACE_SHORT)
          return;
-      p->wanted = true;
+      p->wanted[g2_pace_screen(p)] = true;
       p->away = 0;
       if (p->block_least_ns != INT64_MAX)
-         *g2_pace_alone(p) = p->block_least_ns;
+         *alone = p->block_least_ns;
       /* Left too early: wait longer the next time. */
       if (!p->away_wanted || now - p->left_ns > G2_PACE_AGAIN_NS)
          p->away_wanted = G2_PACE_AWAY_BLOCKS;
@@ -196,7 +207,7 @@ g2_pace_decide(struct g2_pace *p, int64_t now)
       return;
    }
    /* With a rate asked for it stays on. */
-   if (p->rate || !p->frame_ns || !*g2_pace_alone(p))
+   if (p->rate || !p->frame_ns || !*alone)
       return;
    p->away = p->block_near < G2_PACE_SHORT ? p->away + 1 : 0;
    p->leaving = p->away >= p->away_wanted;
@@ -239,16 +250,18 @@ g2_pace_present(struct g2_pace *p, int64_t now)
       return 0;
 
    int64_t next = g2_pace_refresh_from(p, p->planned_ns + p->frame_ns - p->refresh_ns / 2);
-   const int64_t alone = g2_pace_refresh_from(p, now + *g2_pace_alone(p));
-   if (*g2_pace_alone(p)) {
-      const int64_t left = alone - (now + *g2_pace_alone(p));
+   const int64_t alone_ns = p->alone_ns[g2_pace_screen(p)];
+   const int64_t alone = g2_pace_refresh_from(p, now + alone_ns);
+   if (alone_ns) {
+      const int64_t left = alone - (now + alone_ns);
       if (left < G2_PACE_MARGIN_NS || left > p->refresh_ns - G2_PACE_MARGIN_NS)
          p->block_near++;
    }
    if (p->leaving && p->planned_ns) {
       /* Every few frames a refresh sooner, so that none is dropped, until it is as if left alone. */
+      next -= g2_pace_too_far(p, now, next);
       if (next <= alone + p->refresh_ns / 2) {
-         p->wanted = p->leaving = false;
+         p->wanted[g2_pace_screen(p)] = p->leaving = false;
          p->left_ns = now;
          p->frame_ns = p->planned_ns = 0;
          p->shown_ns = 0;
@@ -277,8 +290,9 @@ g2_pace_present(struct g2_pace *p, int64_t now)
          p->least_room_ns = room;
       p->calm_frames++;
       const bool unused = p->calm_frames >= G2_PACE_CALM_FRAMES && p->least_room_ns > p->refresh_ns * 5 / 4;
-      if (unused || room > p->room_ns) {
-         next -= p->refresh_ns;
+      const int64_t too_far = g2_pace_too_far(p, now, next);
+      if (unused || too_far) {
+         next -= too_far ? too_far : p->refresh_ns;
          p->earlier++;
          g2_pace_calm(p);
       } else if (p->calm_frames >= G2_PACE_CALM_FRAMES) {
