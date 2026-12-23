@@ -7,6 +7,7 @@
 #include "panvk_g2_hud.h"
 #include "panvk_g2_interp.h"
 #include "panvk_g2_pace.h"
+#include "panvk_g2_trace.h"
 #ifdef PANVK_G2_LSFG
 #include "panvk_g2_lsfg.h"
 #endif
@@ -46,7 +47,6 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_hud_size, "PANVK_G2_HUD_SIZE", 2)
 DEBUG_GET_ONCE_NUM_OPTION(g2_fps_limit, "PANVK_G2_FPS_LIMIT", 0)
 DEBUG_GET_ONCE_NUM_OPTION(g2_refresh, "PANVK_G2_REFRESH", 120)
 DEBUG_GET_ONCE_NUM_OPTION(g2_pace, "PANVK_G2_PACE", 0)
-DEBUG_GET_ONCE_NUM_OPTION(g2_pace_mode, "PANVK_G2_PACE_MODE", 1)
 
 uint64_t panvk_g2_foreign_waits, panvk_g2_foreign_wait_ns;
 
@@ -88,25 +88,23 @@ fg_fps_limit(void)
    return limit >= 10 && limit <= 240 ? limit : 0;
 }
 
-/* PANVK_G2_PACE: the rate at which the application's frames are to be shown evenly (panvk_g2_pace.h), 0 for as they come. */
-static int
-fg_pace_rate(void)
-{
-   const int64_t rate = debug_get_option_g2_pace();
-   return rate >= 20 && rate <= 144 ? rate : 0;
-}
-
-/* PANVK_G2_PACE_MODE: what is done for it. */
+/* PANVK_G2_PACE: the application's frames are shown evenly (panvk_g2_pace.h). 0 off, 1 at the rate it turns out to have when
+ * they are not even by themselves, 2 the same but only for the log, 20..144 at this rate. */
 enum {
-   /* Each frame gets the time from which it may be shown. */
-   FG_PACE_TIMES = 1,
-   /* The window asks for that refresh rate: with one refresh a frame there is nothing to even out. */
-   FG_PACE_VOTE = 2,
-   /* Frames queue up for the screen, and none replaces another. */
-   FG_PACE_FIFO = 4,
-   /* Spare images. */
-   FG_PACE_IMAGES = 8,
+   FG_PACE_OFF = 0,
+   FG_PACE_AUTO = 1,
+   FG_PACE_WATCH = 2,
+   FG_PACE_SLOWEST = 20,
+   FG_PACE_FASTEST = 144,
 };
+
+static int
+fg_pace_mode(void)
+{
+   const int64_t mode = debug_get_option_g2_pace();
+   return mode == FG_PACE_AUTO || mode == FG_PACE_WATCH || (mode >= FG_PACE_SLOWEST && mode <= FG_PACE_FASTEST) ? mode
+                                                                                                                 : FG_PACE_OFF;
+}
 
 /* PANVK_G2_REFRESH: the refresh rate asked for while generating, 60..144. */
 static int
@@ -515,21 +513,15 @@ fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
    /* The screen changes its rate with every touch and some time after. */
    if (!sc->pace_watch_ns || now - sc->pace_watch_ns > 250000000ll) {
       const int64_t before = p->refresh_ns;
+      p->rate = fg_pace_mode() >= FG_PACE_SLOWEST ? fg_pace_mode() : 0;
+      p->images = sc->image_count;
       VkRefreshCycleDurationGOOGLE cycle = {0};
       if (real_GetRefreshCycleDuration(sc->device, sc->handle, &cycle) != VK_SUCCESS)
          cycle.refreshDuration = 0;
-      g2_pace_set_refresh(p, cycle.refreshDuration, fg_pace_rate());
-      if (llabs(p->refresh_ns - before) > 1000000)
-         mesa_logi("panvk pace: the screen refreshes every %.2f ms, a frame every %.2f ms", p->refresh_ns / 1e6,
-                   p->frame_ns / 1e6);
+      g2_pace_set_refresh(p, cycle.refreshDuration);
+      if (!sc->pace_watch_ns || (panvk_g2_diagnostics && llabs(p->refresh_ns - before) > 1000000))
+         mesa_logi("panvk pace: the screen refreshes every %.2f ms", p->refresh_ns / 1e6);
       sc->pace_watch_ns = now;
-      /* Again and again: the application may ask for its own rate at any time. */
-      if ((debug_get_option_g2_pace_mode() & FG_PACE_VOTE) && now - sc->last_watch_ns > 5000000000ll) {
-         const int asked = fg_ask_refresh(sc->surface, fg_pace_rate());
-         if (!sc->last_watch_ns)
-            mesa_logi("panvk pace: asked for %d Hz (%d)", fg_pace_rate(), asked);
-         sc->last_watch_ns = now;
-      }
    }
 
    VkPastPresentationTimingGOOGLE past[G2_PACE_FRAMES];
@@ -539,7 +531,7 @@ fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
       g2_pace_shown(p, past[i].presentID, past[i].actualPresentTime);
 
    const int64_t from = g2_pace_present(p, now);
-   const bool set = from && (debug_get_option_g2_pace_mode() & FG_PACE_TIMES);
+   const bool set = from && fg_pace_mode() != FG_PACE_WATCH;
    fg_show_from(sc, set ? from : NATIVE_WINDOW_TIMESTAMP_AUTO);
    /* The number to know it by later; the time is set already, and 0 leaves it alone. */
    *time = (VkPresentTimeGOOGLE){.presentID = p->id};
@@ -550,13 +542,13 @@ fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
       const int64_t waited = p_atomic_xchg(&sc->window_waiting_ns, 0);
       const unsigned frames = MAX2(p->id - sc->pace_reported_id, 1);
       mesa_logi("panvk pace: frame %u, %u shown late, %u moved later, %u earlier, lead %.1f ms, screen %.1f ms, %u images, "
-                "a frame: %.2f ms waiting for them, %.2f here, %.2f presenting, %.2f in %.2f waits for fences, %.2f frames/s", p->id, p->missed, p->later, p->earlier,
+                "a frame: %.2f ms waiting for them, %.2f here, %.2f presenting, %.2f in %.2f waits for fences, %.2f frames/s, %u placed", p->id, p->missed, p->later, p->earlier,
                 p->lead_ns / 1e6, p->refresh_ns / 1e6, sc->image_count, waited / 1e6 / frames,
                 sc->pace_in_ns / 1e6 / frames, sc->pace_present_ns / 1e6 / frames,
                 p_atomic_xchg(&panvk_g2_foreign_wait_ns, 0) / 1e6 / frames,
-                (double)p_atomic_xchg(&panvk_g2_foreign_waits, 0) / frames, frames * 1e9 / (now - sc->pace_report_ns));
+                (double)p_atomic_xchg(&panvk_g2_foreign_waits, 0) / frames, frames * 1e9 / (now - sc->pace_report_ns), p->placed);
       sc->pace_in_ns = sc->pace_present_ns = 0;
-      p->missed = p->later = p->earlier = 0;
+      p->placed = p->missed = p->later = p->earlier = 0;
       sc->pace_report_ns = now;
       sc->pace_reported_id = p->id;
    }
@@ -585,24 +577,10 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
              info->presentMode, info->minImageCount, info->imageUsage, info->flags,
              usable ? "" : overlay ? ", only the overlay" : ", left as it is");
    if (!usable && !overlay) {
-      if (!fg_pace_rate())
-         return real_CreateSwapchain(device, info, alloc, swapchain);
-      /* Frames stay with the screen about one frame longer. Without spare images the application would get the one that has
-       * just been replaced, and its next submission waits until the screen has let go of that. */
-      VkSwapchainCreateInfoKHR paced = *info;
-      if (debug_get_option_g2_pace_mode() & FG_PACE_IMAGES)
-         paced.minImageCount += FG_EXTRA_IMAGES;
-      if ((debug_get_option_g2_pace_mode() & FG_PACE_FIFO) && paced.presentMode == VK_PRESENT_MODE_MAILBOX_KHR)
-         paced.presentMode = VK_PRESENT_MODE_FIFO_KHR;
-      result = real_CreateSwapchain(device, &paced, alloc, swapchain);
-      if (result == VK_SUCCESS) {
+      result = real_CreateSwapchain(device, info, alloc, swapchain);
+      if (result == VK_SUCCESS && fg_pace_mode() != FG_PACE_OFF && info->presentMode <= VK_PRESENT_MODE_FIFO_RELAXED_KHR)
          fg_add_paced(device, info->surface, *swapchain);
-         return result;
-      }
-      paced = *info;
-      /* The old one is retired by the first try, and a retired one is refused. */
-      paced.oldSwapchain = VK_NULL_HANDLE;
-      return real_CreateSwapchain(device, &paced, alloc, swapchain);
+      return result;
    }
 
    VkSwapchainCreateInfoKHR ours = *info;
@@ -1415,7 +1393,7 @@ fg_QueuePresent(VkQueue queue, const VkPresentInfoKHR *info)
       .pTimes = &time,
    };
    VkPresentInfoKHR timed = *info;
-   if (fg_pace_rate() && !sc->generate && sc->window &&
+   if (fg_pace_mode() != FG_PACE_OFF && !sc->generate && sc->window &&
        !vk_find_struct_const(info->pNext, PRESENT_TIMES_INFO_GOOGLE)) {
       const int64_t t0 = os_time_get_nano();
       fg_pace(sc, &time);
@@ -1521,7 +1499,7 @@ panvk_g2_framegen_hook_loader(const void *caller)
       {"vkGetPastPresentationTimingGOOGLE", NULL, (void **)&real_GetPastPresentationTiming},
    };
 
-   if (fg_mode() <= FG_OFF && !fg_hud_level() && !fg_fps_limit() && !fg_pace_rate())
+   if (fg_mode() <= FG_OFF && !fg_hud_level() && !fg_fps_limit() && fg_pace_mode() == FG_PACE_OFF)
       return;
    pthread_mutex_lock(&lock);
    if (done)

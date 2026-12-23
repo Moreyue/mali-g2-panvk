@@ -32,8 +32,8 @@
  *     image, generated ones included. Without frame generation it costs a submission per frame.
  *   PANVK_G2_FPS_LIMIT (10..240, 0 none): the most frames a second the application presents; its present is held
  *     until it is due.
- *   PANVK_G2_PACE (20..144, 0 none): the application's own frames are shown evenly at this rate (panvk_g2_pace.h),
- *     without generated ones and without holding the application.
+ *   PANVK_G2_PACE (0 off, 1 automatic, 2 only the log, 20..144 at this rate): the application's own frames are shown
+ *     evenly (panvk_g2_pace.h), without generated ones and without holding the application.
  *   PANVK_G2_REFRESH (60..144, default 120): the refresh rate asked for while generating.
  * Every 5 s the frame rates go into <package>.status for the G2 补帧 app (panvk_app_status).
  */
