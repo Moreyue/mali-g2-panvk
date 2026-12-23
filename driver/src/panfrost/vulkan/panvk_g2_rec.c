@@ -25,8 +25,7 @@
 #include "vk_common_entrypoints.h"
 #include "vk_queue.h"
 
-/* -1: decided by application */
-DEBUG_GET_ONCE_NUM_OPTION(g2_record_thread, "PANVK_G2_RECORD_THREAD", -1)
+DEBUG_GET_ONCE_NUM_OPTION(g2_record_thread, "PANVK_G2_RECORD_THREAD", 8)
 
 /* Commands handed to the worker at a time: few enough for it to start early, enough for the hand
  * over not to count. */
@@ -45,7 +44,7 @@ enum {
  * thread again goes back to one, since handing over is work too. Only one thread at a time: the worker is one thread, and an
  * application that records on several is faster without it. */
 #define REC_AUTO_WINDOW_NS   500000000ll
-#define REC_AUTO_BUSY        85
+#define REC_AUTO_BUSY        75
 #define REC_AUTO_BUSY_TIMES  3
 #define REC_AUTO_CALM        60
 #define REC_AUTO_CALM_TIMES  6
@@ -501,9 +500,7 @@ rec_start(void *data)
 void
 panvk_g2_rec_init(struct panvk_device *dev)
 {
-   int option = debug_get_option_g2_record_thread();
-   if (option < 0)
-      option = panvk_process_is("com.totkrecompandroid") ? REC_WORKER : 0;
+   const unsigned option = debug_get_option_g2_record_thread();
    mesa_logi("panvk g2: record.thread=%d", option);
    const unsigned mode = option & REC_AUTO ? option | REC_WORKER : option;
    if (!(mode & (REC_SAME_THREAD | REC_WORKER)))
@@ -551,7 +548,8 @@ panvk_g2_rec_init(struct panvk_device *dev)
    REC_WAITING(REC_SET)
    dev->g2_rec = rec;
    mesa_logi("panvk record: command buffers are recorded %s",
-             mode & REC_WORKER ? "on the driver's thread" : "at their end");
+             mode & REC_AUTO ? "on the driver's thread when the application's is busy"
+             : mode & REC_WORKER ? "on the driver's thread" : "at their end");
 }
 
 void
