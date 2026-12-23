@@ -324,6 +324,8 @@ rec_auto(struct panvk_g2_rec *rec)
       a->pause_end_ns = now + REC_AUTO_PAUSE_NS;
    a->busy = a->calm = 0;
    __atomic_compare_exchange_n(&rec->owner, &owner, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+   /* This thread records by itself from here on: not next to what the worker still has to do for it. */
+   rec_wait(rec, NULL, &rec->stats.call_wait_ns);
    return false;
 }
 
