@@ -4,6 +4,7 @@
 # 120 Hz while a stick is moved). Standing and walking about where the save starts, or with ROUTE=1 on through the stage (a still of every minute).
 # Another game: ROM=<file in the rom folder>, SAVE=<title id> (its save is put back afterwards), FIRST="<pad steps after loading>",
 # LOOP="<pad steps of a minute>", LOADS=<seconds it needs to start, 45>.
+# ALT=1: PADCHK=adj (edenpad.sh) in every second minute, to see what the check costs.
 # usage: [ROUTE=1] sh klong.sh <label> <minutes> [prop=value... | cfg.<key>=<value>...]   on the installed driver (kb.sh installs one)
 R=/data/local/tmp/mali-g2; P=com.miHoYo.Yuanshen.nightly; C=$R/sgtotk/krun; G=/sys/class/devfreq/gpufreq_core; cd $R
 CF=/storage/emulated/0/Android/data/$P/files/config/config.ini; KEEP=eden/config.kb; keys=; l=$1; min=$2; shift 2
@@ -28,6 +29,7 @@ echo "#### $l $(date +%T) $* driver $(md5sum /data/data/$P/files/gpu_driver/libv
 sh edenrun.sh $l ${ROM:-kirby-forgotten-land.nsp} ${LOADS:-45} | tail -1; [ -n "$ROM" ] || FIRST="A wait:25"; [ -n "$FIRST" ] && sh edenpad.sh $FIRST > /dev/null
 i=0; while [ $i -lt $min ]; do i=$((i + 1))
   [ $(sh touched.sh) -ge 60 ] || { echo touched; exit 4; }
+  [ -z "$ALT" ] || { export PADCHK=; [ $((i % 2)) = 1 ] || export PADCHK=adj; }
   dumpsys SurfaceFlinger --timestats -clear -enable > /dev/null; : > eden/klong.clk; rm -f eden/stop; ticks > eden/klong.t0; u0=$(cut -d' ' -f1 /proc/uptime)
   (while [ ! -e eden/stop ]; do echo "$(cat $G/cur_freq) $(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq | tr '\n' ' ')"; sleep 0.5; done > eden/klong.clk) &
   if [ -n "$ROM" ]; then m=$(($(date +%s) + 55)); while [ $(date +%s) -lt $m ]; do sh edenpad.sh ${LOOP:-wait:55} > /dev/null || break; done

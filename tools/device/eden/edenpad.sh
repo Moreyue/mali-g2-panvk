@@ -1,5 +1,7 @@
 #!/system/bin/sh
 # A virtual gamepad with the ids Eden's controls are bound to. usage: edenpad.sh start | stop | <step>...
+# Eden has to be in front before each step. PADCHK=adj asks the system only before the first and then looks at the process's rank, which costs
+# the game nothing.
 # steps: A B X Y PLUS L R ZR (a press of 0.12 s), UP DOWN LEFT RIGHT (d-pad), stick:<x>:<y>:<s> (-1..1), rstick:..., hold:<btn>:<s>, wait:<s>
 R=/data/local/tmp/mali-g2; Q=$R/eden/pad.fifo; P=com.miHoYo.Yuanshen.nightly
 ab() { echo "{\"code\":$1,\"info\":{\"value\":0,\"minimum\":$2,\"maximum\":$3,\"fuzz\":0,\"flat\":0,\"resolution\":0}}"; }
@@ -15,8 +17,8 @@ if [ "$1" = stop ]; then pkill -f "eden/pad[.]fifo"; pkill -f "uinput[.]Uinput";
 v() { awk -v v=$1 'BEGIN {printf "%d", v * 32000}'; }
 b() { case $1 in A) c=305 ;; B) c=304 ;; X) c=308 ;; Y) c=307 ;; PLUS) c=315 ;; MINUS) c=314 ;; L) c=310 ;; R) c=311 ;; *) c=; esac
   case $1 in ZL) ev "3,10,$(($2 * 255))" ;; ZR) ev "3,9,$(($2 * 255))" ;; *) ev "1,$c,$2" ;; esac; }
-for s in $*; do
-  dumpsys window | grep 'mCurrentFocus=' 2>/dev/null | head -1 | grep -q $P || { echo "Eden is not in front, stop"; exit 3; }
+n=0; for s in $*; do n=$((n + 1))
+  if [ "$PADCHK" = adj ] && [ $n -gt 1 ]; then [ "$(cat /proc/$(pidof $P)/oom_score_adj 2> /dev/null)" = 0 ]; else dumpsys window | grep 'mCurrentFocus=' 2>/dev/null | head -1 | grep -q $P; fi || { echo "Eden is not in front, stop"; exit 3; }
   set -- $(echo $s | tr ':' ' ')
   case $1 in
     wait) sleep $2 ;;
