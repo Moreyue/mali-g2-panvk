@@ -5,6 +5,7 @@
 # Another game: ROM=<file in the rom folder>, SAVE=<title id> (its save is put back afterwards), FIRST="<pad steps after loading>",
 # LOOP="<pad steps of a minute>", LOADS=<seconds it needs to start, 45>.
 # ALT=1: PADCHK=adj (edenpad.sh) in every second minute, to see what the check costs.
+# QUIET=1: nothing is sampled during a minute, and sgtotk/quiet tells the watcher on the PC not to list processes: are the stalls ours?
 # usage: [ROUTE=1] sh klong.sh <label> <minutes> [prop=value... | cfg.<key>=<value>...]   on the installed driver (kb.sh installs one)
 R=/data/local/tmp/mali-g2; P=com.miHoYo.Yuanshen.nightly; C=$R/sgtotk/krun; G=/sys/class/devfreq/gpufreq_core; cd $R
 CF=/storage/emulated/0/Android/data/$P/files/config/config.ini; KEEP=eden/config.kb; keys=; l=$1; min=$2; shift 2
@@ -20,7 +21,7 @@ fin() { timeout 20 am force-stop $P; for k in $keys; do line $k "$(grep "^$k.def
   if [ -n "$sv" ]; then sleep 1; for f in $(ls eden/save.$SAVE); do cat eden/save.$SAVE/$f > $sv/$f; done; diff -r eden/save.$SAVE $sv && rm -rf eden/save.$SAVE; fi
   cmp $KEEP $CF && rm -f $KEEP; for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done; echo "dmesg $(faults)"; logcat -d -T "$T1" | tee eden/klong.log | grep -o 'panvk pace: frame.*' | tail -n 60 | awk '{h = $17 > 12 ? 60 : 120; n[h]++; l[h] += $5; m[h] += $8; e[h] += $11; p[h] += $30; f[h] += $32; g[h] += $34; r[h] += $38; c[h] += $40; b[h] += $45}
     END {for (h in n) printf "pace %d Hz: %d x 10 s, %.2f presents/s, late %d, moved later %d, earlier %d; a frame: presenting %.2f ms, waiting for fences %.2f ms in %.2f; %d placed, left alone again %d times\n", h, n[h], r[h] / n[h], l[h], m[h], e[h], p[h] / n[h], f[h] / n[h], g[h] / n[h], c[h], b[h]}'
-  grep -o 'panvk record: [ab].*' eden/klong.log | sort | uniq -c | head -8; rm -f eden/klong.log; echo KLONG_DONE; }
+  grep -o 'panvk record: [ab].*' eden/klong.log | sort | uniq -c | head -8; rm -f eden/klong.log sgtotk/quiet; echo KLONG_DONE; }
 ticks() { awk '{n = $0; sub(/^[0-9]+ \(/, "", n); a = n; sub(/\) [A-Z] .*/, "", n); sub(/.*\) /, "", a); split(a, f, " "); gsub(/ /, "_", n); print $1, n, f[12] + f[13]}' /proc/$(pidof $P)/task/*/stat /proc/$(pidof surfaceflinger)/stat 2> /dev/null; }
 trap fin EXIT; trap 'exit 4' INT TERM HUP
 for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done
@@ -29,9 +30,11 @@ echo "#### $l $(date +%T) $* driver $(md5sum /data/data/$P/files/gpu_driver/libv
 sh edenrun.sh $l ${ROM:-kirby-forgotten-land.nsp} ${LOADS:-45} | tail -1; [ -n "$ROM" ] || FIRST="A wait:25"; [ -n "$FIRST" ] && sh edenpad.sh $FIRST > /dev/null
 i=0; while [ $i -lt $min ]; do i=$((i + 1))
   [ $(sh touched.sh) -ge 60 ] || { echo touched; exit 4; }
+  [ -z "$QUIET" ] || { export PADCHK=adj; : > sgtotk/quiet; }
   [ -z "$ALT" ] || { export PADCHK=; [ $((i % 2)) = 1 ] || export PADCHK=adj; }
   dumpsys SurfaceFlinger --timestats -clear -enable > /dev/null; : > eden/klong.clk; rm -f eden/stop; ticks > eden/klong.t0; u0=$(cut -d' ' -f1 /proc/uptime)
-  (while [ ! -e eden/stop ]; do echo "$(cat $G/cur_freq) $(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq | tr '\n' ' ')"; sleep 0.5; done > eden/klong.clk) &
+  if [ -n "$QUIET" ]; then sleep 1; echo "$(cat $G/cur_freq) 0" > eden/klong.clk; dumpsys SurfaceFlinger --timestats -clear > /dev/null; else
+  (while [ ! -e eden/stop ]; do echo "$(cat $G/cur_freq) $(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq | tr '\n' ' ')"; sleep 0.5; done > eden/klong.clk) & fi
   if [ -n "$ROM" ]; then m=$(($(date +%s) + 55)); while [ $(date +%s) -lt $m ]; do sh edenpad.sh ${LOOP:-wait:55} > /dev/null || break; done
   elif [ -n "$ROUTE" ]; then sh edenpad.sh stick:0:-1:8 B stick:0:-1:4 B stick:0.3:-1:8 B stick:0:-1:8 B stick:-0.3:-1:8 B stick:0:-1:8 wait:4 > /dev/null
   else sh edenpad.sh wait:20 stick:0:-1:3 stick:1:0:3 stick:0:1:3 stick:-1:0:3 rstick:1:0:4 rstick:-1:0:4 stick:0:-1:3 stick:1:0:3 stick:0:1:3 stick:-1:0:3 wait:5 > /dev/null; fi
