@@ -5,7 +5,7 @@
 # usage: [WAIT=file:marker] T=exp381 sh seq511.sh; needs drv/$T and $T.zip in eden/ or the Syncthing directory.
 R=/data/local/tmp/mali-g2; cd $R; T=${T:-exp381}; Q=cfg.use_asynchronous_gpu_emulation=true; O=sgtotk/seq511.txt; : > $O
 OLD=g2.vt.async=0,g2.inv.lazy=0
-[ -z "$WAIT" ] || until grep -q "${WAIT#*:}" "${WAIT%%:*}" 2> /dev/null; do sleep 5; done
+[ -z "$WAIT" ] || until grep -q "${WAIT#*:}" "${WAIT%%:*}" 2> /dev/null; do sleep 5; done; unset WAIT # kb.sh reads it too
 [ -s eden/$T.zip ] || cp /storage/emulated/0/mali-g2-sync/drv/$T.zip eden/$T.zip
 [ -s drv/$T/libvulkan_panfrost.so ] && [ -s eden/$T.zip ] || { echo "no $T" >> $O; echo SEQ511_DONE >> $O; exit 2; }
 say() { echo "$(date +%T) $*" >> $O; }

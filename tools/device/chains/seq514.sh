@@ -3,7 +3,7 @@
 # has to pass before gates.sh (vq.sh, compressed targets with storage usage).
 # usage: [WAIT=file:marker] T=exp381 sh seq514.sh; needs drv/$T and eden/$T.zip.
 R=/data/local/tmp/mali-g2; cd $R; T=${T:-exp381}; Q=cfg.use_asynchronous_gpu_emulation=true; O=sgtotk/seq514.txt; : > $O
-[ -z "$WAIT" ] || until grep -q "${WAIT#*:}" "${WAIT%%:*}" 2> /dev/null; do sleep 5; done
+[ -z "$WAIT" ] || until grep -q "${WAIT#*:}" "${WAIT%%:*}" 2> /dev/null; do sleep 5; done; unset WAIT # kb.sh reads it too
 [ -s drv/$T/libvulkan_panfrost.so ] && [ -s eden/$T.zip ] || { echo "no $T" >> $O; echo SEQ514_DONE >> $O; exit 2; }
 say() { echo "$(date +%T) $*" >> $O; }
 timeout 20 am force-stop com.miHoYo.Yuanshen.nightly; sh edeninst.sh eden/$T.zip $T | grep -E '^[0-9a-f]{32}' >> $O

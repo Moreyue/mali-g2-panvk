@@ -243,7 +243,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_HIER_MASK` | 0 | 通用选择为 0 时写的 tiler hierarchy mask；原厂 TOTK 写 0xAC（172），设 172 无收益（2.69 §59、§60） |
 | `PANVK_G2_VT_SPLIT` | 0 | 位 0：render pass 开始处 VT 只发等 COMPUTE 的等待，等 FRAG 的照 draw 规则延后。无收益（2.69 §70、§71） |
 | `PANVK_G2_BDA_WIDEN_NEVER` | 0 | 只用于测量：屏障从不为 BDA / UBO 预载加宽（不安全）。见 2.62、2.69 §67 |
-| `PANVK_G2_PASS_PROF` | 0（exp377 起） | 只用于测量，要和 `PANVK_G2_DIAGNOSTICS` 一起开：在每个渲染 pass 的 tiling 和片元作业前后写 GPU 时间戳，每 5 秒把最近 2048 个写进诊断日志（`pprof` 行），用 `tools/analysis/pprof.py` 汇总。不影响 pass 合并。合并过的 job，tiling 时间含中间的等待，是上限 |
+| `PANVK_G2_PASS_PROF` | 0（exp377 起） | 只用于测量，要和 `PANVK_G2_DIAGNOSTICS` 一起开：在每个渲染 pass 的 tiling 和片元作业前后写 GPU 时间戳，每 5 秒把新的（最多 24576 个，约 250 帧）写进诊断日志（`pprof` 行），用 `tools/analysis/pprof.py` 汇总。exp385 起还记 CPU 的时刻（`pprof cpu`：S 提交、R present、A 取图、W 睡过的等待），和 GPU 同一时钟，配 `tools/analysis/pprof_frames.py`、`lateframes.py`。不影响 pass 合并。合并过的 job，tiling 时间含中间的等待，是上限 |
 | `PANVK_G2_FS_PROFILE` | 0 | 片元样本采集：正值每录制 1024 个可采集 draw 检查秒数阈值，负值按录制 draw 数触发，结果在 `Download/panvk-fsprof/`（2.44、2.57） |
 | `PANVK_G2_DUMP_FS_MIN`、`PANVK_G2_DUMP_FS_COUNT` | 14000、96 | 诊断模式下导出二进制不小于 MIN 字节的片元 shader NIR，最多 COUNT 个（2.42） |
 | `BDAWRITE_PILOT` | — | `vulkan_bdawrite` 的环境变量，不是驱动属性。1 时片元 shader 做 13 种整数测试，和 `BDAWRITE_OUTSIDE` 互斥（2.42 E） |

@@ -3,7 +3,7 @@
 # (g2.pass.prof, walking; tools/analysis/pprof_frames.py), and what listing up to 32 textures of a shader gives (exp383).
 # usage: [WAIT=file:marker] T=exp383 OLD=exp382 sh seq516.sh
 R=/data/local/tmp/mali-g2; cd $R; T=${T:-exp383}; OLD=${OLD:-exp382}; Q=cfg.use_asynchronous_gpu_emulation=true; O=sgtotk/seq516.txt; : > $O
-[ -z "$WAIT" ] || until grep -q "${WAIT#*:}" "${WAIT%%:*}" 2> /dev/null; do sleep 5; done
+[ -z "$WAIT" ] || until grep -q "${WAIT#*:}" "${WAIT%%:*}" 2> /dev/null; do sleep 5; done; unset WAIT # kb.sh reads it too
 for t in $T $OLD; do [ -s drv/$t/libvulkan_panfrost.so ] && [ -s eden/$t.zip ] || { echo "no $t" >> $O; echo SEQ516_DONE >> $O; exit 2; }; done
 say() { echo "$(date +%T) $*" >> $O; }
 timeout 20 am force-stop com.miHoYo.Yuanshen.nightly; sh edeninst.sh eden/$T.zip $T | grep -E '^[0-9a-f]{32}' >> $O
