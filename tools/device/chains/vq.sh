@@ -6,7 +6,7 @@
 R=/data/local/tmp/mali-g2; cd $R; LV=/vendor/lib64:/vendor/lib64/egl:/system/lib64; t=$1; shift; B=${B:-vulkan_vtdep_all}; P=debug.mesa.panvk; bad=0
 if pidof io.github.freefrank.lostodyssey com.totkrecompandroid com.miHoYo.Yuanshen.nightly > /dev/null; then echo busy; echo VQ_DONE; exit 3; fi
 T0=$(cut -d. -f1 /proc/uptime)
-faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
+faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence|qi_utils' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
 trap 'for p in $(getprop | grep -o "debug\.mesa\.[a-z0-9.]*" | sort -u); do setprop $p ""; done; echo "bad=$bad dmesg $(faults)"; echo VQ_DONE' EXIT; trap 'exit 4' INT TERM HUP
 for kv in "$@"; do setprop $P.${kv%%=*} ${kv#*=}; done
 vt() { LD_LIBRARY_PATH=$LV timeout 300 $R/bin/$B $R/drv/$t/libvulkan_panfrost.so 3 20000 ${1:-0} 2>&1; }

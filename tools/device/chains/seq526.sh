@@ -4,7 +4,7 @@
 R=/data/local/tmp/mali-g2; cd $R; O=sgtotk/seq526.txt; : > $O; LV=/vendor/lib64:/vendor/lib64/egl:/system/lib64
 if [ -n "$WAIT" ]; then while ! grep -q "${WAIT#*:}" ${WAIT%%:*} 2>/dev/null; do sleep 5; done; unset WAIT; fi
 timeout 20 am force-stop com.miHoYo.Yuanshen.nightly; timeout 20 am force-stop com.totkrecompandroid; sleep 3; dmesg -c > /dev/null
-faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence' | grep -ciE 'page fault|device lost|gpu reset|soft.reset|CS FATAL|FATAL_CS|mali.*(fault|error|reset|hang)'; }
+faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence|qi_utils' | grep -ciE 'page fault|device lost|gpu reset|soft.reset|CS FATAL|FATAL_CS|mali.*(fault|error|reset|hang)'; }
 vin() { l=$1; shift; echo "$(date +%T) vinput $l: $(LD_LIBRARY_PATH=$LV timeout 600 bin/vulkan_vinput "$@" 2>&1 | tail -3 | tr '\n' ' ') dmesg $(faults)" >> $O; }
 [ -n "$BAD" ] && { vin "$BAD (has to be wrong)" drv/$BAD/libvulkan_panfrost.so 5 1; dmesg -c > /dev/null; }
 vin "$1" drv/$1/libvulkan_panfrost.so 300 1

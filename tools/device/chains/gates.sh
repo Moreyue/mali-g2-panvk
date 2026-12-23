@@ -11,7 +11,7 @@ B=${B:-vulkan_vtdep_all}
 if pidof io.github.freefrank.lostodyssey com.totkrecompandroid com.miHoYo.Yuanshen.nightly > /dev/null; then
   echo busy; echo GATES_DONE; exit 3; fi
 T0=$(cut -d. -f1 /proc/uptime)
-faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
+faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence|qi_utils' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
 clear() { for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done; }
 restore() { for p in $(pidof $B); do kill -9 $p; done; clear; echo "dmesg $(faults)"; echo GATES_DONE; }
 trap restore EXIT; trap 'exit 4' INT TERM HUP

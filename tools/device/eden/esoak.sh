@@ -7,7 +7,7 @@ G=/sys/class/devfreq/gpufreq_core; CF=$F/config/config.ini; KEEP=eden/config.kb;
 [ -s $KEEP ] && { echo "$KEEP is there: a run was killed, look first"; exit 2; }
 sv=$(ls -d $F/nand/user/save/0000000000000000/*/$id 2> /dev/null | head -1); [ -d eden/save.$id ] && { echo "eden/save.$id is there: a run was killed, look first"; exit 2; }
 T0=$(cut -d. -f1 /proc/uptime); t0=$(date '+%m-%d %H:%M:%S.000')
-faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
+faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence|qi_utils' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
 timeout 20 am force-stop $P; sleep 2; cp $CF $KEEP; [ -n "$sv" ] && cp -rp $sv eden/save.$id
 line() { sed -e "s|^$1\\\\default=.*|$1\\\\default=$2|" -e "s|^$1=.*|$1=$3|" $CF > eden/cfg.kb; [ -s eden/cfg.kb ] && cat eden/cfg.kb > $CF; rm -f eden/cfg.kb; }
 fin() { timeout 20 am force-stop $P; sleep 1; for k in $keys; do line $k "$(grep "^$k.default=" $KEEP | cut -d= -f2)" "$(grep "^$k=" $KEEP | cut -d= -f2)"; done

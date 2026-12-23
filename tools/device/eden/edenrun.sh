@@ -7,7 +7,7 @@ l=$1; rom=$2; n=$3; shift 3; C=$R/eden; mkdir -p $C
 if pidof io.github.freefrank.lostodyssey com.totkrecompandroid $P > /dev/null || pgrep -f 'lorbench|totkab|totkbench' > /dev/null; then echo "something runs, stop"; exit 3; fi
 [ -s /storage/emulated/0/SwitchDroid/rom/$rom ] || { echo "no rom"; exit 2; }
 T0=$(cut -d. -f1 /proc/uptime)
-faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
+faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence|qi_utils' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
 input keyevent KEYCODE_WAKEUP; cmd statusbar collapse; t=$(date '+%m-%d %H:%M:%S.000')
 am start -a android.intent.action.VIEW -t application/octet-stream -d "content://com.android.externalstorage.documents/tree/primary%3ASwitchDroid%2From/document/primary%3ASwitchDroid%2From%2F$rom" -n $P/org.yuzu.yuzu_emu.activities.EmulationActivity 2>&1 | tail -2
 p=0

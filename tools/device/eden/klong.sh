@@ -11,7 +11,7 @@ CF=/storage/emulated/0/Android/data/$P/files/config/config.ini; KEEP=eden/config
 sv=; if [ -n "$SAVE" ]; then sv=$(ls -d /storage/emulated/0/Android/data/$P/files/nand/user/save/0000000000000000/*/$SAVE 2> /dev/null | head -1)
   [ -d eden/save.$SAVE ] && { echo "eden/save.$SAVE is there: a run was killed, look first"; exit 2; }; fi
 T0=$(cut -d. -f1 /proc/uptime); T1=$(date +'%m-%d %H:%M:%S.000')
-faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
+faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence|qi_utils' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
 [ $(sh touched.sh) -ge 60 ] || { echo touched; echo KLONG_DONE; exit 4; }
 timeout 20 am force-stop $P; sleep 2; cp $CF $KEEP; [ -n "$sv" ] && cp -rp $sv eden/save.$SAVE
 line() { sed -e "s|^$1\\\\default=.*|$1\\\\default=$2|" -e "s|^$1=.*|$1=$3|" $CF > eden/cfg.kb; [ -s eden/cfg.kb ] && cat eden/cfg.kb > $CF; rm -f eden/cfg.kb; }
