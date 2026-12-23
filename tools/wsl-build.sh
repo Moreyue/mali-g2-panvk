@@ -8,6 +8,7 @@
 #   (the label must be new, or the app keeps the old driver) into the same folder.
 #   REV=<commit> builds that commit as is, without the working-tree diff.
 #   BUILD_ENV="OPT=0 BUILD_DIR=build-o2" passes settings on to driver/build.sh.
+#   CPUS=8 builds on that many processors only (a full build on all of them may have crashed the PC once).
 set -eu
 label=${1:?label}
 pkg=${2:-}
@@ -43,5 +44,5 @@ if [ '$pkg' = --pkg ]; then
    python3 android/package.py \$B/libvulkan_panfrost.so '$wout' '$label'
 fi
 EOF
-MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -u root -- bash "$wout/inner.sh"
+MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -u root -- ${CPUS:+taskset -c 0-$((CPUS - 1))} bash "$wout/inner.sh"
 ls -la "$out"

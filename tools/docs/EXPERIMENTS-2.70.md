@@ -798,3 +798,9 @@ Policy marker: biblioklept
     - 系统的 GPU 调频（`gpufreq_core/dynamic`，只读过）：931 MHz 以上要负载超过 95% 才升频，按 20 个窗口平均，约 300 ms 才有反应。所以 GPU 总停在 90%–95% 忙，驱动越省，频率越低。SchedGenius 把 Eden 当普通应用，不接管。它接管的游戏（LOR）GPU 限在 979 MHz，低于卡比要的 1100–1250 MHz，所以把 Eden 加进“游戏加速”多半没有好处（没有测）。
     - G-buffer 里采样自己附件的 pass（`d515`，exp382，每帧 21.5 个，其中 G-buffer 11.7 个）：约 4 个是误判，因为着色器列出的纹理超过 12 张就当作可能采样自己，exp383（`28097c4d38248bb6320e8efe718beeb3`，提交 `e6401ae`）放宽到 32 张；约 4 个真的采样颜色和深度；约 4 个只采样没人在写的深度，可以继续合并，估计省约 0.5 ms，没有做。
     - 独立代码审查（只看 `VT_ASYNC=13`、`INV_LAZY=3`）没有找到丢掉的依赖，留下两个要在硬件上确认的假设：顶点队列不再等前一个 pass，tiler heap（64 块 × 2 MB）用完时会不会挂死（`tools/vulkan_bigtiler.c`）；`INV_LAZY` 漏掉几种降级后的图像读取，exp384（提交 `791028d`）已修。
+    - **迟到的帧不是 GPU 忙不过来**（`pprof_frames.py`，走动）：系统调频（`d516g`，exp383）129 帧里迟到 4 帧，那几帧 GPU 只忙了 57%–78%；锁 1593.6 MHz（`d516p`）迟到更多（屏幕口径 17%），那几帧 GPU 只忙 41%–72%。GPU 在等 CPU。
+    - **每帧的 CPU 关键路径**（`SCHED=8 kdiag2.sh` 加 `lateframes.py`，exp385，每帧）：客体主线程 `CPUCore_0` 9.3 ms，Eden 的 `GPU` 线程 8.7 ms，`VulkanWorker`（几乎全是我们驱动的命令录制）8.6 ms，那时 `cpu4–7` 平均 2.56 GHz。Eden 关着“异步呈现”时，`GPU` 线程每帧呈现前要等 `VulkanWorker` 把积压录完（`Scheduler::WaitWorker`），两段就串在一起。
+    - **系统过两三分钟就压低 CPU 上限，迟到就从那时开始**（chain seq519，exp385，系统调频，走动，`capwatch.sh` 每 2 秒采样）：`cpu4–7` 的上限 2668 → 2544 → 1968 MHz，`cpu0–3` 1785 MHz，`cpu8–9` 2044 MHz，实际频率顶在上限；退出游戏几秒后恢复。这是小米的温控，不绕过。每分钟的迟到占比和 `cpu4–7` 平均频率：2.4 GHz 左右时 1%–2.5%，1.9–2.1 GHz 时 4%–10%。所以要靠驱动少用 CPU。`ecfg.sh` 的 `CAP=1968000` 可以一开始就压到这个上限，用来重复测试。
+    - **ADPF 提示放进最忙的 6 个线程也没用**（同一条链，各两轮，每轮 2 分钟）：默认 60.09、59.35 帧，迟到 2.4%、2.8%；`g2.adpf=90,g2.adpf.threads=6` 59.33、58.97 帧，迟到 5.5%、5.4%；`g2.adpf=120` 59.26 帧，迟到 4.2%，第二轮 9%–17%。频率已经顶在上限，提示只会更早触发限制。
+    - **之前所有构建都没有 PGO**：开关和采集工具是 2026-12-20 加的，但 `driver/android/pgo/driver.profdata` 一直没采，`build.sh` 就当没有。
+    - `vulkan_bigtiler`（大图元量，最多约 405 MB 的 tiler 数据，exp385）：`VT_ASYNC` 0 / 13 × `PASS_MERGE` 0 / 1 四种各 108 个用例，0 错，没有挂死，dmesg 无报错。

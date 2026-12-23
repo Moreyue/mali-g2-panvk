@@ -57,12 +57,14 @@ for l in gzip.open(base + '-comm.txt.gz', 'rt', errors='replace'):
 head = re.compile(r'^\s*(.*)-(\d+)\s+\[(\d+)\]\s+(\S+)\s+([\d.]+): (\w+): (.*)$')
 runs, wakes, on, where = collections.defaultdict(list), collections.defaultdict(list), {}, collections.defaultdict(collections.Counter)
 first = last = None
+per = {}
 for l in gzip.open(base + '-sched.txt.gz', 'rt', errors='replace'):
     m = head.match(l)
     if not m:
         continue
     t, cpu = float(m[5]) * 1e3, int(m[3])
-    first, last = first or t, t
+    last = t
+    per.setdefault(cpu, [t, 0])[1] += 1
     if m[6] == 'sched_switch':
         a = re.search(r'prev_pid=(\d+) .*prev_state=(\S+) ==> .*next_pid=(\d+)', m[7])
         prev, nxt = int(a[1]), int(a[3])
@@ -75,6 +77,8 @@ for l in gzip.open(base + '-sched.txt.gz', 'rt', errors='replace'):
         a = re.search(r'comm=(.*) pid=(\d+) ', m[7])
         irq = 'h' in m[4] or 'H' in m[4] or 's' in m[4] or int(m[2]) == 0
         wakes[int(a[2])].append((t, int(m[2]), irq, m[1]))
+# The buffers are per CPU: a busy one only holds the last seconds. Use the time all busy ones cover.
+first = max(t for t, n in per.values() if n > .05 * sum(n for _, n in per.values()))
 name = lambda p: '%s(%d)' % (comm.get(p, '?'), p)
 
 
