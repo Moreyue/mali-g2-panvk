@@ -9,7 +9,7 @@
 - [开发交接](docs/HANDOFF.md)：当前状态、约束、下一步、不要重复的实验，以及文档放置规则。
 - 实验记录：[2.1–2.51](docs/EXPERIMENTS-2.01-2.51.md)、[2.52–2.68](docs/EXPERIMENTS-2.52-2.68.md)、[2.69 起](docs/EXPERIMENTS-2.69.md)。
 - [开关](docs/KNOBS.md)：全部驱动和编译器开关的默认值、含义和测量结果。
-- [构建与测试](docs/BUILD_AND_TEST.md)：WSL 出包、经 Syncthing 送到平板、链脚本、回归、离线分析、测量注意事项。
+- [构建与测试](docs/BUILD_AND_TEST.md)：WSL 出包、经 Resilio Sync 送到平板、链脚本、回归、离线分析、测量注意事项。
 - [归档](docs/archive/)：旧交接快照、PRoot 时期的构建文档和 test10 时期的历史记录，不是当前操作清单。
 - [设备端脚本](device/README.md)：用 adb 在平板上执行的采样、A/B 和测试链脚本。
 - `analysis/`：计数器和指令构成的离线分析脚本。

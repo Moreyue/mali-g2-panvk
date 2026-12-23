@@ -117,8 +117,8 @@ Policy marker: biblioklept
 - 平板平时只有我们在用（用户 2026-12-22），偶尔的触摸是误碰，重跑那一轮。用户在玩游戏或反馈整机卡时，不并行跑合成 GPU 测试。诊断默认关闭，排查完恢复。
 - **不要卸载 LOR**（会丢存档），签名不同时也不要卸载。改 LOR 的 `settings.ini` 或驱动槽前先备份，结束还原。
 - 不做可能让平板重启或卡死的事：`PANVK_KBASE_FLUSH_MODE=1` 不进游戏，`PAN_G2_FAU_SLOTS` 不超过 64，不用 `PANVK_G2_FLAGS0_XOR`、`PANVK_G2_RT_XOR0/1/2`。
-- 文件走 Syncthing（经 QNAP 中转，QNAP 有 BBR；平板对 PC 的直连特意暂停，不要打开），不走 adb。发按键的脚本先确认前台是目标应用。截图不同步，看之前裁掉右侧约 15%，看完删原图。
-- 不打印 Syncthing API key。
+- 文件走 Resilio Sync 的 `mali-g2-sync`（用户 2026-12-23 从 Syncthing 换过来），不走 adb。发按键的脚本先确认前台是目标应用。截图不同步，看之前裁掉右侧约 15%，看完删原图。
+- 不打印 Resilio 的密钥、链接、二维码，也不打印 Syncthing API key。
 
 测量方法和注意事项见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#测量注意事项)。
 

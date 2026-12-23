@@ -1,6 +1,6 @@
 # 构建与测试
 
-当前环境（2026-12-07 起）：Windows 工作树 + WSL2 构建 + adb / Syncthing 连平板。旧的手机 PRoot 环境、2026-11 的迁移记录和各合成回归的早期说明在 [archive/BUILD_AND_TEST-PROOT.md](archive/BUILD_AND_TEST-PROOT.md)。开关的含义和默认值见 [KNOBS.md](KNOBS.md)。
+当前环境（2026-12-07 起）：Windows 工作树 + WSL2 构建 + adb / Resilio Sync 连平板（2026-12-23 从 Syncthing 换过来）。旧的手机 PRoot 环境、2026-11 的迁移记录和各合成回归的早期说明在 [archive/BUILD_AND_TEST-PROOT.md](archive/BUILD_AND_TEST-PROOT.md)。开关的含义和默认值见 [KNOBS.md](KNOBS.md)。
 
 Policy marker: biblioklept
 
@@ -14,7 +14,7 @@ Policy marker: biblioklept
 | 编译依赖 | apt：`llvm-17-dev libclang-17-dev clang-17 libclc-17-dev libllvmspirvlib-17-dev spirv-tools-dev`、meson、ninja、glslang-tools、python3-mako / packaging / yaml / pycparser。构建时 PATH 只留 Linux 路径并把 `/usr/lib/llvm-17/bin` 放最前 |
 | 平板 | XRing O3，Mali-G2-Ultra-NX（v15），adb `100.126.137.8:<端口>`（2026-12-15 起 39027；无线调试端口在平板重启或断网后会变，在 30000–49999 里扫，再 `adb connect`） |
 | 平板工作目录 | `/data/local/tmp/mali-g2/`：`drv/<名字>/` 驱动，`bin/` 测试程序，`sgtotk/cN/` 链结果，`lor-orig.so` LOR 驱动槽的备份 |
-| 大文件传输 | Syncthing 文件夹 `mali-g2-sync`（PC 本地目录 ↔ 平板 `/storage/emulated/0/mali-g2-sync`）。经 QNAP 中转，因为 QNAP 有 BBR，约 200–430 KB/s；平板对 PC 的直连特意暂停。adb 直传只有约 40–300 KB/s，只用来传几 KB 的脚本 |
+| 大文件传输 | Resilio Sync 文件夹 `mali-g2-sync`（PC 本地目录 ↔ 平板 `/storage/emulated/0/mali-g2-sync`，平板和 PC 是同一个身份）。QNAP 和两台 VPS 上也有节点，VPS 用只读密钥，只负责转发；中转节点都只走 TCP 并打开 BBR，平板多数时候从它们取，2026-12-23 从 QNAP 取测到 0.5–3.9 MB/s。平板上的“选择性同步”每次重新连接文件夹都会自己打开，要再关掉，不然只有占位文件；应用设成常驻（省电白名单、自启动、后台无限制）。这个文件夹会到 VPS 上，只放驱动包和自己的测试文件，着色器、ROM 和厂商二进制用完就移走。adb 直传只有约 40–300 KB/s，只用来传几 KB 的脚本 |
 
 WSL 里的命令带 `$` 时写成脚本文件再用 `wsl -d Ubuntu-26.04 -u root -- bash <脚本>` 跑，不要内联在 `bash -c` 里（引号会被 Git Bash 改掉）。Git Bash 调 adb 时设 `MSYS_NO_PATHCONV=1`。
 
@@ -46,11 +46,10 @@ MSYS_NO_PATHCONV=1 wsl -e bash /mnt/c/Users/freefrank/ownCloud/Git/mali-g2-proje
 ## 送到平板
 
 ```sh
-sh tools/tablet-st-scan.sh
 sh tools/st-send.sh <标签> [名字]
 ```
 
-`st-send.sh` 把 ZIP 放进 Syncthing 文件夹，触发两端扫描，等平板上的 md5 对上，再解到 `/data/local/tmp/mali-g2/drv/<名字>/`，最后打印两边 `libvulkan_panfrost.so` 的 md5。平板上的 Syncthing 经常漏掉改动，`tablet-st-scan.sh` 通过 adb 转发调它的 REST 接口强制扫描（API key 在平板上读，不打印）。
+`st-send.sh` 把 ZIP 放进 `mali-g2-sync/drv/`，等 Resilio Sync 传到、平板上的 md5 对上，再解到 `/data/local/tmp/mali-g2/drv/<名字>/`，最后打印两边 `libvulkan_panfrost.so` 的 md5。PC 的 `.sync/IgnoreList` 里排除了 Syncthing 留下的 `.stfolder`、`.stversions`、`.stignore`。Resilio 的密钥、链接和二维码不要打印，也不要写进文档。
 
 装进 LOR：先把驱动槽里的库备份成 `lor-orig.so`，再 `cat` 新库进去；链脚本开头会核对备份和槽里的库一致，结束时还原。
 
@@ -83,7 +82,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 脚本在 [../device/eden/](../device/eden/)，链的写法见 [chain424.sh](../device/chains/chain424.sh)。Eden 没有「所有文件访问」，驱动开关只能用属性。
 - 换驱动：`edeninst.sh <包> <名字>` 只改现用配置里的 `driver_path` 一行；第一次运行时把用户当前的配置和驱动槽备份到 `eden-before`，所以旧备份要先挪走。链开头另存一份现用的 `config.ini`，结束时整份写回，再用 `edenback.sh` 还原驱动槽，核对库的 md5。不要用旧备份覆盖用户的配置。
 - 限速开关是 `config.ini` 的 `use_speed_limit` 和 `use_speed_limit\default` 两行。Eden 的按键只认用户 GameSir 手柄的 vid/pid，用 `edenpad.sh start` 建同样的虚拟手柄。`edenplay.sh`、链里的 `touched.sh` 发现 60 秒内有人碰过屏幕就停。
-- ROM 只用 Syncthing 传：复制进 PC 的 `mali-g2-sync/rom/`，等平板上出现完整文件（不再是 `.syncthing.*.tmp`）并核对 md5，再在平板上移到 `/storage/emulated/0/SwitchDroid/rom/`。平板不在家里的局域网时走 Tailscale，约 0.5–1 MB/s，连接会断，Syncthing 会续传。
+- ROM 只用 Resilio Sync 传：复制进 PC 的 `mali-g2-sync/rom/`，等平板上出现完整文件（不再是 `*.!sync`）并核对 md5，再在平板上移到 `/storage/emulated/0/SwitchDroid/rom/`。VPS 节点的 IgnoreList 排除了 `rom/`，ROM 只经过 PC、QNAP 和平板。平板不在家里的局域网时走 Tailscale，约 0.5–1 MB/s，连接会断，会自己续传。
 - 金手指放 `Android/data/com.miHoYo.Yuanshen.nightly/files/load/<TitleID>/<名字>/cheats/<build ID 前 16 位>.txt`，同一文件里的段会一起加载（按目录开关，没有逐段开关），只放要用的那段。build ID 和版本的对应查 switch-cheats-db 的 `versions/<TitleID>.json`。
 - 《星之卡比 探索发现》（60 帧金手指）：[krun.sh](../device/eden/krun.sh) `<标签> [属性=值...]` 用现装的驱动跑一轮：启动后 45 s 按“继续”，25 s 后站 12 s、四个方向各走 3 s，打印 `averageFPS` 和 GPU 频率，截图放 `sgtotk/krun/`。[kdiag2.sh](../device/eden/kdiag2.sh) 同样进场，开诊断站 30 s，统计行（`recstat`、`irdstat`、`bufwstat`）写进 Eden 外部目录下的文件，再复制到 `sgtotk/krun/<标签>-ev.log`；不设 `trace.file` 时统计走 UDP，收不到。几个驱动比较时同一次里 ABCCBA 轮流跑，每次换驱动用 `edeninst.sh`。[kprof.sh](../device/eden/kprof.sh) `<标签> [线程数] [属性=值...]` 同样进场，量 4 s 内每个线程的 CPU 占比（`<标签>-threads.txt`），再对最忙的几个线程同时跑 6 s `simpleperf`，按库和符号的报告与样本放 `sgtotk/krun/`。
 - 卡比比几个设置：[k462.sh](../device/eden/k462.sh) `<标签> <包> <名字> <设置>...`（设置是逗号分开的 `属性=值`，不带 `debug.mesa.panvk.` 前缀；默认锁 1593.6 MHz，`GOV=1` 用系统调频，`ROUNDS` 是轮数），每轮把设置轮流跑一遍，带计数器；用 `tools/analysis/kfront.py`、`kcnt.py` 读每帧的作业、tile 和周期。GPU 侧的改动只有锁频时能从帧率看出来。
@@ -98,7 +97,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 均匀显示的算法先在电脑上试：`tools/analysis/pacesim.c` 直接用驱动的 `panvk_g2_pace.h`，输入一列 present 时刻（毫秒），打印不介入和介入时各有多少帧迟到、延迟多少，8 种起始相位里有几种会介入、退出过几次；第三个参数是 GPU 抖动（毫秒，默认 5）。 改过算法还要跑 `tools/analysis/pacecheck.c`（编译命令在文件头）：随机换节奏、换屏、停顿，要求的上屏时间不能超过上限，也不能倒退，两项都要是 0。
 - 能不能长时间稳住 60、要不要改默认：[seq536.sh](../device/chains/seq536.sh) `<标签>`，系统调频，每轮之前都停 4 分钟降温，再连续跑 10 分钟，默认按均匀显示开 / 关 / 关 / 开四轮（`ORDER=`、`MIN=`），约 1 小时。结果用 `klongsum.py` 读 `sgtotk/long536*.txt`。
 - 均匀显示、录制线程在卡比以外的影响：[seq533.sh](../device/chains/seq533.sh) `<标签>` 在《宝可梦》、LIVE A LIVE、Metal Dogs 里比均匀显示开和关（`GAMES=` 选游戏）；[seq532.sh](../device/chains/seq532.sh) `<标签>` 在限频的卡比里比录制线程自动和关。两组相差不到 0.5 帧时要换个 `ORDER` 再跑一遍，第一次和最后一次的条件和中间不一样。
-- 迟到的帧在等什么：[seq535.sh](../device/chains/seq535.sh) `<标签>` 录下调度跟踪和每个 pass 的时间，`python tools/analysis/lateframes.py <目录>/d535x1` 给出关键路径。跟踪每份约 10 MB，用 Syncthing 取，不要走 adb。
+- 迟到的帧在等什么：[seq535.sh](../device/chains/seq535.sh) `<标签>` 录下调度跟踪和每个 pass 的时间，`python tools/analysis/lateframes.py <目录>/d535x1` 给出关键路径。跟踪每份约 10 MB，用 Resilio Sync 取，不要走 adb。
 - 一帧为什么迟到：`SCHED=4 STEPS="<按键>" sh kdiag2.sh <名字> g2.pass.prof=1 ...` 同时记通道时间、CPU 提交和 present 的时刻、内核调度，取回后用 `python tools/analysis/lateframes.py <目录>/<名字> [个数]` 列出每个迟到帧的关键路径，`pprof_frames.py` 只看 GPU 部分。诊断日志每 5 秒写一次，写的那一帧本身超过 30 ms，不算。
 - 串几个测试时，自己等完前一条链之后要 `unset WAIT`，否则 `kb.sh` 会继承它再等一遍。全部停掉用 [stopall.sh](../device/eden/stopall.sh)：结束测试脚本和 Eden，清属性，还原频率、配置行和 `test62`。
 - 查 GPU 空档：[kgap.sh](../device/eden/kgap.sh) 只收 `gapstat`；[ksched.sh](../device/eden/ksched.sh) 同时记内核调度，用 `python tools/analysis/gapsched.py <目录>/<名字> [线程] [个数]` 看每个空档里谁在跑。两个都已经设了 `trace.after.s=100000`。
@@ -191,6 +190,6 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - **TOTK 的场景。** 2.2 和 2.4 对基准场景的描述不一致（见 0.5）。比较时要写清楚用的是哪个画面。
 - **TOTK 显存。** 必须用 `tools/device/totkbench.sh`，它带显存看门狗（2.1）。
 - **工具的坑。** toybox grep 不认 `\|`，过滤要用 `grep -E` 或分两条管道（2.20）。`.gitattributes` 让 `*.sh` 和 `*.py` 保持 LF。Windows 端不要用会把换行改成 CRLF 的编辑器保存设备脚本（[旧环境说明](archive/BUILD_AND_TEST-PROOT.md#63-待适配迁移后先做)）。
-- **设备连接。** 平板的无线调试端口断网后会变。用端口扫描（30000–49999）找（2.1）。2.20 时端口为 34275，2026-12-11 起为 34765，2026-12-13 平板重启后为 34779，2026-12-15 为 39027。`st-send.sh` 和 `tablet-st-scan.sh` 自动用 `adb devices` 里已连上的平板（`ADB_SERIAL` 可覆盖），换端口后只需 `adb connect`。
+- **设备连接。** 平板的无线调试端口断网后会变。用端口扫描（30000–49999）找（2.1）。2.20 时端口为 34275，2026-12-11 起为 34765，2026-12-13 平板重启后为 34779，2026-12-15 为 39027。`st-send.sh` 自动用 `adb devices` 里已连上的平板（`ADB_SERIAL` 可覆盖），换端口后只需 `adb connect`。
 - **内存。** 2.14 的 CPU 采样时整机可用内存只有约 470 MB，swap 用了 5.3 GB。这种状态下的数字要注意。
 

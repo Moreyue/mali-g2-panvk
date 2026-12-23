@@ -7,7 +7,7 @@
 | 路径 | 内容 | Git 策略 |
 | --- | --- | --- |
 | 根目录 `*.c` / `*.py` | 诊断和测试源码（`vulkan_*.c`、`replay_nir.c`、`v15_disasm.py` 等） | 跟踪 |
-| 根目录 `*.sh` | PC 端脚本：`wsl-build.sh` 出包，`st-send.sh`、`tablet-st-scan.sh` 经 Syncthing 送到平板 | 跟踪 |
+| 根目录 `*.sh` | PC 端脚本：`wsl-build.sh` 出包，`st-send.sh` 经 Resilio Sync 送到平板 | 跟踪 |
 | `docs/` | 交接、实验记录、开关、构建和数据说明 | 跟踪 |
 | `device/` | 设备端 shell 脚本（adb 执行） | 跟踪 |
 | `device/chains/` | 每次实验的测试链 `chainN.sh`（2026-12-13 起的 chain233–） | 跟踪 |
@@ -38,7 +38,7 @@
 
 1. 驱动源码必须先提交，再构建，以保证 Mesa Git SHA 和 cache UUID 对应正确提交。
 2. 新版本使用独立的 `artifacts/testN/` 或带 SHA 的版本目录，不覆盖旧版本；现有 test45–test74。
-3. ZIP 使用新的文件名，经 Syncthing（`st-send.sh`）或 `adb push` 放到平板。
+3. ZIP 使用新的文件名，经 Resilio Sync（`st-send.sh`）或 `adb push` 放到平板。
 4. 发布前校验 ZIP CRC、库 SHA-256、成员列表和 `RUNPATH`。
 5. 诊断版本必须明确标记，不能称为已修复版本。
 

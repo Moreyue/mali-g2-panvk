@@ -1,5 +1,5 @@
 #!/bin/sh
-# Send builds/<tag>/<newest zip> to the tablet via Syncthing and unpack into $R/drv/<name>.
+# Send builds/<tag>/<newest zip> to the tablet via Resilio Sync (folder mali-g2-sync) and unpack into $R/drv/<name>.
 # usage: sh tools/st-send.sh <tag> [name]
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.."
@@ -8,15 +8,11 @@ S=${ADB_SERIAL:-$(adb devices | awk '/^100\.126\.137\.8:[0-9]+\tdevice/ {print $
 z=$(ls -t tools/work/builds/$tag/*.zip | head -1)
 cp "$z" /c/Users/freefrank/mali-g2-sync/drv/$name.zip
 m=$(md5sum /c/Users/freefrank/mali-g2-sync/drv/$name.zip | cut -c1-32)
-K=$(grep -o "<apikey>[^<]*" "$LOCALAPPDATA/Syncthing/config.xml" | sed 's/<apikey>//')
-curl -s -X POST -H "X-API-Key: $K" "http://127.0.0.1:8384/rest/db/scan?folder=mali-g2-sync" -o /dev/null
-sh tools/tablet-st-scan.sh > /dev/null 2>&1
 for i in $(seq 1 120); do
   s=$($A shell "md5sum /storage/emulated/0/mali-g2-sync/drv/$name.zip 2>/dev/null" | cut -c1-32)
   [ "$s" = "$m" ] && break
-  [ $((i % 10)) = 0 ] && sh tools/tablet-st-scan.sh > /dev/null 2>&1
   sleep 5
 done
-[ "$s" = "$m" ] || { echo "sync timeout"; exit 1; }
+[ "$s" = "$m" ] || { echo "sync timeout: is Resilio Sync running on both ends?"; exit 1; }
 $A shell "su -c 'R=/data/local/tmp/mali-g2; rm -rf \$R/drv/$name; mkdir -p \$R/drv/$name && cd \$R/drv/$name && unzip -o -q /storage/emulated/0/mali-g2-sync/drv/$name.zip && md5sum libvulkan_panfrost.so'"
 md5sum tools/work/builds/$tag/libvulkan_panfrost.so

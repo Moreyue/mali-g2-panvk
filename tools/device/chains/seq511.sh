@@ -2,7 +2,7 @@
 # Kirby with the event wait fix and VT_ASYNC=13, INV_LAZY=3 as defaults (exp381): why passes that sample their own
 # attachments end jobs, ten minutes on the system governor about the start of the stage, eight on through it, both
 # settings against the old ones at a clock too low for 60 and with Eden's synchronous GPU, random programs.
-# usage: [WAIT=file:marker] T=exp381 sh seq511.sh; needs drv/$T and $T.zip in eden/ or the Syncthing directory.
+# usage: [WAIT=file:marker] T=exp381 sh seq511.sh; needs drv/$T and $T.zip in eden/ or the mali-g2-sync directory.
 R=/data/local/tmp/mali-g2; cd $R; T=${T:-exp381}; Q=cfg.use_asynchronous_gpu_emulation=true; O=sgtotk/seq511.txt; : > $O
 OLD=g2.vt.async=0,g2.inv.lazy=0
 [ -z "$WAIT" ] || until grep -q "${WAIT#*:}" "${WAIT%%:*}" 2> /dev/null; do sleep 5; done; unset WAIT # kb.sh reads it too
