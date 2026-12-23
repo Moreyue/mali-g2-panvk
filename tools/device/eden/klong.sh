@@ -6,7 +6,7 @@
 # Another game: ROM=<file in the rom folder>, SAVE=<title id> (its save is put back afterwards), FIRST="<pad steps after loading>",
 # LOOP="<pad steps of a minute>", LOADS=<seconds it needs to start, 45>.
 # ALT=1: PADCHK=adj (edenpad.sh) in every second minute, to see what the check costs.
-# CAP4=<kHz>: the limit of cpu4-7 lowered to this in every second minute (never raised: the system's own value comes back), to see what the
+# CAP4=<kHz>: the limit of cpu4-7 lowered to this in every second minute (the system's own limit stays in force), to see what the
 # system's limit on a warm tablet costs.
 # QUIET=1: nothing is sampled during a minute, and sgtotk/quiet tells the watcher on the PC not to list processes: are the stalls ours?
 # usage: [ROUTE=1] sh klong.sh <label> <minutes> [prop=value... | cfg.<key>=<value>...]   on the installed driver (kb.sh installs one)
@@ -25,8 +25,8 @@ fin() { [ -z "$CAP4" ] || cap4 off; timeout 20 am force-stop $P; for k in $keys;
   cmp $KEEP $CF && rm -f $KEEP; for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done; echo "dmesg $(faults)"; logcat -d -T "$T1" | tee eden/klong.log | grep -o 'panvk pace: frame.*' | tail -n 60 | awk '{h = $17 > 12 ? 60 : 120; n[h]++; l[h] += $5; m[h] += $8; e[h] += $11; p[h] += $30; f[h] += $32; g[h] += $34; r[h] += $38; c[h] += $40; b[h] += $45}
     END {for (h in n) printf "pace %d Hz: %d x 10 s, %.2f presents/s, late %d, moved later %d, earlier %d; a frame: presenting %.2f ms, waiting for fences %.2f ms in %.2f; %d placed, left alone again %d times\n", h, n[h], r[h] / n[h], l[h], m[h], e[h], p[h] / n[h], f[h] / n[h], g[h] / n[h], c[h], b[h]}'
   grep -o 'panvk record: [ab].*' eden/klong.log | sort | uniq -c | head -8; rm -f eden/klong.log sgtotk/quiet; echo KLONG_DONE; }
-L4=/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq; old4=
-cap4() { [ -z "$old4" ] || { [ $(cat $L4) != $CAP4 ] || echo $old4 > $L4; old4=; }; [ "$1" != on ] || [ $(cat $L4) -le $CAP4 ] || { old4=$(cat $L4); echo $CAP4 > $L4; }; }
+L4=/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq
+cap4() { [ "$1" = on ] && echo $CAP4 > $L4 || cat ${L4%/*}/cpuinfo_max_freq > $L4; } # ours only: the system's own limit stays in force (ecfg.sh)
 ticks() { awk '{n = $0; sub(/^[0-9]+ \(/, "", n); a = n; sub(/\) [A-Z] .*/, "", n); sub(/.*\) /, "", a); split(a, f, " "); gsub(/ /, "_", n); print $1, n, f[12] + f[13]}' /proc/$(pidof $P)/task/*/stat /proc/$(pidof surfaceflinger)/stat 2> /dev/null; }
 trap fin EXIT; trap 'exit 4' INT TERM HUP
 for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done

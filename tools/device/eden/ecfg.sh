@@ -6,11 +6,14 @@
 # usage: [CAP=1968000] [CAP8=..] [AFF=..] sh ecfg.sh key=value... -- command...     (not for kb.sh, klong.sh, kdiag2.sh, esoak.sh with cfg.: they
 #   change the file themselves; CAP alone is fine)
 R=/data/local/tmp/mali-g2; P=com.miHoYo.Yuanshen.nightly; CF=/storage/emulated/0/Android/data/$P/files/config/config.ini; KEEP=eden/config.ecfg; cd $R
-M=/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq; M8=/sys/devices/system/cpu/cpufreq/policy8/scaling_max_freq; keys=; w=; o=$(cat $M); o8=$(cat $M8)
+M=/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq; M8=/sys/devices/system/cpu/cpufreq/policy8/scaling_max_freq; keys=; w=
 WATCH=${WATCH:-${AFF%%=*}}
 [ -s $KEEP ] && { echo "$KEEP is there: a run was killed, look first"; exit 2; }
 line() { sed -e "s|^$1\\\\default=.*|$1\\\\default=$2|" -e "s|^$1=.*|$1=$3|" $CF > eden/cfg.ec; [ -s eden/cfg.ec ] && cat eden/cfg.ec > $CF; rm -f eden/cfg.ec; }
-fin() { [ -n "$w" ] && { kill $w; [ -n "$CAP" ] && echo $o > $M; [ -n "$CAP8" ] && echo $o8 > $M8; }
+# What is written here is a limit of its own beside the system's, and reading gives the lower of the two: writing back what was read on a
+# warm tablet kept cpu4-9 slow after it had cooled down (final555). So the end lets go of ours; the system's stays in force.
+free() { cat ${1%/*}/cpuinfo_max_freq > $1; }
+fin() { [ -n "$w" ] && { kill $w; [ -n "$CAP" ] && free $M; [ -n "$CAP8" ] && free $M8; }
   [ -n "$WATCH" ] && echo "$WATCH ${AFF#*=} on cpu: $(sort -n eden/where.txt | uniq -c | awk '{n += $1; a[$2] = $1} END {for (i = 0; i < 10; i++) if (a[i]) printf "%d:%d%% ", i, 100 * a[i] / n}')"
   [ -n "$keys" ] && { timeout 20 am force-stop $P; for k in $keys; do line $k "$(grep "^$k.default=" $KEEP | cut -d= -f2)" "$(grep "^$k=" $KEEP | cut -d= -f2)"; done; cmp $KEEP $CF && rm -f $KEEP; }; }
 trap fin EXIT; trap 'exit 4' INT TERM HUP
