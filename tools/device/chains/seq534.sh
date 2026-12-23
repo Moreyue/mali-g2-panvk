@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# Everything synthetic on a new build, then the old crash with asynchronous GPU emulation: Pokemon on exp303 (has to show the overlong push
-# set or crash) and on the build, then longer runs of the build in other games. About 25 + 70 minutes.
+# Everything synthetic on a new build, then the old crash with asynchronous GPU emulation: Pokemon on exp303 (has no message about overlong push
+# sets, only a crash would show) and on the build, then longer runs of the build in other games. About 25 + 70 minutes.
 # usage: [SYN=0] [SOAK=0] sh seq534.sh <tag>     results: sgtotk/seq534.txt, sgtotk/seq526.txt, sgtotk/soak534*.txt
 R=/data/local/tmp/mali-g2; cd $R; t=$1; O=sgtotk/seq534.txt; : > $O; P=com.miHoYo.Yuanshen.nightly; LV=/vendor/lib64:/vendor/lib64/egl:/system/lib64
 while ps -A -o ARGS | grep -qE "^sh (seqrep|lfix|ltry|seq532|seq533).sh"; do sleep 5; done
@@ -16,7 +16,7 @@ if [ "$SYN" != 0 ]; then
 soak() { d=$1; l=soak534$2; shift 2; w=0; while [ $(sh touched.sh) -lt 60 ] && [ $w -lt 20 ]; do w=$((w + 1)); sleep 20; done
   sh edeninst.sh eden/$d.zip $d > /dev/null; T0=$(date '+%m-%d %H:%M:%S.000')
   sh esoak.sh $l "$@" cfg.use_asynchronous_gpu_emulation=true cfg.async_presentation=true > sgtotk/$l.txt 2>&1
-  echo "$(date +%T) $l $d: minutes $(grep -c '^min' sgtotk/$l.txt), $(grep -iE 'gone|signal|dmesg' sgtotk/$l.txt | tr '\n' ' ' | cut -c1-300), push sets over 32: $(logcat -d -T "$T0" | grep -c 'push set with')" >> $O; }
+  echo "$(date +%T) $l $d: minutes $(grep -c '^min' sgtotk/$l.txt), $(grep -iE 'gone|signal|dmesg' sgtotk/$l.txt | tr '\n' ' ' | cut -c1-300), push sets over 32: $(logcat -d -T "$T0" | grep -c 'MESA *: panvk g2: push set with')" >> $O; }
 PF="A wait:6 A wait:25 stick:0:1:0.5"; PL="stick:1:0:1.5 stick:-1:0:1.5"
 [ -s eden/exp303.zip ] || cp /storage/emulated/0/mali-g2-sync/drv/exp303.zip eden/
 soak exp303 p303 pokemon-bd.xci 0100000011D90000 12 "$PF" "$PL"

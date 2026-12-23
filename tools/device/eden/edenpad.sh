@@ -2,7 +2,8 @@
 # A virtual gamepad with the ids Eden's controls are bound to. usage: edenpad.sh start | stop | <step>...
 # Eden has to be in front before each step. PADCHK=adj asks the system only before the first and then looks at the process's rank, which costs
 # the game nothing.
-# steps: A B X Y PLUS L R ZR (a press of 0.12 s), UP DOWN LEFT RIGHT (d-pad), stick:<x>:<y>:<s> (-1..1), rstick:..., hold:<btn>:<s>, wait:<s>
+# steps: A B X Y PLUS L R ZR (a press of 0.12 s), UP DOWN LEFT RIGHT (d-pad), stick:<x>:<y>:<s> (-1..1), rstick:..., hold:<btn>:<s>, wait:<s>,
+# fly:<x>:<y>:<s> (stick with B pressed again and again: Kirby jumps and floats over what is in the way)
 R=/data/local/tmp/mali-g2; Q=$R/eden/pad.fifo; P=com.miHoYo.Yuanshen.nightly
 ab() { echo "{\"code\":$1,\"info\":{\"value\":0,\"minimum\":$2,\"maximum\":$3,\"fuzz\":0,\"flat\":0,\"resolution\":0}}"; }
 ev() { echo "{\"id\":1,\"command\":\"inject\",\"events\":[$1,0,0,0]}" > $Q; }
@@ -24,6 +25,7 @@ n=0; for s in $*; do n=$((n + 1))
     wait) sleep $2 ;;
     hold) b $2 1; sleep $3; b $2 0 ;;
     stick) ev "3,0,$(v $2),3,1,$(v $3)"; sleep $4; ev '3,0,0,3,1,0' ;;
+    fly) ev "3,0,$(v $2),3,1,$(v $3)"; m=$(($4 * 5 / 2)); while [ $m -gt 0 ]; do m=$((m - 1)); b B 1; sleep 0.12; b B 0; sleep 0.26; done; ev '3,0,0,3,1,0' ;;
     rstick) ev "3,2,$(v $2),3,5,$(v $3)"; sleep $4; ev '3,2,0,3,5,0' ;;
     UP) ev '3,17,-1'; sleep 0.12; ev '3,17,0' ;;
     DOWN) ev '3,17,1'; sleep 0.12; ev '3,17,0' ;;
