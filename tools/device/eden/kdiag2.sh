@@ -1,14 +1,24 @@
 # Kirby diagnostics run from the save: trace file in Eden's external dir, Continue, stand 40 s, copy the trace.
 # The FAU promotion lines of the shaders compiled while loading go to <label>-load.log.
-# usage: sh kdiag2.sh <label> [prop=value...] (props under debug.mesa.panvk.)
+# usage: [PIN=1: GPU at 1593.6 MHz] sh kdiag2.sh <label> [prop=value | cfg.<key>=value ...] (props under debug.mesa.panvk.; cfg: a
+#   line of Eden's config.ini for this run). g2.pass.prof=1: GPU time of every pass, read with tools/analysis/pprof.py
 R=/data/local/tmp/mali-g2; P=com.miHoYo.Yuanshen.nightly; F=/storage/emulated/0/Android/data/$P/files; C=$R/sgtotk/krun; mkdir -p $C; cd $R
 [ $(sh touched.sh) -ge 60 ] || { echo touched; exit 4; }
 l=$1; shift
 timeout 20 am force-stop $P; sleep 2
+CF=$F/config/config.ini; KEEP=eden/config.kb; keys=; G=/sys/class/devfreq/gpufreq_core; lo=$(cat $G/min_freq); hi=$(cat $G/max_freq)
+[ -s $KEEP ] && { echo "$KEEP is there: a run was killed, look first"; exit 2; }
+cp $CF $KEEP
+line() { sed -e "s|^$1\\\\default=.*|$1\\\\default=$2|" -e "s|^$1=.*|$1=$3|" $CF > eden/cfg.kb; [ -s eden/cfg.kb ] && cat eden/cfg.kb > $CF; rm -f eden/cfg.kb; }
+fin() { timeout 20 am force-stop $P; for k in $keys; do line $k "$(grep "^$k.default=" $KEEP | cut -d= -f2)" "$(grep "^$k=" $KEEP | cut -d= -f2)"; done
+  cmp $KEEP $CF && rm -f $KEEP; [ -n "$PIN" ] && { pkill -f pinfreq.sh; echo $hi > $G/max_freq; echo $lo > $G/min_freq; }
+  for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done; echo KDIAG_DONE; }
+trap fin EXIT; trap 'exit 4' INT TERM HUP
 for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done
 L=$F/g2ev.log; rm -f $L; touch $L; chown $(stat -c %u:%g $F) $L; chmod 660 $L; chcon $(ls -Z $F/config/config.ini | cut -d' ' -f1) $L
 setprop debug.mesa.panvk.g2.diagnostics 1; setprop debug.mesa.panvk.g2.trace.file $L; setprop debug.mesa.panvk.g2.trace.after.s 100000
-for kv in "$@"; do setprop debug.mesa.panvk.${kv%%=*} ${kv#*=}; done
+for kv in "$@"; do case $kv in cfg.*) k=${kv#cfg.}; k=${k%%=*}; keys="$keys $k"; line $k false ${kv#*=};; *) setprop debug.mesa.panvk.${kv%%=*} ${kv#*=};; esac; done
+[ -n "$PIN" ] && (sh pinfreq.sh 1593600000 200 > /dev/null 2>&1 &)
 echo "#### $l $(date +%T) props: $(getprop | grep -E 'debug.mesa.*\[[^]]' | tr '\n' ' ')"
 sh edenrun.sh $l kirby-forgotten-land.nsp 45 | tail -1
 sh edenpad.sh A wait:25 > /dev/null
