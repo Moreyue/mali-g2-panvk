@@ -27,7 +27,7 @@ sh edenrun.sh $l kirby-forgotten-land.nsp 45 | tail -1
 sh edenpad.sh A wait:25 > /dev/null
 grep -E 'ubopush|bdapush|image ' $L > $C/$l-load.log; : > $L
 if [ -n "$SCHED" ]; then
-  p=$(pidof $P); mkdir -p $T $FT; for i in $T $FT; do echo mono > $i/trace_clock; done; echo 8192 > $T/buffer_size_kb; echo 256 > $FT/buffer_size_kb # per CPU
+  p=$(pidof $P); mkdir -p $T $FT; for i in $T $FT; do echo mono > $i/trace_clock; done; echo 16384 > $T/buffer_size_kb; echo 256 > $FT/buffer_size_kb # per CPU
   echo $(ls /proc/$p/task) > $T/set_event_pid; echo 1 > $FT/events/power/cpu_frequency/enable; for e in sched_switch sched_waking; do echo 1 > $T/events/sched/$e/enable; done
   (sleep 8; echo 1 > $FT/tracing_on; echo 1 > $T/tracing_on; sleep $SCHED; echo 0 > $T/tracing_on; echo 0 > $FT/tracing_on) &
 fi
