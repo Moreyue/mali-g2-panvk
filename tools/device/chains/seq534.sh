@@ -10,7 +10,7 @@ if [ "$SYN" != 0 ]; then
   echo "layer $(LD_LIBRARY_PATH=$LV timeout 300 bin/vulkan_layerd $D 500 1000 2>&1 | tail -1)" >> $O
   echo "bigtiler $(LD_LIBRARY_PATH=$LV timeout 900 bin/vulkan_bigtiler $D 2 2>&1 | tail -1)" >> $O
   echo "alias $(LD_LIBRARY_PATH=$LV timeout 100 bin/vulkan_alias $D 2>&1 | tail -1)" >> $O
-  for a in 0 1 2 3; do for s in 1 2; do echo "afbcsto $a seed $s: $(LD_LIBRARY_PATH=$LV PANVK_G2_AFBC_STORAGE=$a timeout 300 bin/vulkan_afbcsto $D $s 2>&1 | tail -1)" >> $O; done; done
+  for a in 0 1 2 3; do for s in 1 2; do echo "afbcsto $a seed $s: $(LD_LIBRARY_PATH=$LV PANVK_G2_AFBC_STORAGE=$a PANVK_G2_RECORD_THREAD=$((a ? 0 : 8)) timeout 300 bin/vulkan_afbcsto $D $s 2>&1 | tail -1)" >> $O; done; done
   sh seq526.sh $t; cat sgtotk/seq526.txt >> $O; fi
 [ "$SOAK" = 0 ] && { echo SEQ534_DONE >> $O; exit; }
 soak() { d=$1; l=soak534$2; shift 2; w=0; while [ $(sh touched.sh) -lt 60 ] && [ $w -lt 20 ]; do w=$((w + 1)); sleep 20; done
