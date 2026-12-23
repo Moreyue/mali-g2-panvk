@@ -318,6 +318,30 @@ lower_layer_writes(nir_shader *nir)
 #endif
 
 #if PAN_ARCH >= 10
+/* There is one viewport, so the only index an application may write is 0: writes go nowhere and a
+ * fragment shader reads 0. */
+static bool
+lower_viewport_index(nir_shader *nir)
+{
+   const bool fs = nir->info.stage == MESA_SHADER_FRAGMENT;
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_before_impl(impl));
+   bool progress = false;
+
+   nir_foreach_variable_with_modes_safe(var, nir, fs ? nir_var_shader_in : nir_var_shader_out) {
+      if (var->data.location != VARYING_SLOT_VIEWPORT)
+         continue;
+      var->data.mode = nir_var_shader_temp;
+      var->data.location = 0;
+      if (fs)
+         nir_store_var(&b, var, nir_imm_int(&b, 0), 1);
+      progress = true;
+   }
+   if (progress)
+      nir_fixup_deref_modes(nir);
+   return nir_progress(progress, impl, nir_metadata_control_flow);
+}
+
 static bool
 mark_all_access_non_uniform(nir_builder *b, nir_instr *instr, void *data)
 {
@@ -509,6 +533,10 @@ panvk_preprocess_nir(struct vk_physical_device *vk_pdev,
       NIR_PASS(_, nir, nir_lower_mediump_vars,
                nir_var_shader_temp | nir_var_function_temp);
    }
+
+#if PAN_ARCH >= 10
+   NIR_PASS(_, nir, lower_viewport_index);
+#endif
 
    /* Ensure to regroup output variables at the same location */
    if (nir->info.stage == MESA_SHADER_FRAGMENT)
