@@ -197,6 +197,7 @@ struct fg_swapchain {
    struct g2_pace pace;
    int64_t pace_watch_ns, pace_report_ns;
    uint32_t pace_reported_id;
+   int64_t pace_in_ns, pace_present_ns;
    struct {
       unsigned count, cuts;
       float gpu_ms, difference, moving;
@@ -524,9 +525,12 @@ fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
       sc->pace_report_ns = now;
    if (now - sc->pace_report_ns >= 10000000000ll) {
       const int64_t waited = p_atomic_xchg(&sc->window_waiting_ns, 0);
+      const unsigned frames = MAX2(p->id - sc->pace_reported_id, 1);
       mesa_logi("panvk pace: frame %u, %u shown late, %u moved later, %u earlier, lead %.1f ms, screen %.1f ms, %u images, "
-                "%.2f ms a frame waiting for them", p->id, p->missed, p->later, p->earlier, p->lead_ns / 1e6,
-                p->refresh_ns / 1e6, sc->image_count, waited / 1e6 / MAX2(p->id - sc->pace_reported_id, 1));
+                "a frame: %.2f ms waiting for them, %.2f here, %.2f presenting", p->id, p->missed, p->later, p->earlier,
+                p->lead_ns / 1e6, p->refresh_ns / 1e6, sc->image_count, waited / 1e6 / frames,
+                sc->pace_in_ns / 1e6 / frames, sc->pace_present_ns / 1e6 / frames);
+      sc->pace_in_ns = sc->pace_present_ns = 0;
       p->missed = p->later = p->earlier = 0;
       sc->pace_report_ns = now;
       sc->pace_reported_id = p->id;
@@ -556,10 +560,21 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
              info->presentMode, info->minImageCount, info->imageUsage, info->flags,
              usable ? "" : overlay ? ", only the overlay" : ", left as it is");
    if (!usable && !overlay) {
-      result = real_CreateSwapchain(device, info, alloc, swapchain);
-      if (result == VK_SUCCESS && fg_pace_rate())
+      if (!fg_pace_rate())
+         return real_CreateSwapchain(device, info, alloc, swapchain);
+      /* Frames stay with the screen about one frame longer. Without spare images the application would get the one that has
+       * just been replaced, and its next submission waits until the screen has let go of that. */
+      VkSwapchainCreateInfoKHR paced = *info;
+      paced.minImageCount += FG_EXTRA_IMAGES;
+      result = real_CreateSwapchain(device, &paced, alloc, swapchain);
+      if (result == VK_SUCCESS) {
          fg_add_paced(device, info->surface, *swapchain);
-      return result;
+         return result;
+      }
+      paced.minImageCount = info->minImageCount;
+      /* The old one is retired by the first try, and a retired one is refused. */
+      paced.oldSwapchain = VK_NULL_HANDLE;
+      return real_CreateSwapchain(device, &paced, alloc, swapchain);
    }
 
    VkSwapchainCreateInfoKHR ours = *info;
@@ -1374,12 +1389,16 @@ fg_QueuePresent(VkQueue queue, const VkPresentInfoKHR *info)
    VkPresentInfoKHR timed = *info;
    if (fg_pace_rate() && !sc->generate && sc->window &&
        !vk_find_struct_const(info->pNext, PRESENT_TIMES_INFO_GOOGLE)) {
+      const int64_t t0 = os_time_get_nano();
       fg_pace(sc, &time);
+      sc->pace_in_ns += os_time_get_nano() - t0;
       timed.pNext = &times;
       info = &timed;
    }
    if (sc->only_paced) {
+      const int64_t t0 = os_time_get_nano();
       result = real_QueuePresent(queue, info);
+      sc->pace_present_ns += os_time_get_nano() - t0;
       if (result < 0)
          fg_retire(sc);
       return result;
