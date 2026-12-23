@@ -2331,7 +2331,10 @@ g2_nir_reads_images(nir_shader *nir)
                continue;
             const char *name =
                nir_intrinsic_infos[nir_instr_as_intrinsic(instr)->intrinsic].name;
-            if (strstr(name, "image"))
+            /* By now sampling may be texs_2d_pan or texc0_pan, and loads from images and texel buffers
+             * load_tex_pan. */
+            if (strstr(name, "image") || strstr(name, "_tex_") || strstr(name, "texel") ||
+                !strncmp(name, "tex", 3))
                return true;
          }
       }
