@@ -1153,27 +1153,31 @@ panvk_per_arch(CmdBindVertexBuffers2)(VkCommandBuffer commandBuffer,
                                         bindingCount, pStrides);
    }
 
+   bool changed = false;
+
    for (uint32_t i = 0; i < bindingCount; i++) {
       VK_FROM_HANDLE(panvk_buffer, buffer, pBuffers[i]);
+      struct panvk_attrib_buf *vb = &cmdbuf->state.gfx.vb.bufs[firstBinding + i];
+      const struct panvk_attrib_buf old = *vb;
 
       if (buffer) {
-         cmdbuf->state.gfx.vb.bufs[firstBinding + i].address =
-            panvk_buffer_gpu_ptr(buffer, pOffsets[i]);
-         cmdbuf->state.gfx.vb.bufs[firstBinding + i].size = panvk_buffer_range(
-            buffer, pOffsets[i], pSizes ? pSizes[i] : VK_WHOLE_SIZE);
+         vb->address = panvk_buffer_gpu_ptr(buffer, pOffsets[i]);
+         vb->size = panvk_buffer_range(buffer, pOffsets[i],
+                                       pSizes ? pSizes[i] : VK_WHOLE_SIZE);
       } else {
          /* A null buffer (nullDescriptor) reads zeros. On Bifrost that is zeroed memory nothing
           * writes rather than address 0, which the attribute fetch would fault on. */
          const struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
-         cmdbuf->state.gfx.vb.bufs[firstBinding + i].address =
-            PAN_ARCH < 9 ? dev->null_descs.zero_addr : 0;
-         cmdbuf->state.gfx.vb.bufs[firstBinding + i].size = 0;
+         vb->address = PAN_ARCH < 9 ? dev->null_descs.zero_addr : 0;
+         vb->size = 0;
       }
+      changed |= vb->address != old.address || vb->size != old.size;
    }
 
    cmdbuf->state.gfx.vb.count =
       MAX2(cmdbuf->state.gfx.vb.count, firstBinding + bindingCount);
-   gfx_state_set_dirty(cmdbuf, VB);
+   if (changed)
+      gfx_state_set_dirty(cmdbuf, VB);
 }
 
 VKAPI_ATTR void VKAPI_CALL

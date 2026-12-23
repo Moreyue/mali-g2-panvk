@@ -1077,8 +1077,11 @@ panvk_per_arch(device_draw_context_cleanup)(struct panvk_device *dev)
 static void
 prepare_vi(struct panvk_cmd_buffer *cmdbuf)
 {
+   /* The strides are looked at too: an instance attribute with stride 0 does not move with the
+    * base instance. */
    if (!dyn_gfx_state_dirty(cmdbuf, VI) &&
-       !dyn_gfx_state_dirty(cmdbuf, VI_BINDINGS_VALID))
+       !dyn_gfx_state_dirty(cmdbuf, VI_BINDINGS_VALID) &&
+       !dyn_gfx_state_dirty(cmdbuf, VI_BINDING_STRIDES))
       return;
 
    const struct vk_dynamic_graphics_state *dyns =
@@ -1182,8 +1185,13 @@ prepare_vs_driver_set(struct panvk_cmd_buffer *cmdbuf, uint32_t repeat_count)
    if (!driver_set.gpu)
       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
 
+   /* The table has room for every attribute; those the shader does not read are left alone. */
+   const uint32_t attribs_read =
+      (panvk_shader_hw_variant(cmdbuf->state.gfx.vs.shader)->info.attributes_read &
+       VERT_BIT_GENERIC_ALL) >> VERT_ATTRIB_GENERIC0;
+
    for (uint32_t r = 0; r < repeat_count; r++) {
-      for (uint32_t i = 0; i < MAX_VS_ATTRIBS; i++) {
+      u_foreach_bit(i, attribs_read) {
          if (vi->attributes_valid & BITFIELD_BIT(i)) {
             emit_vs_attrib(cmdbuf, i, vb_offset,
                            (struct mali_attribute_packed *)(&descs[i]));
@@ -1251,6 +1259,20 @@ vs_desc_dirty(struct panvk_cmd_buffer *cmdbuf)
           gfx_state_dirty(cmdbuf, DESC_STATE);
 }
 
+/* The descriptor sets changed and nothing else did: the vertex attributes and buffers of the last
+ * draw can stay, they only have to be put into the new resource table. */
+static bool
+vs_driver_set_valid(struct panvk_cmd_buffer *cmdbuf)
+{
+   return cmdbuf->state.gfx.vs.desc.driver_set.dev_addr &&
+          !cmdbuf->state.gfx.vs.shader->desc_info.dyn_bufs.count &&
+          !cmdbuf->state.gfx.vi.attribs_changing_on_base_instance &&
+          !dyn_gfx_state_dirty(cmdbuf, VI) &&
+          !dyn_gfx_state_dirty(cmdbuf, VI_BINDINGS_VALID) &&
+          !dyn_gfx_state_dirty(cmdbuf, VI_BINDING_STRIDES) &&
+          !gfx_state_dirty(cmdbuf, VB) && !gfx_state_dirty(cmdbuf, VS);
+}
+
 static VkResult
 prepare_vs_desc(struct panvk_cmd_buffer *cmdbuf,
                 const struct panvk_draw_info *draw)
@@ -1273,7 +1295,9 @@ prepare_vs_desc(struct panvk_cmd_buffer *cmdbuf,
    const uint32_t repeat_count =
       MAX2(cmdbuf->state.gfx.vs.desc_repeat_count, 1);
 
-   VkResult result = prepare_vs_driver_set(cmdbuf, repeat_count);
+   VkResult result = VK_SUCCESS;
+   if (!vs_driver_set_valid(cmdbuf))
+      result = prepare_vs_driver_set(cmdbuf, repeat_count);
    if (result != VK_SUCCESS)
       return result;
 

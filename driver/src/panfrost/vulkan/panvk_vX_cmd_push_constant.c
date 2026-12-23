@@ -62,8 +62,11 @@ prepare_push_uniforms(struct panvk_cmd_buffer *cmdbuf,
             repeat_faus[fau_idx++] = sysvals[w];
       }
 
-      BITSET_FOREACH_SET(w, shader->fau.used_push_consts, MAX_PUSH_CONST_FAUS)
-         repeat_faus[fau_idx++] = push_consts[w];
+      unsigned start, end;
+      BITSET_FOREACH_RANGE(start, end, shader->fau.used_push_consts, MAX_PUSH_CONST_FAUS) {
+         memcpy(&repeat_faus[fau_idx], &push_consts[start], (end - start) * sizeof(uint64_t));
+         fau_idx += end - start;
+      }
       assert(fau_idx <= shader->fau.total_count);
       count = fau_idx;
 

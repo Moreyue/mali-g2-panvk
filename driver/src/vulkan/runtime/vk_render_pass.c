@@ -2761,12 +2761,14 @@ vk_common_CmdBeginRenderPass2(VkCommandBuffer commandBuffer,
       if (!(image_view->usage & VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR))
          assert(util_last_bit(pass_att->view_mask) <= image_view->layer_count);
 
-      *att_state = (struct vk_attachment_state) {
-         .image_view = image_view,
-         .views_loaded = 0,
-      };
+      att_state->image_view = image_view;
+      att_state->views_loaded = 0;
+      memset(&att_state->clear_value, 0, sizeof(att_state->clear_value));
 
-      for (uint32_t v = 0; v < MESA_VK_MAX_MULTIVIEW_VIEW_COUNT; v++) {
+      /* Only the views some subpass renders to are ever looked at, and
+       * without multiview that is just the first one.
+       */
+      for (uint32_t v = 0; v < util_last_bit(pass->view_mask); v++) {
          att_state->views[v] = (struct vk_attachment_view_state) {
             .layout = pass_att->initial_layout,
             .stencil_layout = pass_att->initial_stencil_layout,
