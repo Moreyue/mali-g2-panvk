@@ -1779,7 +1779,7 @@ g2_mem_image_add(struct panvk_g2_mem_info *m, uint32_t set_layout_count,
 /* Which buffers the shader reads and writes, before descriptors and memory derefs are lowered.
  * Every buffer it has an index of counts as read. A store whose buffer can't be told writes all
  * the storage buffers the shader has. Image stores and texel buffers count as unknown. Textures
- * are only listed for vertex and fragment shaders (the latter only for diagnostics). */
+ * are only listed for vertex and fragment shaders. */
 static void
 g2_collect_mem_uses(nir_shader *nir, uint32_t set_layout_count,
                     struct vk_descriptor_set_layout *const *set_layouts,

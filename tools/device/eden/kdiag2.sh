@@ -1,6 +1,6 @@
 # Kirby diagnostics run from the save: trace file in Eden's external dir, Continue, stand 40 s, copy the trace.
 # The FAU promotion lines of the shaders compiled while loading go to <label>-load.log.
-# usage: [PIN=1: GPU at 1593.6 MHz] sh kdiag2.sh <label> [prop=value | cfg.<key>=value ...] (props under debug.mesa.panvk.; cfg: a
+# usage: [PIN=1: GPU at 1593.6 MHz] [STEPS="edenpad.sh steps", standing for 30 s if not set] sh kdiag2.sh <label> [prop=value | cfg.<key>=value ...] (props under debug.mesa.panvk.; cfg: a
 #   line of Eden's config.ini for this run). g2.pass.prof=1: GPU time of every pass, read with tools/analysis/pprof.py
 R=/data/local/tmp/mali-g2; P=com.miHoYo.Yuanshen.nightly; F=/storage/emulated/0/Android/data/$P/files; C=$R/sgtotk/krun; mkdir -p $C; cd $R
 [ $(sh touched.sh) -ge 60 ] || { echo touched; exit 4; }
@@ -23,6 +23,6 @@ echo "#### $l $(date +%T) props: $(getprop | grep -E 'debug.mesa.*\[[^]]' | tr '
 sh edenrun.sh $l kirby-forgotten-land.nsp 45 | tail -1
 sh edenpad.sh A wait:25 > /dev/null
 grep -E 'ubopush|bdapush|image ' $L > $C/$l-load.log; : > $L
-sh edenplay.sh $l-still wait:30 | grep -E 'averageFPS|clock|faults'
+sh edenplay.sh $l-still ${STEPS:-wait:30} | grep -E 'averageFPS|clock|faults'
 cp $L $C/$l-ev.log; : > $L
 grep -E 'recstat (waitwhy|vttrack|cftrack|merge)|irdstat|bufwstat' $C/$l-ev.log | tail -12 | cut -c1-900
