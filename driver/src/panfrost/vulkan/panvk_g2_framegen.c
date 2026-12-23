@@ -542,13 +542,13 @@ fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
       const int64_t waited = p_atomic_xchg(&sc->window_waiting_ns, 0);
       const unsigned frames = MAX2(p->id - sc->pace_reported_id, 1);
       mesa_logi("panvk pace: frame %u, %u shown late, %u moved later, %u earlier, lead %.1f ms, screen %.1f ms, %u images, "
-                "a frame: %.2f ms waiting for them, %.2f here, %.2f presenting, %.2f in %.2f waits for fences, %.2f frames/s, %u placed", p->id, p->missed, p->later, p->earlier,
+                "a frame: %.2f ms waiting for them, %.2f here, %.2f presenting, %.2f in %.2f waits for fences, %.2f frames/s, %u placed, left alone again %u times", p->id, p->missed, p->later, p->earlier,
                 p->lead_ns / 1e6, p->refresh_ns / 1e6, sc->image_count, waited / 1e6 / frames,
                 sc->pace_in_ns / 1e6 / frames, sc->pace_present_ns / 1e6 / frames,
                 p_atomic_xchg(&panvk_g2_foreign_wait_ns, 0) / 1e6 / frames,
-                (double)p_atomic_xchg(&panvk_g2_foreign_waits, 0) / frames, frames * 1e9 / (now - sc->pace_report_ns), p->placed);
+                (double)p_atomic_xchg(&panvk_g2_foreign_waits, 0) / frames, frames * 1e9 / (now - sc->pace_report_ns), p->placed, p->left);
       sc->pace_in_ns = sc->pace_present_ns = 0;
-      p->placed = p->missed = p->later = p->earlier = 0;
+      p->placed = p->missed = p->later = p->earlier = p->left = 0;
       sc->pace_report_ns = now;
       sc->pace_reported_id = p->id;
    }

@@ -17,8 +17,12 @@
  * or was never needed for some seconds, is given back.
  *
  * Nothing is known about the application. Its rate is measured, and its frames are left alone until some come too short on
- * screen: only those can be evened out. They are also left alone with one refresh a frame, at a rate that does not fit the
+ * screen: only those can be evened out. The short ones after a frame that took two refreshes more do not count: there the
+ * application stopped for a moment and catches up, which this does not mend. They are also left alone with one refresh a frame, at a rate that does not fit the
  * screen, and with few images: a frame that waits keeps its image, and an application without a free one stands still.
+ *
+ * A frame that waits is also seen later. Many applications are even by themselves except while their presents drift past the
+ * time the compositor looks: when that is over the frames come out sooner again, a refresh at a time, and are left alone.
  *
  * Nothing in here waits; the caller hands the time to the window. All times in ns on one clock. Also built into
  * tools/analysis/pacesim.c. */
@@ -29,6 +33,10 @@
 #define G2_PACE_CALM_FRAMES 600
 #define G2_PACE_RESTART_NS  100000000ll
 #define G2_PACE_ROOM_NS     17000000ll
+#define G2_PACE_MARGIN_NS   1700000ll
+#define G2_PACE_AWAY_BLOCKS 2
+#define G2_PACE_AWAY_MOST   64
+#define G2_PACE_AGAIN_NS    60000000000ll
 
 struct g2_pace {
    /* The rate asked for, 0 to find it out. */
@@ -39,6 +47,17 @@ struct g2_pace {
    int64_t interval_ns;
    int64_t block_ns, last_present_ns;
    unsigned block_frames, block_short;
+   /* Refreshes the application still has to catch up with after it stopped for a moment. */
+   int64_t behind;
+   /* From the present to the time at which the compositor takes a frame that is left alone, for a fast and a slow screen: the
+    * least from present to screen among frames that came out short. 0 for not known. */
+   int64_t alone_ns[2];
+   int64_t block_least_ns;
+   int64_t presented_ns[G2_PACE_FRAMES];
+   /* Frames of this block that would have been near that time, blocks in a row with hardly any, and how many it takes. */
+   unsigned block_near, away, away_wanted;
+   bool leaving;
+   int64_t left_ns;
    /* Uneven frames were seen at this rate. */
    bool wanted;
    /* What a frame is to take, a whole number of refreshes. 0: nothing to do on this screen, or not known yet. */
@@ -57,8 +76,8 @@ struct g2_pace {
    uint32_t id, raised_id, shown_id;
    int64_t shown_ns;
    int64_t planned[G2_PACE_FRAMES];
-   /* For the log: frames placed, shown later than planned, moves to a later and to an earlier refresh. */
-   unsigned placed, missed, later, earlier;
+   /* For the log: frames placed, shown later than planned, moves to a later and to an earlier refresh, times left alone again. */
+   unsigned placed, missed, later, earlier, left;
 };
 
 static inline void
@@ -98,7 +117,7 @@ g2_pace_choose(struct g2_pace *p)
          p->lead_ns = p->hold_ns - p->room_ns;
    }
    if (!fits)
-      p->wanted = false;
+      p->wanted = p->leaving = false;
    if (frame == p->frame_ns)
       return;
    p->frame_ns = frame;
@@ -123,6 +142,10 @@ g2_pace_set_refresh(struct g2_pace *p, int64_t refresh_ns)
    p->grid_ns = p->shown_ns = 0;
    p->planned_ns = 0;
    p->block_short = 0;
+   p->behind = 0;
+   p->block_least_ns = INT64_MAX;
+   p->block_near = p->away = 0;
+   p->leaving = false;
    if (!refresh_ns) {
       p->frame_ns = 0;
       return;
@@ -148,6 +171,37 @@ g2_pace_refresh_from(const struct g2_pace *p, int64_t time)
    return past == 0 ? time : past > 0 ? time + p->refresh_ns - past : time - past;
 }
 
+static inline int64_t *
+g2_pace_alone(struct g2_pace *p)
+{
+   return &p->alone_ns[p->refresh_ns > 12000000];
+}
+
+/* At the end of a block of frames: is the application to be helped, or can it be left alone again? */
+static inline void
+g2_pace_decide(struct g2_pace *p, int64_t now)
+{
+   if (!p->wanted) {
+      if (p->block_short < G2_PACE_SHORT)
+         return;
+      p->wanted = true;
+      p->away = 0;
+      if (p->block_least_ns != INT64_MAX)
+         *g2_pace_alone(p) = p->block_least_ns;
+      /* Left too early: wait longer the next time. */
+      if (!p->away_wanted || now - p->left_ns > G2_PACE_AGAIN_NS)
+         p->away_wanted = G2_PACE_AWAY_BLOCKS;
+      else if (p->away_wanted < G2_PACE_AWAY_MOST)
+         p->away_wanted *= 2;
+      return;
+   }
+   /* With a rate asked for it stays on. */
+   if (p->rate || !p->frame_ns || !*g2_pace_alone(p))
+      return;
+   p->away = p->block_near < G2_PACE_SHORT ? p->away + 1 : 0;
+   p->leaving = p->away >= p->away_wanted;
+}
+
 static inline void
 g2_pace_measure(struct g2_pace *p, int64_t now)
 {
@@ -155,7 +209,7 @@ g2_pace_measure(struct g2_pace *p, int64_t now)
    const bool first = !p->last_present_ns;
    p->last_present_ns = now;
    if (first || interval > G2_PACE_RESTART_NS) {
-      p->block_frames = p->block_short = 0;
+      p->block_frames = p->block_short = p->block_near = 0;
       p->block_ns = 0;
       return;
    }
@@ -163,10 +217,11 @@ g2_pace_measure(struct g2_pace *p, int64_t now)
    if (++p->block_frames < G2_PACE_BLOCK)
       return;
    p->interval_ns = p->block_ns / p->block_frames;
-   if (p->block_short >= G2_PACE_SHORT)
-      p->wanted = true;
-   p->block_frames = p->block_short = 0;
+   g2_pace_decide(p, now);
+   p->block_frames = p->block_short = p->block_near = 0;
    p->block_ns = 0;
+   p->block_least_ns = INT64_MAX;
+   p->behind = 0;
    if (p->refresh_ns)
       g2_pace_choose(p);
 }
@@ -177,13 +232,38 @@ g2_pace_present(struct g2_pace *p, int64_t now)
 {
    p->id++;
    p->planned[p->id % G2_PACE_FRAMES] = 0;
+   p->presented_ns[p->id % G2_PACE_FRAMES] = now;
    g2_pace_measure(p, now);
    /* Without a refresh seen there is no saying when the next one is. */
    if (!p->frame_ns || !p->grid_ns)
       return 0;
 
-   const int64_t soonest = g2_pace_refresh_from(p, now + p->lead_ns);
    int64_t next = g2_pace_refresh_from(p, p->planned_ns + p->frame_ns - p->refresh_ns / 2);
+   const int64_t alone = g2_pace_refresh_from(p, now + *g2_pace_alone(p));
+   if (*g2_pace_alone(p)) {
+      const int64_t left = alone - (now + *g2_pace_alone(p));
+      if (left < G2_PACE_MARGIN_NS || left > p->refresh_ns - G2_PACE_MARGIN_NS)
+         p->block_near++;
+   }
+   if (p->leaving && p->planned_ns) {
+      /* Every few frames a refresh sooner, so that none is dropped, until it is as if left alone. */
+      if (next <= alone + p->refresh_ns / 2) {
+         p->wanted = p->leaving = false;
+         p->left_ns = now;
+         p->frame_ns = p->planned_ns = 0;
+         p->shown_ns = 0;
+         p->left++;
+         return 0;
+      }
+      if (p->id % 8 == 0)
+         next -= p->refresh_ns;
+      p->placed++;
+      p->planned_ns = next;
+      p->planned[p->id % G2_PACE_FRAMES] = next;
+      return next - p->refresh_ns / 2;
+   }
+
+   const int64_t soonest = g2_pace_refresh_from(p, now + p->lead_ns);
    if (!p->planned_ns || soonest - next > G2_PACE_RESTART_NS) {
       next = soonest;
       g2_pace_calm(p);
@@ -219,9 +299,16 @@ g2_pace_shown(struct g2_pace *p, uint32_t id, int64_t time)
    if (time <= 0 || !p->refresh_ns)
       return;
    const int64_t planned = p->id - id < G2_PACE_FRAMES ? p->planned[id % G2_PACE_FRAMES] : 0;
+   if (!planned && p->id - id < G2_PACE_FRAMES && time - p->presented_ns[id % G2_PACE_FRAMES] < p->block_least_ns)
+      p->block_least_ns = time - p->presented_ns[id % G2_PACE_FRAMES];
    if (!planned && p->shown_ns && id == p->shown_id + 1 && p->interval_ns) {
       const int64_t r = p->refresh_ns;
-      if ((time - p->shown_ns + r / 2) / r < (p->interval_ns + r / 2) / r)
+      const int64_t over = (time - p->shown_ns + r / 2) / r - (p->interval_ns + r / 2) / r;
+      if (over >= 2)
+         p->behind = over;
+      else if (over < 0 && p->behind > 0)
+         p->behind += over;
+      else if (over < 0)
          p->block_short++;
    }
    p->grid_ns = p->shown_ns = time;
