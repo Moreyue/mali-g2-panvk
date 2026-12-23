@@ -20,7 +20,9 @@
 static pthread_once_t trace_once = PTHREAD_ONCE_INIT;
 static int trace_fd = -1;
 static int trace_file_fd = -1;
-static atomic_size_t trace_file_bytes;
+/* Written by the lines of single events, and by everything else that is not a statistic: shaders
+ * compiled while a game loads must not use up what there is for the events. */
+static atomic_size_t trace_file_bytes[2];
 static long long trace_start_s;
 static long long trace_after_s;
 bool panvk_g2_diagnostics;
@@ -43,7 +45,6 @@ init_trace(void)
    if (!panvk_g2_diagnostics || !debug_get_bool_option("PANVK_G2_TRACE", true))
       return;
 
-   trace_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
    const char *path = debug_get_option(
       "PANVK_G2_TRACE_FILE",
       "/storage/emulated/0/Download/panvk-g2-driver-events.log");
@@ -56,10 +57,13 @@ init_trace(void)
          close(trace_file_fd);
          trace_file_fd = -1;
       } else {
-         atomic_store_explicit(&trace_file_bytes, statbuf.st_size,
-                               memory_order_relaxed);
+         atomic_store_explicit(&trace_file_bytes[0], statbuf.st_size, memory_order_relaxed);
+         atomic_store_explicit(&trace_file_bytes[1], statbuf.st_size, memory_order_relaxed);
       }
    }
+   /* A system call for every line: only without a file. */
+   if (trace_file_fd < 0)
+      trace_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 
    /* Per-event lines only after this many seconds, so a capped log holds the
     * scene being measured rather than loading. Statistics lines always go. */
@@ -81,15 +85,30 @@ panvk_g2_trace(const char *format, ...)
 
    struct timespec now;
    clock_gettime(CLOCK_MONOTONIC, &now);
-   if (trace_after_s && now.tv_sec - trace_start_s < trace_after_s &&
-       strncmp(format, "submitstat", 10) && strncmp(format, "recstat", 7) &&
-       strncmp(format, "irdstat", 7) && strncmp(format, "bdapush", 7) &&
-       strncmp(format, "bufwstat", 8) && strncmp(format, "ubopush", 7) &&
-       strncmp(format, "dvsstat", 7) && strncmp(format, "acqstat", 7) &&
-       strncmp(format, "sbwstat", 7) && strncmp(format, "earlyzs", 7) &&
-       strncmp(format, "latstat", 7) && strncmp(format, "gapstat", 7) &&
-       strncmp(format, "pprof", 5) &&
-       strncmp(format, "shader ready", 12) && strncmp(format, "image ", 6))
+   static const char *const not_events[] = {
+      "submitstat", "recstat", "irdstat", "bdapush", "bufwstat", "ubopush", "dvsstat", "acqstat",
+      "sbwstat", "earlyzs", "latstat", "gapstat", "pprof", "shader ready", "image ",
+   };
+   bool event = true;
+   for (unsigned i = 0; i < ARRAY_SIZE(not_events) && event; i++)
+      event = strncmp(format, not_events[i], strlen(not_events[i])) != 0;
+   if (event && trace_after_s && now.tv_sec - trace_start_s < trace_after_s)
+      goto out;
+   /* Periodic statistics lines are few and must survive a log already full of per-pass lines; so
+    * must the sampled trackhit / trackfsw lines and the image lines (at most 20000 per process). */
+   const bool is_stat = strncmp(format, "submitstat", 10) == 0 ||
+                        strncmp(format, "recstat", 7) == 0 ||
+                        strncmp(format, "irdstat", 7) == 0 ||
+                        strncmp(format, "bufwstat", 8) == 0 ||
+                        strncmp(format, "dvsstat", 7) == 0 ||
+                        strncmp(format, "acqstat", 7) == 0 ||
+                        strncmp(format, "gapstat", 7) == 0 ||
+                        strncmp(format, "track", 5) == 0 ||
+                        strncmp(format, "pprof ", 6) == 0 ||
+                        strncmp(format, "image ", 6) == 0;
+   /* Writing thousands of lines a frame costs most of the frame rate: stop with the file full. */
+   if (trace_fd < 0 && !is_stat &&
+       atomic_load_explicit(&trace_file_bytes[event], memory_order_relaxed) >= 8388608)
       goto out;
    char message[1024];
    int prefix = snprintf(message, sizeof(message),
@@ -112,21 +131,9 @@ panvk_g2_trace(const char *format, ...)
    if (trace_fd >= 0)
       sendto(trace_fd, message, length, MSG_DONTWAIT,
              (const struct sockaddr *)&destination, sizeof(destination));
-   /* Periodic statistics lines are few and must survive a log already full of per-pass lines; so
-    * must the sampled trackhit / trackfsw lines and the image lines (at most 20000 per process). */
-   const bool is_stat = strncmp(format, "submitstat", 10) == 0 ||
-                        strncmp(format, "recstat", 7) == 0 ||
-                        strncmp(format, "irdstat", 7) == 0 ||
-                        strncmp(format, "bufwstat", 8) == 0 ||
-                        strncmp(format, "dvsstat", 7) == 0 ||
-                        strncmp(format, "acqstat", 7) == 0 ||
-                        strncmp(format, "gapstat", 7) == 0 ||
-                        strncmp(format, "track", 5) == 0 ||
-                        strncmp(format, "pprof ", 6) == 0 ||
-                        strncmp(format, "image ", 6) == 0;
    if (trace_file_fd >= 0 &&
-       (atomic_fetch_add_explicit(&trace_file_bytes, length + 1,
-                                  memory_order_relaxed) < 8388608 || is_stat)) {
+       (is_stat || atomic_fetch_add_explicit(&trace_file_bytes[event], length + 1,
+                                             memory_order_relaxed) < 8388608)) {
       const struct iovec lines[] = {
          {.iov_base = message, .iov_len = length},
          {.iov_base = "\n", .iov_len = 1},
