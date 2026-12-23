@@ -189,6 +189,13 @@ vk_cmd_queue_init(struct vk_cmd_queue *queue)
 static inline void
 vk_cmd_queue_reset(struct vk_cmd_queue *queue)
 {
+   /* A driver may give a command buffer a queue for the case that it is needed: as long as nothing is put in, giving the
+    * memory back and getting it again for every recording is only work.
+    */
+   if (list_is_empty(&queue->cmds) && !queue->pipeline_layouts.size &&
+       !queue->update_templates.size && !queue->set_layouts.size)
+      return;
+
    vk_free_queue(queue);
    vk_cmd_queue_init(queue);
 }
