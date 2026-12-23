@@ -196,6 +196,7 @@ struct fg_swapchain {
    bool only_paced;
    struct g2_pace pace;
    int64_t pace_watch_ns, pace_report_ns;
+   uint32_t pace_reported_id;
    struct {
       unsigned count, cuts;
       float gpu_ms, difference, moving;
@@ -473,6 +474,8 @@ fg_add_paced(VkDevice device, VkSurfaceKHR surface, VkSwapchainKHR swapchain)
       .spare = UINT32_MAX,
       .previous = UINT32_MAX,
    };
+   if (real_GetSwapchainImages(device, swapchain, &sc.image_count, NULL) != VK_SUCCESS || sc.image_count > FG_MAX_IMAGES)
+      return;
    pthread_mutex_lock(&fg.lock);
    for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++)
       if (fg.surfaces[i].surface == surface)
@@ -520,10 +523,13 @@ fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
    if (!sc->pace_report_ns)
       sc->pace_report_ns = now;
    if (now - sc->pace_report_ns >= 10000000000ll) {
-      mesa_logi("panvk pace: frame %u, %u shown late, %u moved later, %u earlier, %.1f ms from present to screen", p->id,
-                p->missed, p->later, p->earlier, p->lead_ns / 1e6);
+      const int64_t waited = p_atomic_xchg(&sc->window_waiting_ns, 0);
+      mesa_logi("panvk pace: frame %u, %u shown late, %u moved later, %u earlier, lead %.1f ms, screen %.1f ms, %u images, "
+                "%.2f ms a frame waiting for them", p->id, p->missed, p->later, p->earlier, p->lead_ns / 1e6,
+                p->refresh_ns / 1e6, sc->image_count, waited / 1e6 / MAX2(p->id - sc->pace_reported_id, 1));
       p->missed = p->later = p->earlier = 0;
       sc->pace_report_ns = now;
+      sc->pace_reported_id = p->id;
    }
 }
 
