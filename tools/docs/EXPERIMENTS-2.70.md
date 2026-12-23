@@ -810,4 +810,4 @@ Policy marker: biblioklept
     - **给录制线程换核没用**（chain seq525，exp386，`CAP=1968000 CAP8=2044800`，走动，各 2 分钟，每分钟的 `averageFPS`）：不绑 59.67、59.52（`cpu4–7` 88%，`cpu0–3` 7%）；绑到 `cpu8–9` 55.60、56.25，因为系统调频不给这两个核升频，忙着也只有约 1.12 GHz；限在 `cpu4–9` 59.60、59.22（`cpu8–9` 0%）。
     - **PGO 让录制线程少用约 9% 的 CPU**（chain seq523，`CAP=1968000`，站立，`VulkanWorker` 占一个核的比例）：exp385 60%、59%，exp386（同一份代码加 PGO，提交 `0a8172a`）55%、53%、54%。
     - **按 Vulkan 命令分的录制开销**（`CG=1 kprof.sh` 加 `cpuprof_calls.py`，exp386，占 `VulkanWorker`）：`vkCmdDrawIndexed` 39%（push 常量 4.1、顶点描述符表 2.8、地址追踪约 11），流水线绑定 7.1%，`vkCmdBeginRenderPass2` 6.4%，`vkCmdPushDescriptorSetWithTemplate` 6.3%，屏障约 8%，`vkCmdCopyBuffer` 5.2%，提交 3.2%，`vkEndCommandBuffer` 2.8%（刷缓存），Eden 自己的代码 4.8%。
-    - Eden 的 `GPU` 线程有 31% 的时间在内核里，一半是 `mprotect`（它的内存追踪），一半是 futex；驱动只占不到 1%，这里没有驱动能省的。
+    - Eden 的 `GPU` 线程有 31% 的时间在内核里，一半是 `mprotect`（它的内存追踪），一半是经 libc 的 `syscall()` 进去的（多半是 futex，没有核实）；驱动只占不到 1%，这里没有驱动能省的。
