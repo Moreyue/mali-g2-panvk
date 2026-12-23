@@ -119,6 +119,7 @@ g2_unlist_view(struct panvk_device *dev, struct panvk_image_view *view)
       if (view->g2_mem.key[k])
          _mesa_hash_table_u64_remove(dev->g2_views.ht, view->g2_mem.key[k]);
    }
+   p_atomic_inc(&dev->g2_views.gen);
    simple_mtx_unlock(&dev->g2_views.lock);
 }
 #endif

@@ -160,6 +160,8 @@ struct panvk_device {
    struct {
       simple_mtx_t lock;
       struct hash_table_u64 *ht;
+      /* Changes when a view goes away: panvk_g2_view_cache copies are not used after that. */
+      uint32_t gen;
    } g2_views;
    /* PANVK_G2_VT_TRACK: the address ranges of the buffers alive now, [0] those a draw can read, [1] those a
     * shader may reach through a device address. Sorted by start; top is the largest end so far.

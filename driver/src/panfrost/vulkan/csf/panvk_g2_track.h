@@ -50,8 +50,17 @@ g2_ranges_add(struct g2_ranges *r, uint64_t lo, uint64_t hi)
       return;
 
    uint8_t *hint = &r->hint[((lo >> 20) ^ (lo >> 24) ^ (lo >> 28)) % ARRAY_SIZE(r->hint)];
-   if (*hint < r->count && lo >= r->r[*hint].lo && hi <= r->r[*hint].hi)
-      return;
+   const uint32_t h = *hint;
+   if (h < r->count && lo >= r->r[h].lo && lo <= r->r[h].hi) {
+      if (hi <= r->r[h].hi)
+         return;
+      /* The next piece of the same buffer. */
+      if (h + 1 == r->count || hi < r->r[h + 1].lo) {
+         r->r[h].hi = hi;
+         r->buf_gen[0] = r->buf_gen[1] = 0;
+         return;
+      }
+   }
 
    uint32_t k = g2_ranges_find(r, lo);
    if (k < r->count && r->r[k].lo <= hi) {
@@ -120,8 +129,18 @@ g2_ranges_merge(struct g2_ranges *dst, const struct g2_ranges *src)
       dst->buf_gen[0] = dst->buf_gen[1] = 0;
       return;
    }
-   for (uint32_t k = 0; k < src->count; k++)
-      g2_ranges_add(dst, src->r[k].lo, src->r[k].hi);
+   /* Both are sorted, and dst mostly covers src already. */
+   for (uint32_t s = 0, k = 0; s < src->count; s++) {
+      const uint64_t lo = src->r[s].lo, hi = src->r[s].hi;
+
+      while (k < dst->count && dst->r[k].hi < hi)
+         k++;
+      if (k < dst->count && dst->r[k].lo <= lo)
+         continue;
+      g2_ranges_add(dst, lo, hi);
+      while (k && (k > dst->count || dst->r[k - 1].hi >= hi))
+         k--;
+   }
 }
 
 static inline void
@@ -261,51 +280,84 @@ g2_track_shader_hits(struct panvk_device *dev, struct g2_ranges *w, const struct
    return 0;
 }
 
-/* The view behind texture k of a vertex shader, NULL when not known. Holds g2_views.lock. */
-static inline const struct panvk_image_view *
-g2_track_view(struct panvk_device *dev, const struct panvk_descriptor_state *ds,
-              const struct panvk_g2_mem_info *m, uint32_t k)
+/* The memory of the image behind texture k of a shader. False: not known. Call
+ * g2_track_views_begin() first. */
+static inline bool
+g2_track_view(struct panvk_device *dev, struct panvk_g2_view_cache *vc,
+              const struct panvk_descriptor_state *ds, const struct panvk_g2_mem_info *m,
+              uint32_t k, uint64_t *lo, uint64_t *hi)
 {
    const struct panvk_descriptor_set *set =
       m->img[k].set < MAX_SETS ? ds->sets[m->img[k].set] : NULL;
 
    if (!set || !set->descs.host || m->img[k].index >= set->desc_count)
-      return NULL;
+      return false;
 
    struct mali_texture_packed packed;
    memcpy(&packed, (const uint8_t *)set->descs.host +
                       (size_t)m->img[k].index * PANVK_DESCRIPTOR_SIZE, sizeof(packed));
    pan_unpack(&packed, TEXTURE, desc);
-   if (desc.type != MALI_DESCRIPTOR_TYPE_TEXTURE)
-      return NULL;
-   return _mesa_hash_table_u64_search(dev->g2_views.ht, desc.surfaces);
+   if (desc.type != MALI_DESCRIPTOR_TYPE_TEXTURE || !desc.surfaces)
+      return false;
+
+   const uint64_t key = desc.surfaces;
+   __typeof__(vc->e[0]) *e = &vc->e[((key >> 6) ^ (key >> 12)) % ARRAY_SIZE(vc->e)];
+   if (e->key != key) {
+      simple_mtx_lock(&dev->g2_views.lock);
+      const struct panvk_image_view *view = _mesa_hash_table_u64_search(dev->g2_views.ht, key);
+      if (view) {
+         e->key = key;
+         e->lo = view->g2_mem.lo;
+         e->hi = view->g2_mem.hi;
+      }
+      simple_mtx_unlock(&dev->g2_views.lock);
+      if (!view)
+         return false;
+   }
+   *lo = e->lo;
+   *hi = e->hi;
+   return true;
 }
 
-/* Whether a texture of a vertex shader lies in w. Anything not known counts as a hit. */
+/* Forgets the cached views when one has gone away since. A view a draw may use was made before the
+ * draw is recorded and lives until after that, so looking once per draw is enough. */
+static inline void
+g2_track_views_begin(struct panvk_device *dev, struct panvk_g2_view_cache *vc)
+{
+   const uint32_t gen = p_atomic_read(&dev->g2_views.gen);
+
+   if (vc->gen != gen) {
+      memset(vc->e, 0, sizeof(vc->e));
+      vc->gen = gen;
+   }
+}
+
+/* Whether a texture of a shader lies in w. Anything not known counts as a hit. */
 static inline bool
-g2_track_image_hits(struct panvk_device *dev, const struct g2_ranges *w,
-                    const struct panvk_descriptor_state *ds, const struct panvk_g2_mem_info *m)
+g2_track_image_hits(struct panvk_device *dev, struct panvk_g2_view_cache *vc,
+                    const struct g2_ranges *w, const struct panvk_descriptor_state *ds,
+                    const struct panvk_g2_mem_info *m)
 {
    if (g2_ranges_empty(w))
       return false;
    if (!m->valid || m->img_unknown || !dev->g2_views.ht)
       return true;
 
-   bool hit = false;
-   simple_mtx_lock(&dev->g2_views.lock);
-   for (uint32_t k = 0; k < m->img_count && !hit; k++) {
-      const struct panvk_image_view *view = g2_track_view(dev, ds, m, k);
+   g2_track_views_begin(dev, vc);
+   for (uint32_t k = 0; k < m->img_count; k++) {
+      uint64_t lo, hi;
 
-      hit = !view || g2_ranges_hit(w, view->g2_mem.lo, view->g2_mem.hi);
+      if (!g2_track_view(dev, vc, ds, m, k, &lo, &hi) || g2_ranges_hit(w, lo, hi))
+         return true;
    }
-   simple_mtx_unlock(&dev->g2_views.lock);
-   return hit;
+   return false;
 }
 
 /* Which of the two range sets a texture of a shader lies in, bit 0 and bit 1; both when not known. */
 static inline uint8_t
-g2_track_image_hits2(struct panvk_device *dev, const struct g2_ranges w[2],
-                     const struct panvk_descriptor_state *ds, const struct panvk_g2_mem_info *m)
+g2_track_image_hits2(struct panvk_device *dev, struct panvk_g2_view_cache *vc,
+                     const struct g2_ranges w[2], const struct panvk_descriptor_state *ds,
+                     const struct panvk_g2_mem_info *m)
 {
    const uint8_t want = (g2_ranges_empty(&w[0]) ? 0 : 1) | (g2_ranges_empty(&w[1]) ? 0 : 2);
 
@@ -315,24 +367,24 @@ g2_track_image_hits2(struct panvk_device *dev, const struct g2_ranges w[2],
       return want;
 
    uint8_t hit = 0;
-   simple_mtx_lock(&dev->g2_views.lock);
+   g2_track_views_begin(dev, vc);
    for (uint32_t k = 0; k < m->img_count && hit != want; k++) {
-      const struct panvk_image_view *view = g2_track_view(dev, ds, m, k);
+      uint64_t lo, hi;
 
+      if (!g2_track_view(dev, vc, ds, m, k, &lo, &hi))
+         return want;
       for (unsigned i = 0; i < 2; i++) {
-         if ((want & BITFIELD_BIT(i)) &&
-             (!view || g2_ranges_hit(&w[i], view->g2_mem.lo, view->g2_mem.hi)))
+         if ((want & BITFIELD_BIT(i)) && g2_ranges_hit(&w[i], lo, hi))
             hit |= BITFIELD_BIT(i);
       }
    }
-   simple_mtx_unlock(&dev->g2_views.lock);
    return hit;
 }
 
 /* Bit 6: what the vertex shader of a draw touches although the vertex/tiler subqueue has not
  * waited for everything before this command buffer yet. Buffers it reads are not listed. */
 static inline void
-g2_track_early(struct panvk_device *dev, struct g2_track *t,
+g2_track_early(struct panvk_device *dev, struct panvk_g2_view_cache *vc, struct g2_track *t,
                const struct panvk_descriptor_state *ds, const struct panvk_g2_mem_info *m,
                bool reads_images)
 {
@@ -350,16 +402,15 @@ g2_track_early(struct panvk_device *dev, struct g2_track *t,
       return;
    }
 
-   simple_mtx_lock(&dev->g2_views.lock);
+   g2_track_views_begin(dev, vc);
    for (uint32_t k = 0; k < m->img_count; k++) {
-      const struct panvk_image_view *view = g2_track_view(dev, ds, m, k);
+      uint64_t lo, hi;
 
-      if (view)
-         g2_ranges_add(&t->early_img, view->g2_mem.lo, view->g2_mem.hi);
+      if (g2_track_view(dev, vc, ds, m, k, &lo, &hi))
+         g2_ranges_add(&t->early_img, lo, hi);
       else
          t->early_img.all = true;
    }
-   simple_mtx_unlock(&dev->g2_views.lock);
 }
 
 /* The vertex/tiler subqueue waited for everything the barriers so far ask of it. */

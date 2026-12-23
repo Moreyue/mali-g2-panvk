@@ -661,6 +661,16 @@ struct g2_track {
    struct g2_ranges vr[2];
 };
 
+/* What panvk_device::g2_views last said about the textures of draws, by the address of their
+ * surfaces: no lock and no hash table for those that come back draw after draw. Kept when the
+ * command buffer is reset, valid as long as gen is the table's. */
+struct panvk_g2_view_cache {
+   uint32_t gen;
+   struct {
+      uint64_t key, lo, hi;
+   } e[64];
+};
+
 struct panvk_cmd_buffer {
    struct vk_command_buffer vk;
    VkCommandBufferUsageFlags flags;
@@ -669,6 +679,7 @@ struct panvk_cmd_buffer {
    struct panvk_pool tls_pool;
    struct panvk_wls_cache wls;
    struct list_head push_sets;
+   struct panvk_g2_view_cache g2_view_cache;
 
    struct {
       struct u_trace uts[PANVK_SUBQUEUE_COUNT];
