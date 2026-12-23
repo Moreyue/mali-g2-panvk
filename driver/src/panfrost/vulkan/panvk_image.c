@@ -928,7 +928,7 @@ panvk_image_get_sparse_size(const struct panvk_image *image)
  * application that writes its descriptors while it records the commands that use them, in the order
  * the commands execute, as those do: descriptors written before that keep the compressed image. 3: 2
  * for those only, by engine name. 1: MEASUREMENT ONLY, storage writes to the compressed images are
- * dropped. 0: off.
+ * dropped. 0: off. The uncompressed form only gets memory when it is needed.
  * The thread that writes a descriptor has to be the one that records: with 2 there is no recording
  * thread (panvk_g2_rec_init()). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_afbc_storage, "PANVK_G2_AFBC_STORAGE", 3)
@@ -988,20 +988,79 @@ panvk_g2_plain_thread(void)
    return &self;
 }
 
-/* A storage descriptor is being written for the image. */
-void
+/* What images were stored to: an application that stores to one is likely to make more like it, and
+ * those need not be compressed first. Two kinds in the same place only cost the compression, or the
+ * copy. Only with 3: 2 converts every image, for tests. */
+static uint64_t
+g2_plain_kind(const struct panvk_image *image)
+{
+   return (uint64_t)image->vk.extent.width << 48 | (uint64_t)image->vk.extent.height << 32 |
+          image->vk.format;
+}
+
+static uint64_t *
+g2_plain_seen(struct panvk_device *dev, const struct panvk_image *image)
+{
+   return &dev->g2_plain.seen[(g2_plain_kind(image) * 0x9e3779b97f4a7c15ull) >> 58];
+}
+
+static bool
+g2_plain_likely(struct panvk_device *dev, const struct panvk_image *image)
+{
+   return debug_get_option_g2_afbc_storage() == 3 &&
+          p_atomic_read(g2_plain_seen(dev, image)) == g2_plain_kind(image);
+}
+
+/* Memory for the uncompressed form. Not that of the image: commands not executed yet, and
+ * descriptors written before, read the compressed one there. */
+static bool
+g2_plain_alloc(struct panvk_device *dev, struct panvk_image *image)
+{
+   struct panvk_image *plain = image->g2_plain.other;
+   struct panvk_image_plane *plane = &plain->planes[0];
+   const struct pan_image_slice_layout *slice = &plane->plane.layout.slices[0];
+
+   if (panvk_priv_bo_create(dev, panvk_image_get_total_size(plain), 0,
+                            VK_SYSTEM_ALLOCATION_SCOPE_OBJECT, &image->g2_plain.bo) != VK_SUCCESS) {
+      image->g2_plain.bo = NULL;
+      mesa_loge("panvk g2: no memory for a %ux%u image without compression, storage writes to it "
+                "are lost", image->vk.extent.width, image->vk.extent.height);
+      return false;
+   }
+
+   struct panvk_priv_bo *bo = image->g2_plain.bo;
+   plane->plane.base = bo->addr.dev;
+   if (plane->image.props.crc) {
+      const uint64_t offset = slice->crc.header_offset_B;
+      const uint64_t size = PAN_CRC_HEADER_SIZE_B + slice->crc.size_B;
+
+      memset((uint8_t *)bo->addr.host + offset, 0, size);
+      pan_kmod_queue_bo_map_sync(bo->bo, offset, (uint8_t *)bo->addr.host + offset, size,
+                                 PAN_KMOD_BO_SYNC_CPU_CACHE_FLUSH);
+   }
+   return true;
+}
+
+/* A storage descriptor is being written for the image. False: it cannot be stored to. */
+bool
 panvk_g2_plain_use(struct panvk_device *dev, struct panvk_image *image)
 {
    if (p_atomic_read(&image->g2_plain.used))
-      return;
+      return true;
    simple_mtx_lock(&dev->g2_plain.lock);
    if (!image->g2_plain.used) {
+      if (!g2_plain_alloc(dev, image)) {
+         simple_mtx_unlock(&dev->g2_plain.lock);
+         return false;
+      }
+      p_atomic_set(g2_plain_seen(dev, image), g2_plain_kind(image));
       p_atomic_set(&image->g2_plain.used, 1);
       image->g2_plain.thread = panvk_g2_plain_thread();
       list_addtail(&image->g2_plain.link, &dev->g2_plain.images);
       p_atomic_inc(&dev->g2_plain.count);
    }
    simple_mtx_unlock(&dev->g2_plain.lock);
+   return true;
 }
 
 /* Commands recorded from here on use the uncompressed form, g2_plain.other is the compressed one.
@@ -1063,8 +1122,8 @@ panvk_image_init(struct panvk_image *image,
       vk_image_init(image->vk.base.device, &plain.vk, pCreateInfo);
       result = g2_plain_init(&plain, pCreateInfo);
       if (result == VK_SUCCESS) {
-         image->g2_plain.offset = align64(panvk_image_get_total_size(image), 4096);
-         image->g2_plain.size = image->g2_plain.offset + panvk_image_get_total_size(&plain);
+         image->g2_plain.size = MAX2(panvk_image_get_total_size(image),
+                                     panvk_image_get_total_size(&plain));
       }
       vk_image_finish(&plain.vk);
    }
@@ -1402,6 +1461,8 @@ panvk_DestroyImage(VkDevice _device, VkImage _image,
       }
       simple_mtx_unlock(&device->g2_plain.lock);
       vk_image_destroy(&device->vk, pAllocator, &image->g2_plain.other->vk);
+      if (image->g2_plain.bo)
+         panvk_priv_bo_unref(image->g2_plain.bo);
    }
 
    vk_image_destroy(&device->vk, pAllocator, &image->vk);
@@ -1922,12 +1983,15 @@ panvk_image_bind(struct panvk_device *dev,
       if (image->g2_plain.other) {
          const struct pan_image_slice_layout *slice = &image->planes[0].plane.layout.slices[0];
 
-         panvk_image_plane_bind_mem(dev, &image->g2_plain.other->planes[0], mem,
-                                    offset + image->g2_plain.offset);
          /* The emulator starts passes with the old contents of new images. Whatever was in the
           * memory is no valid header, and what another resource has there is not ours to clear. */
-         if (shared ||
+         if (shared || g2_plain_likely(dev, image) ||
              !g2_zero_mem(mem, offset + slice->offset_B, slice->afbc.header.surface_size_B)) {
+            struct panvk_image_plane *plain = &image->g2_plain.other->planes[0];
+
+            if (shared)
+               plain->image.props.crc = false;
+            panvk_image_plane_bind_mem(dev, plain, mem, offset);
             simple_mtx_lock(&dev->g2_plain.lock);
             image->g2_plain.used = 1;
             panvk_g2_plain_swap(dev, image);

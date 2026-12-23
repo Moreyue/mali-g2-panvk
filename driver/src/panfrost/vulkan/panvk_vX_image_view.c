@@ -78,6 +78,9 @@ g2_list_view(struct panvk_device *dev, struct panvk_image_view *view, uint32_t c
    /* The same memory may have another address then. */
    if (!dev->g2_views.ht || image->sparse.device_address || image->vk.external_handle_types)
       return;
+   /* The compressed form here, see g2_plain_view_init() for the other one. */
+   if (view->has_g2_plain && image->g2_plain.swapped)
+      image = image->g2_plain.other;
    for (uint32_t p = 0; p < PANVK_MAX_PLANES; p++) {
       const struct pan_image_plane *plane = &image->planes[p].plane;
 
@@ -85,10 +88,6 @@ g2_list_view(struct panvk_device *dev, struct panvk_image_view *view, uint32_t c
          continue;
       lo = MIN2(lo, plane->base);
       hi = MAX2(hi, plane->base + plane->layout.slices[0].offset_B + plane->layout.data_size_B);
-   }
-   if (view->has_g2_plain) {
-      lo = MIN2(image->planes[0].plane.base, image->g2_plain.other->planes[0].plane.base);
-      hi = lo + image->g2_plain.size;
    }
    if (hi <= lo)
       return;
@@ -99,11 +98,6 @@ g2_list_view(struct panvk_device *dev, struct panvk_image_view *view, uint32_t c
    for (uint32_t k = 0; k < count; k++) {
       pan_unpack(&view->descs.tex[k], TEXTURE, desc);
       view->g2_mem.key[k] = desc.surfaces;
-      _mesa_hash_table_u64_insert(dev->g2_views.ht, desc.surfaces, view);
-   }
-   if (view->has_g2_plain) {
-      pan_unpack(&view->g2_plain_tex, TEXTURE, desc);
-      view->g2_mem.key[1] = desc.surfaces;
       _mesa_hash_table_u64_insert(dev->g2_views.ht, desc.surfaces, view);
    }
    simple_mtx_unlock(&dev->g2_views.lock);
@@ -182,7 +176,6 @@ prepare_tex_descs(struct panvk_image_view *view)
 #if PAN_ARCH == 15
    /* Descriptors for both forms of the image, whichever it has now. */
    struct pan_image_view g2_plain_pview = pview;
-   uint32_t g2_plain_size = 0;
 
    if (image->g2_plain.other) {
       struct panvk_image *other = image->g2_plain.other;
@@ -195,11 +188,15 @@ prepare_tex_descs(struct panvk_image_view *view)
       tex_payload_size = GENX(pan_texture_estimate_payload_size)(&pview);
       alloc_info.size = tex_payload_size * tex_desc_count;
       alloc_info.alignment = GENX(pan_texture_get_payload_alignment)(&pview);
-      g2_plain_size = ALIGN_POT(GENX(pan_texture_estimate_payload_size)(&g2_plain_pview),
+      const uint32_t g2_plain_size =
+                      ALIGN_POT(GENX(pan_texture_estimate_payload_size)(&g2_plain_pview),
                                 GENX(pan_texture_get_payload_alignment)(&g2_plain_pview));
       alloc_info.alignment = MAX2(alloc_info.alignment,
                                   GENX(pan_texture_get_payload_alignment)(&g2_plain_pview));
-      alloc_info.size = ALIGN_POT(alloc_info.size, alloc_info.alignment) + 2 * g2_plain_size;
+      view->g2_plain.offset = ALIGN_POT(alloc_info.size, alloc_info.alignment);
+      view->g2_plain.size = g2_plain_size;
+      view->g2_plain.pview = g2_plain_pview;
+      alloc_info.size = view->g2_plain.offset + 2 * g2_plain_size;
       has_storage = false;
    }
 #endif
@@ -271,22 +268,6 @@ prepare_tex_descs(struct panvk_image_view *view)
          }
 #endif
       }
-#if PAN_ARCH == 15
-      if (view->has_g2_plain) {
-         struct pan_ptr plain_ptr = {
-            .gpu = panvk_priv_mem_dev_addr(view->mem) + alloc_info.size - 2 * g2_plain_size,
-            .cpu = (uint8_t *)cpu_ptr + alloc_info.size - 2 * g2_plain_size,
-         };
-
-         GENX(pan_sampled_texture_emit)(&g2_plain_pview, &view->g2_plain_tex, &plain_ptr);
-         if (view->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT) {
-            struct pan_image_view spview = panvk_storage_pview(view, &g2_plain_pview);
-
-            plain_ptr = pan_ptr_offset(plain_ptr, g2_plain_size);
-            GENX(pan_storage_texture_emit)(&spview, &view->descs.storage_tex[0], &plain_ptr);
-         }
-      }
-#endif
    }
 #if PAN_ARCH == 15
    g2_list_view(dev, view, tex_desc_count);
@@ -296,6 +277,55 @@ prepare_tex_descs(struct panvk_image_view *view)
 
    return VK_SUCCESS;
 }
+
+#if PAN_ARCH == 15
+/* PANVK_G2_AFBC_STORAGE: the descriptors for the image without compression, now that it has memory
+ * for that. */
+void
+panvk_per_arch(g2_plain_view_init)(struct panvk_device *dev, struct panvk_image_view *view)
+{
+   struct panvk_image *image = container_of(view->vk.image, struct panvk_image, vk);
+
+   simple_mtx_lock(&dev->g2_plain.lock);
+   if (view->g2_plain.ready) {
+      simple_mtx_unlock(&dev->g2_plain.lock);
+      return;
+   }
+   struct panvk_image *plain = image->g2_plain.swapped ? image : image->g2_plain.other;
+   const struct pan_image_plane *plane = &plain->planes[0].plane;
+   struct pan_image_view pview = view->g2_plain.pview;
+   const uint32_t size = view->g2_plain.size;
+
+   assert(plane->base);
+   pview.planes[0].image = &plain->planes[0].image;
+   panvk_priv_mem_write_array(view->mem, view->g2_plain.offset, uint8_t, 2 * size, cpu_ptr) {
+      struct pan_ptr ptr = {
+         .gpu = panvk_priv_mem_dev_addr(view->mem) + view->g2_plain.offset,
+         .cpu = cpu_ptr,
+      };
+
+      GENX(pan_sampled_texture_emit)(&pview, &view->g2_plain.tex, &ptr);
+      if (view->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT) {
+         struct pan_image_view spview = panvk_storage_pview(view, &pview);
+
+         ptr = pan_ptr_offset(ptr, size);
+         GENX(pan_storage_texture_emit)(&spview, &view->descs.storage_tex[0], &ptr);
+      }
+   }
+   /* Listed like the other form, if that is. */
+   if (view->g2_mem.hi) {
+      pan_unpack(&view->g2_plain.tex, TEXTURE, desc);
+      simple_mtx_lock(&dev->g2_views.lock);
+      view->g2_plain.lo = plane->base;
+      view->g2_plain.hi = plane->base + plane->layout.slices[0].offset_B + plane->layout.data_size_B;
+      view->g2_mem.key[1] = desc.surfaces;
+      _mesa_hash_table_u64_insert(dev->g2_views.ht, desc.surfaces, view);
+      simple_mtx_unlock(&dev->g2_views.lock);
+   }
+   p_atomic_set(&view->g2_plain.ready, 1);
+   simple_mtx_unlock(&dev->g2_plain.lock);
+}
+#endif
 
 #if PAN_ARCH < 9
 static void

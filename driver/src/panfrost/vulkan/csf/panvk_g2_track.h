@@ -306,9 +306,10 @@ g2_track_view(struct panvk_device *dev, struct panvk_g2_view_cache *vc,
       simple_mtx_lock(&dev->g2_views.lock);
       const struct panvk_image_view *view = _mesa_hash_table_u64_search(dev->g2_views.ht, key);
       if (view) {
+         const bool plain = view->has_g2_plain && key == view->g2_mem.key[1];
          e->key = key;
-         e->lo = view->g2_mem.lo;
-         e->hi = view->g2_mem.hi;
+         e->lo = plain ? view->g2_plain.lo : view->g2_mem.lo;
+         e->hi = plain ? view->g2_plain.hi : view->g2_mem.hi;
       }
       simple_mtx_unlock(&dev->g2_views.lock);
       if (!view)

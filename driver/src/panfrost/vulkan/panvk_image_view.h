@@ -51,10 +51,18 @@ struct panvk_image_view {
 #endif
    } descs;
 
-   /* PANVK_G2_AFBC_STORAGE: the descriptor to sample the image once it is not compressed any more
-    * (panvk_image::g2_plain); then has_g2_plain is set, and descs.storage_tex goes with this one. */
+   /* PANVK_G2_AFBC_STORAGE: the image may lose its compression (panvk_image::g2_plain). tex: the
+    * descriptor to sample it then, which descs.storage_tex goes with. Both are made when the first
+    * of them is needed, which sets ready, from pview, with size bytes each at offset in mem.
+    * lo, hi: the memory, like g2_mem, under g2_mem.key[1]. */
    bool has_g2_plain;
-   struct mali_texture_packed g2_plain_tex;
+   struct {
+      uint32_t ready;
+      uint32_t offset, size;
+      uint64_t lo, hi;
+      struct pan_image_view pview;
+      struct mali_texture_packed tex;
+   } g2_plain;
 
    /* One image each for 2x 4x 8x 16x. We don't support more than 16x. */
    VkImageView ms_views[4];
@@ -62,6 +70,11 @@ struct panvk_image_view {
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(panvk_image_view, vk.base, VkImageView,
                                VK_OBJECT_TYPE_IMAGE_VIEW);
+
+#if PAN_ARCH == 15
+struct panvk_device;
+void panvk_per_arch(g2_plain_view_init)(struct panvk_device *dev, struct panvk_image_view *view);
+#endif
 
 static inline uint32_t
 panvk_image_view_plane_index(struct panvk_image_view *view)

@@ -216,15 +216,23 @@ write_image_view_desc(struct panvk_descriptor_set *set,
 #if PAN_ARCH == 15
    if (view->has_g2_plain) {
       struct panvk_image *image = container_of(view->vk.image, struct panvk_image, vk);
+      struct panvk_device *dev = to_panvk_device(image->vk.base.device);
+      const bool storage = type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+      const bool plain = storage ? panvk_g2_plain_use(dev, image)
+                                 : p_atomic_read(&image->g2_plain.used) != 0;
 
-      if (type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-         panvk_g2_plain_use(to_panvk_device(image->vk.base.device), image);
-      const struct mali_texture_packed *desc =
-         type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ? &view->descs.storage_tex[0]
-         : p_atomic_read(&image->g2_plain.used)   ? &view->g2_plain_tex
-                                                  : &view->descs.tex[0];
-      for (uint8_t plane = 0; plane < binding_layout->textures_per_desc; plane++)
-         write_desc(set, binding, elem, desc, get_tex_subdesc_info(type, plane));
+      if (plain && !p_atomic_read(&view->g2_plain.ready))
+         panvk_per_arch(g2_plain_view_init)(dev, view);
+      for (uint8_t plane = 0; plane < binding_layout->textures_per_desc; plane++) {
+         const struct panvk_subdesc_info subdesc = get_tex_subdesc_info(type, plane);
+
+         if (storage && !plain) /* out of memory */
+            write_nulldesc(set, binding, elem, subdesc);
+         else
+            write_desc(set, binding, elem,
+                       storage ? &view->descs.storage_tex[0]
+                       : plain ? &view->g2_plain.tex : &view->descs.tex[0], subdesc);
+      }
       return;
    }
 #endif

@@ -57,15 +57,17 @@ struct panvk_image {
    struct panvk_g2_alias_entry g2_alias[PANVK_MAX_PLANES];
    /* A storage descriptor was written for it (diagnostics). */
    uint32_t g2_sto_seen;
-   /* PANVK_G2_AFBC_STORAGE: a compressed image for which storage usage was asked. Behind it in memory, at
-    * offset, is room for the same image without compression, described by other. size: of both, 0
-    * for all other images. When the first storage descriptor for the image is written, used is
-    * set: descriptors are for the uncompressed form from then on. When the same thread next binds
+   /* PANVK_G2_AFBC_STORAGE: a compressed image for which storage usage was asked. other: the same image
+    * without compression. size: what the image needs in either form, 0 for all other images. When
+    * the first storage descriptor for the image is written, the uncompressed form gets memory (bo)
+    * and used is set: descriptors are for that form from then on. When the same thread next binds
     * descriptors (g2_plain_flush()), the two swap plane and modifier, which sets swapped, and the
-    * contents are copied. link: on panvk_device::g2_plain.images in between. */
+    * contents are copied. link: on panvk_device::g2_plain.images in between. An image that is not
+    * to be compressed after all is swapped when it is bound, and needs no bo. */
    struct {
       struct panvk_image *other;
-      uint64_t offset, size;
+      struct panvk_priv_bo *bo;
+      uint64_t size;
       uint32_t used;
       bool swapped;
       const void *thread;
@@ -185,7 +187,7 @@ panvk_image_stencil_only_pfmt(const struct panvk_image *image)
 
 unsigned panvk_g2_afbc_storage(struct vk_physical_device *phys_dev);
 const void *panvk_g2_plain_thread(void);
-void panvk_g2_plain_use(struct panvk_device *dev, struct panvk_image *image);
+bool panvk_g2_plain_use(struct panvk_device *dev, struct panvk_image *image);
 void panvk_g2_plain_swap(struct panvk_device *dev, struct panvk_image *image);
 
 bool panvk_g2_wsi_afbc(void);
