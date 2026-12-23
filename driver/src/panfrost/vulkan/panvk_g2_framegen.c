@@ -47,6 +47,7 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_hud_size, "PANVK_G2_HUD_SIZE", 2)
 DEBUG_GET_ONCE_NUM_OPTION(g2_fps_limit, "PANVK_G2_FPS_LIMIT", 0)
 DEBUG_GET_ONCE_NUM_OPTION(g2_refresh, "PANVK_G2_REFRESH", 120)
 DEBUG_GET_ONCE_NUM_OPTION(g2_pace, "PANVK_G2_PACE", 0)
+DEBUG_GET_ONCE_BOOL_OPTION(g2_hold_refresh, "PANVK_G2_HOLD_REFRESH", true)
 
 uint64_t panvk_g2_foreign_waits, panvk_g2_foreign_wait_ns;
 
@@ -209,6 +210,10 @@ struct fg_swapchain {
    bool only_paced;
    struct g2_pace pace;
    int64_t pace_watch_ns, pace_report_ns;
+   unsigned pace_watch_missed;
+   /* The shortest time between two refreshes seen, and whether the screen is asked to keep to it. */
+   int64_t fastest_ns;
+   bool held;
    uint32_t pace_reported_id;
    int64_t pace_in_ns, pace_present_ns;
    struct {
@@ -508,6 +513,32 @@ fg_add_paced(VkDevice device, VkSurfaceKHR surface, VkSwapchainKHR swapchain, Vk
    pthread_mutex_unlock(&fg.lock);
 }
 
+/* PANVK_G2_HOLD_REFRESH: HyperOS gives a game the fast screen for three seconds after an input, then the slow one, and each
+ * change is two or three refreshes without a new frame. A stick that is held still is no input: it happens over and over.
+ * Once the screen has slowed down under an application that keeps presenting, it is asked to stay fast. Only where the fast
+ * rate is a multiple of the slow one, so that whatever was even stays even. */
+static void
+fg_hold_refresh(struct fg_swapchain *sc, int64_t now)
+{
+   const int64_t r = sc->pace.refresh_ns;
+   if (!r || !debug_get_option_g2_hold_refresh() || fg_pace_mode() == FG_PACE_WATCH)
+      return;
+   if (!sc->fastest_ns || r < sc->fastest_ns)
+      sc->fastest_ns = r;
+   const int64_t n = (r + sc->fastest_ns / 2) / sc->fastest_ns;
+   if (!sc->held && !(n >= 2 && g2_pace_near(r, n * sc->fastest_ns, 2) && sc->pace.interval_ns))
+      return;
+   /* Again now and then: the application may ask for its own rate at any time. */
+   if (sc->last_watch_ns && now - sc->last_watch_ns < 5000000000ll)
+      return;
+   const float rate = roundf(1e9f / sc->fastest_ns);
+   const int asked = fg_ask_refresh(sc->surface, rate);
+   if (!sc->held)
+      mesa_logi("panvk pace: the screen slowed down to %.2f ms, asked it to stay at %.0f Hz (%d)", r / 1e6, rate, asked);
+   sc->held = true;
+   sc->last_watch_ns = now;
+}
+
 /* When this frame is to be on screen. Called at each present of a swapchain without generated frames. */
 static void
 fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
@@ -515,8 +546,10 @@ fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
    const int64_t now = os_time_get_nano();
    struct g2_pace *p = &sc->pace;
 
-   /* The screen changes its rate with every touch and some time after. */
-   if (!sc->pace_watch_ns || now - sc->pace_watch_ns > 250000000ll) {
+   /* The screen changes its rate with every touch and some time after. Frames placed for the old rate come late or replace one
+    * another, so look at once when one was late. */
+   const int64_t watch_ns = p->missed != sc->pace_watch_missed ? 16000000ll : 250000000ll;
+   if (!sc->pace_watch_ns || now - sc->pace_watch_ns > watch_ns) {
       const int64_t before = p->refresh_ns;
       p->rate = fg_pace_mode() >= FG_PACE_SLOWEST ? fg_pace_mode() : 0;
       p->images = sc->image_count;
@@ -527,6 +560,8 @@ fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
       if (!sc->pace_watch_ns || (panvk_g2_diagnostics && llabs(p->refresh_ns - before) > 1000000))
          mesa_logi("panvk pace: the screen refreshes every %.2f ms", p->refresh_ns / 1e6);
       sc->pace_watch_ns = now;
+      sc->pace_watch_missed = p->missed;
+      fg_hold_refresh(sc, now);
    }
 
    VkPastPresentationTimingGOOGLE past[G2_PACE_FRAMES];
