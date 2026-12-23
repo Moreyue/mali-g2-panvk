@@ -7,8 +7,10 @@
 #include "panvk_device.h"
 #include "panvk_physical_device.h"
 
+#include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
+#include <time.h>
 
 #include "c11/threads.h"
 #include "util/log.h"
@@ -35,7 +37,21 @@ enum {
    REC_SAME_THREAD = 1,
    REC_WORKER = 2,
    REC_STATS = 4,
+   REC_AUTO = 8,
 };
+
+/* REC_AUTO: whether a thread's command buffers go to the worker, from how much of a core the two of them use. A thread that is
+ * almost always running is what the frame waits for, and then the worker takes part of it over; a pair that would do with one
+ * thread again goes back to one, since handing over is work too. Only one thread at a time: the worker is one thread, and an
+ * application that records on several is faster without it. */
+#define REC_AUTO_WINDOW_NS   500000000ll
+#define REC_AUTO_BUSY        85
+#define REC_AUTO_BUSY_TIMES  3
+#define REC_AUTO_CALM        60
+#define REC_AUTO_CALM_TIMES  6
+/* The worker's part of a core below which it is of no use, and how long to leave it then. */
+#define REC_AUTO_USELESS     8
+#define REC_AUTO_PAUSE_NS    30000000000ll
 
 struct rec_job {
    struct vk_command_buffer *cmd;
@@ -69,6 +85,11 @@ struct panvk_g2_rec {
    /* Jobs taken and added so far, under the lock. outstanding is read without it. */
    uint32_t tail, head;
    uint32_t outstanding;
+
+   /* REC_AUTO: the thread whose command buffers go to the worker (the address of its rec_auto_state), 0 for none, and when it
+    * last looked at its load. A thread may end, or stop recording, without a word: another one can take its place then. */
+   uintptr_t owner;
+   int64_t owner_seen_ns;
 
    struct {
       uint64_t commands, jobs, submits, execute_ns, submit_wait_ns, call_wait_ns;
@@ -241,6 +262,72 @@ rec_report(struct panvk_g2_rec *rec)
    rec->stats.since_ns = now;
 }
 
+static int64_t
+rec_cpu_ns(clockid_t clock)
+{
+   struct timespec ts;
+   return clock_gettime(clock, &ts) ? 0 : ts.tv_sec * 1000000000ll + ts.tv_nsec;
+}
+
+static __thread struct rec_auto {
+   const struct panvk_g2_rec *rec;
+   int64_t since_ns, cpu_ns, worker_ns, pause_end_ns;
+   unsigned busy, calm;
+} rec_auto_state;
+
+/* Whether the command buffer this thread begins now is recorded on the worker. */
+static bool
+rec_auto(struct panvk_g2_rec *rec)
+{
+   struct rec_auto *a = &rec_auto_state;
+   if (a->rec != rec)
+      *a = (struct rec_auto){.rec = rec};
+   const int64_t now = os_time_get_nano();
+   uintptr_t owner = __atomic_load_n(&rec->owner, __ATOMIC_ACQUIRE);
+   const bool mine = owner == (uintptr_t)a;
+   if (a->since_ns && now - a->since_ns < REC_AUTO_WINDOW_NS)
+      return mine;
+
+   clockid_t clock;
+   const int64_t cpu = rec_cpu_ns(CLOCK_THREAD_CPUTIME_ID);
+   const int64_t worker = pthread_getcpuclockid(rec->thread, &clock) ? 0 : rec_cpu_ns(clock);
+   const int64_t time = now - a->since_ns;
+   /* Nothing to compare with yet, or a thread that only records now and then. */
+   const bool known = a->since_ns && time < 4 * REC_AUTO_WINDOW_NS;
+   const int64_t share = known ? (cpu - a->cpu_ns) * 100 / time : 0;
+   const int64_t worker_share = known ? (worker - a->worker_ns) * 100 / time : 0;
+   a->since_ns = now;
+   a->cpu_ns = cpu;
+   a->worker_ns = worker;
+
+   if (!mine) {
+      a->busy = share >= REC_AUTO_BUSY ? a->busy + 1 : 0;
+      if (a->busy < REC_AUTO_BUSY_TIMES || now < a->pause_end_ns)
+         return false;
+      a->busy = a->calm = 0;
+      if (owner && now - p_atomic_read(&rec->owner_seen_ns) < 4 * REC_AUTO_WINDOW_NS)
+         return false;
+      if (!__atomic_compare_exchange_n(&rec->owner, &owner, (uintptr_t)a, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+         return false;
+      p_atomic_set(&rec->owner_seen_ns, now);
+      mesa_logi("panvk record: a thread that records is busy %d%% of the time, the driver's thread takes part of it",
+                (int)share);
+      return true;
+   }
+
+   p_atomic_set(&rec->owner_seen_ns, now);
+   const bool useless = known && worker_share < REC_AUTO_USELESS;
+   a->calm = !known || useless || share + worker_share < REC_AUTO_CALM ? a->calm + 1 : 0;
+   if (a->calm < REC_AUTO_CALM_TIMES)
+      return true;
+   mesa_logi("panvk record: back on one thread (%d%% and %d%% busy)", (int)share, (int)worker_share);
+   if (useless)
+      a->pause_end_ns = now + REC_AUTO_PAUSE_NS;
+   a->busy = a->calm = 0;
+   __atomic_compare_exchange_n(&rec->owner, &owner, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+   return false;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 rec_BeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBeginInfo *info)
 {
@@ -252,6 +339,8 @@ rec_BeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBegin
    const VkResult result = rec->real.BeginCommandBuffer(commandBuffer, info);
    if (result != VK_SUCCESS || cmd->level != VK_COMMAND_BUFFER_LEVEL_PRIMARY || !cmd->cmd_queue.ctx)
       return result;
+   if ((rec->mode & REC_AUTO) && !rec_auto(rec))
+      return VK_SUCCESS;
 
    cmd->deferred.count = 0;
    cmd->deferred.chunk = REC_CHUNK;
@@ -416,7 +505,7 @@ panvk_g2_rec_init(struct panvk_device *dev)
    if (option < 0)
       option = panvk_process_is("com.totkrecompandroid") ? REC_WORKER : 0;
    mesa_logi("panvk g2: record.thread=%d", option);
-   const unsigned mode = option;
+   const unsigned mode = option & REC_AUTO ? option | REC_WORKER : option;
    if (!(mode & (REC_SAME_THREAD | REC_WORKER)))
       return;
 
