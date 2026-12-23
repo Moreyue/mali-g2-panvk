@@ -252,6 +252,11 @@ struct panvk_cs_deps {
     * the invalidation instead. */
    enum mali_cs_other_flush_mode g2_defer_others[PANVK_SUBQUEUE_COUNT];
    uint32_t g2_defer_flush_sb[PANVK_SUBQUEUE_COUNT];
+   /* The fragment subqueue invalidates the read-only caches once its jobs are done, for vertex or
+    * compute work that reads what they wrote, whether or not the access masks ask for it.
+    * add_cs_deps() has it in src[].cache_flush as well, g2_frag_others is what that was before. */
+   bool g2_frag_inv;
+   enum mali_cs_other_flush_mode g2_frag_others;
 
    struct panvk_cs_crc_deps crc;
 };

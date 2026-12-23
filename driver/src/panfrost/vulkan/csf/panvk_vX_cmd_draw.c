@@ -706,6 +706,8 @@ g2_pprof_done(struct panvk_cmd_buffer *cmdbuf)
    in->draws = cmdbuf->state.g2_pprof.draws;
    in->passes = cmdbuf->state.g2_pprof.passes;
    in->why = cmdbuf->state.g2_pprof.why;
+   panvk_g2_trace("pprofjob slot=%u why=%u passes=%u draws=%u", cmdbuf->state.g2_pprof.slot - 1, in->why,
+                  in->passes, in->draws);
    memset(&cmdbuf->state.g2_pprof, 0, sizeof(cmdbuf->state.g2_pprof));
 }
 
@@ -8292,6 +8294,7 @@ panvk_per_arch(g2_pm_close)(struct panvk_cmd_buffer *cmdbuf, unsigned why)
    assert(pm->hold && !pm->cont);
    panvk_g2_rec_stat(PANVK_G2_REC_PM_CLOSE + why);
    cmdbuf->state.g2_pprof.why = why;
+   panvk_g2_trace("passclose why=%u", why);
    pm->hold = pm->barrier_ok = false;
    cmdbuf->state.gfx.render.tiler = pm->tiler;
    cmdbuf->state.gfx.render.fbds = pm->fbds;
@@ -8312,6 +8315,7 @@ panvk_per_arch(g2_pm_split)(struct panvk_cmd_buffer *cmdbuf, unsigned why, bool 
    assert(pm->cont && !pm->hold);
    panvk_g2_rec_stat(PANVK_G2_REC_PM_SPLIT + why);
    cmdbuf->state.g2_pprof.why = 32 + why;
+   panvk_g2_trace("passsplit why=%u", why);
    pm->cont = false;
    pm->verts = 0;
    ird->owed |= pm->owed;
@@ -8498,7 +8502,10 @@ panvk_per_arch(CmdEndRendering2KHR)(
    }
 
 #if PAN_ARCH == 15
-   if (unlikely(cmdbuf->state.g2_pm.known) && g2_pm_try_hold(cmdbuf)) {
+   /* The profiler has passes that can not be merged counted as well. */
+   if (unlikely(cmdbuf->state.g2_pm.known ||
+                to_panvk_device(cmdbuf->vk.base.device)->g2_pprof) &&
+       g2_pm_try_hold(cmdbuf)) {
       if (panvk_g2_diagnostics)
          g2_merge_end(cmdbuf, true);
       return;
@@ -8606,6 +8613,9 @@ panvk_per_arch(CmdEndRendering2KHR)(
    cmdbuf->state.gfx.render.suspended = suspending;
 
 #if PAN_ARCH == 15
+   /* A pass without a fragment job of its own is not part of the next one's. */
+   if (!suspending)
+      memset(&cmdbuf->state.g2_pprof, 0, sizeof(cmdbuf->state.g2_pprof));
    if (panvk_g2_diagnostics)
       g2_merge_end(cmdbuf, !suspending && !g2_drop_pass && !inherits_render_ctx(cmdbuf));
 #endif

@@ -455,9 +455,12 @@ g2_plain_convert(struct panvk_cmd_buffer *cmdbuf)
       info.pStencilAttachment = &att[info.colorAttachmentCount + 1];
       panvk_per_arch(CmdEndRendering2KHR)(cmd, NULL);
    }
-   /* Also has the fragment job of a pass held back recorded while the images are what they were. */
-   if (!in_render || split)
+   /* The fragment job of a pass held back is recorded while the images are what they were: the
+    * barrier alone may leave it held. */
+   if (!in_render || split) {
+      g2_pm_break(cmdbuf, PANVK_G2_PM_CMD);
       panvk_per_arch(CmdPipelineBarrier2)(cmd, &dep);
+   }
 
    list_for_each_entry_safe(struct panvk_image, image, &images, g2_plain.link) {
       list_del(&image->g2_plain.link);

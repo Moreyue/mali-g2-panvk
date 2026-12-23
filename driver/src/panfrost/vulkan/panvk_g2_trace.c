@@ -122,6 +122,7 @@ panvk_g2_trace(const char *format, ...)
                         strncmp(format, "acqstat", 7) == 0 ||
                         strncmp(format, "gapstat", 7) == 0 ||
                         strncmp(format, "track", 5) == 0 ||
+                        strncmp(format, "pprof ", 6) == 0 ||
                         strncmp(format, "image ", 6) == 0;
    if (trace_file_fd >= 0 &&
        (atomic_fetch_add_explicit(&trace_file_bytes, length + 1,

@@ -1,6 +1,8 @@
 #!/system/bin/sh
 # usage: sh edenrun.sh <label> <rom file name in SwitchDroid/rom> <seconds> [seconds of screenshots...]
 R=/data/local/tmp/mali-g2; P=com.miHoYo.Yuanshen.nightly; F=/storage/emulated/0/Android/data/$P/files; G=/sys/class/devfreq/gpufreq_core
+# Without the virtual gamepad no key gets to the game and it stays on its title screen (k499, d498).
+[ -p /data/local/tmp/mali-g2/eden/pad.fifo ] && kill -0 $(cat /data/local/tmp/mali-g2/eden/pad.pid) 2> /dev/null || sh /data/local/tmp/mali-g2/edenpad.sh start > /dev/null
 l=$1; rom=$2; n=$3; shift 3; C=$R/eden; mkdir -p $C
 if pidof io.github.freefrank.lostodyssey com.totkrecompandroid $P > /dev/null || pgrep -f 'lorbench|totkab|totkbench' > /dev/null; then echo "something runs, stop"; exit 3; fi
 [ -s /storage/emulated/0/SwitchDroid/rom/$rom ] || { echo "no rom"; exit 2; }

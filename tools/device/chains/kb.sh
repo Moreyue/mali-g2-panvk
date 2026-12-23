@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # Kirby at 1593.6 MHz, several builds and settings in turns: k462.sh with the driver changed between runs.
-# usage: [WAIT=<file in sgtotk>:<marker>] [ROUNDS=3] [GOV=1: system governor] [IDLE=60] sh kb.sh <label> <tag>[:<prop=value>,...]...
+# usage: [WAIT=<file in sgtotk>:<marker>] [ROUNDS=3] [GOV=1: system governor] [HZ=1248000000: another pinned clock, to see how much room there is] [IDLE=60] sh kb.sh <label> <tag>[:<prop=value>,...]...
 #   A prop named cfg.<key> is a line of Eden's config.ini for that run (cfg.use_asynchronous_gpu_emulation=true); the
 #   lines are put back as they were.
 #   e.g. kb.sh k482 exp338 exp360 exp360:g2.vt.async=5   needs eden/<tag>.zip; leaves the last build installed
@@ -30,7 +30,7 @@ run() { l=$1; a=$2; idle; t=${a%%:*}; s=${a#$t}; s=${s#:}
     [ "$m" = "$w" ] || { echo "$t is not installed ($m, not $w)"; exit 6; }; on=$t; fi
   timeout 20 am force-stop $P; sleep 1; cfgback; pr=
   for kv in $(echo "$s" | tr ',' ' '); do case $kv in cfg.*) k=${kv#cfg.}; k=${k%%=*}; keys="$keys $k"; line $k false ${kv#*=}; grep "^$k=" $CF;; *) pr="$pr $kv";; esac; done
-  [ -n "$GOV" ] || (sh pinfreq.sh 1593600000 150 > /dev/null 2>&1 &)
+  [ -n "$GOV" ] || (sh pinfreq.sh ${HZ:-1593600000} 150 > /dev/null 2>&1 &)
   echo "== $l $a"; sh krun.sh $l $pr > sgtotk/krun/$l.txt; cat sgtotk/krun/$l.txt; [ -n "$GOV" ] || { pkill -f pinfreq.sh; echo $hi > $G/max_freq; echo $lo > $G/min_freq; }
   [ "$(faults)" = 0 ] || { echo "fault in $l, stop"; exit 5; }; sleep 20; }
 r=0; while [ $r -lt ${ROUNDS:-3} ]; do r=$((r + 1)); i=0

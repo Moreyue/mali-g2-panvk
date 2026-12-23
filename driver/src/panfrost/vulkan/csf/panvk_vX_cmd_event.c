@@ -29,7 +29,10 @@
  * waits for the event, the host included, waits for the words of all its source subqueues, and
  * that of the other one is only written after all its work so far, which is at least what the
  * deferred wait asks for. An event from everything to everything, in place of a wait for idle
- * (Eden sets ~70 per frame), then no longer makes every subqueue catch up with the others. */
+ * (Eden sets ~70 per frame), then no longer makes every subqueue catch up with the others.
+ * Bit 3, measuring only: vkCmdWaitEvents2 repeats the invalidation the fragment subqueue did when
+ * it set the event. One subqueue does it for all and signals the others, which costs the
+ * vertex/tiler subqueue all of its deferred waits, each time. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_event_lazy, "PANVK_G2_EVENT_LAZY", 5)
 
 struct g2_event_scope {
@@ -227,6 +230,10 @@ panvk_per_arch(CmdSetEvent2)(VkCommandBuffer commandBuffer, VkEvent _event,
    VK_FROM_HANDLE(panvk_event, event, _event);
    struct panvk_cs_deps deps = {0};
 
+#if PAN_ARCH == 15
+   panvk_g2_trace("setevent src=%#x", vk_stages_to_subqueue_mask(
+      vk_collect_dependency_info_src_stages(pDependencyInfo), SYNC_SCOPE_FIRST));
+#endif
    panvk_per_arch(add_cs_deps)(cmdbuf, pDependencyInfo, &deps, true);
 
    /* vkCmdSetEvents() is not allowed to be called mid-render-pass */
@@ -329,6 +336,14 @@ cmd_wait_event(struct panvk_cmd_buffer *cmdbuf, struct panvk_event *event,
    }
 
    struct panvk_cs_crc_deps crc = deps.crc;
+#if PAN_ARCH == 15
+   /* What the fragment subqueue invalidates on its own account it did before it wrote its word of
+    * the event: the dependency was the same there. Only an asymmetric event is set without the
+    * second scope. */
+   if (!(info->dependencyFlags & VK_DEPENDENCY_ASYMMETRIC_EVENT_BIT_KHR) &&
+       !(debug_get_option_g2_event_lazy() & 8))
+      deps.src[PANVK_SUBQUEUE_FRAGMENT].cache_flush.others = deps.g2_frag_others;
+#endif
    struct panvk_cache_flush_info cache_flush = collect_event_cache_flush(&deps);
 
    uint32_t dst_mask = vk_stages_to_subqueue_mask(
@@ -438,6 +453,11 @@ panvk_per_arch(CmdWaitEvents2)(VkCommandBuffer commandBuffer,
    for (uint32_t i = 0; i < eventCount; i++) {
       VK_FROM_HANDLE(panvk_event, event, pEvents[i]);
       const VkDependencyInfo *info = &pDependencyInfos[i];
+#if PAN_ARCH == 15
+      panvk_g2_trace("waitevent src=%#llx dst=%#llx",
+                     (unsigned long long)vk_collect_dependency_info_src_stages(info),
+                     (unsigned long long)vk_collect_dependency_info_dst_stages(info));
+#endif
 
 #if PAN_ARCH == 15
       panvk_per_arch(g2_vt_relay)(cmdbuf, info);

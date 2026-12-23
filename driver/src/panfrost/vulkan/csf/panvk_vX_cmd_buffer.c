@@ -892,18 +892,6 @@ collect_cache_flush_info(enum panvk_subqueue_id subqueue,
    if (debug_get_option_g2_inv_by_stage())
       dst_stages &= dst.stages;
 #endif
-#if PAN_ARCH == 15
-   /* A subqueue that only reads invalidates its caches before it waits, and RUN_FRAGMENT does so
-    * before it loads the old contents of the attachments. When vertex or compute work reads what
-    * the fragment subqueue wrote, that is too early: the fragment subqueue does it once its jobs
-    * are done, too. Whatever the access masks say: the write can have been in an earlier barrier
-    * of a chain, and the read in a later one. */
-   if (subqueue == PANVK_SUBQUEUE_FRAGMENT && (src.stages & subqueue_stages) &&
-       (dst.stages & (panvk_get_subqueue_stages(PANVK_SUBQUEUE_VERTEX_TILER) |
-                      panvk_get_subqueue_stages(PANVK_SUBQUEUE_COMPUTE))) &&
-       debug_get_option_g2_inv_by_stage())
-      cache_flush->others |= MALI_CS_OTHER_FLUSH_MODE_INVALIDATE;
-#endif
    VkAccessFlags2 dst_access =
       panvk_filter_dst_access(dst_stages | dst_host, dst.access);
 
@@ -1005,6 +993,19 @@ collect_cs_deps(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info,
 
       deps->dst[i].wait_subqueue_mask |= wait_masks[i];
    }
+
+#if PAN_ARCH == 15
+   /* A subqueue that only reads invalidates its caches before it waits, and RUN_FRAGMENT does so
+    * before it loads the old contents of the attachments. When vertex or compute work reads what
+    * the fragment subqueue wrote, that is too early: the fragment subqueue does it once its jobs
+    * are done, too. Whatever the access masks say: the write can have been in an earlier barrier
+    * of a chain, and the read in a later one. */
+   if ((src.stages & panvk_get_subqueue_stages(PANVK_SUBQUEUE_FRAGMENT)) &&
+       (dst.stages & (panvk_get_subqueue_stages(PANVK_SUBQUEUE_VERTEX_TILER) |
+                      panvk_get_subqueue_stages(PANVK_SUBQUEUE_COMPUTE))) &&
+       debug_get_option_g2_inv_by_stage())
+      deps->g2_frag_inv = true;
+#endif
 }
 
 static void
@@ -1319,6 +1320,12 @@ panvk_per_arch(add_cs_deps)(struct panvk_cmd_buffer *cmdbuf,
 
       collect_cs_deps(cmdbuf, in, src, dst, out);
    }
+
+#if PAN_ARCH == 15
+   out->g2_frag_others = out->src[PANVK_SUBQUEUE_FRAGMENT].cache_flush.others;
+   if (out->g2_frag_inv)
+      out->src[PANVK_SUBQUEUE_FRAGMENT].cache_flush.others |= MALI_CS_OTHER_FLUSH_MODE_INVALIDATE;
+#endif
 }
 
 static void
@@ -1886,6 +1893,7 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
                                                              : PANVK_G2_MERGE_WAIT_CS);
    if ((mask & frag_bit) && i != PANVK_SUBQUEUE_FRAGMENT)
       g2_pm_before_wait(cmdbuf, i);
+   panvk_g2_trace("lazywait sq=%u for=%#x site=%u", i, mask, site);
    const bool track = panvk_per_arch(g2_vt_track)() && i == PANVK_SUBQUEUE_COMPUTE;
    if (track)
       g2_track_check_compute(cmdbuf);
