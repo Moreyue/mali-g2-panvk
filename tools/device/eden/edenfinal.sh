@@ -11,7 +11,8 @@ if [ "$1" = undo ]; then [ -s $K ] || { echo "nothing to undo"; exit 2; }
   rm -f $F/panvk.conf; sh edenback.sh; rm -f $K
 else z=${1:?package}; [ -s $K ] || cp $C $K
   n=$(basename $z .zip); sh edeninst.sh $z $n | grep -E '^[0-9a-f]{32}'
-  line use_asynchronous_gpu_emulation false true; line async_presentation false true
+  # Both are also what Eden comes with: it marks them so itself at its next start.
+  line use_asynchronous_gpu_emulation true true; line async_presentation true true
   printf '# read by the Mali-G2 driver at the start of every game; delete the file to go back to its defaults\nPANVK_G2_PACE=1\n' > $F/panvk.conf
   chown $(stat -c %u:%g $F/config) $F/panvk.conf; chmod 660 $F/panvk.conf; cat $F/panvk.conf; fi
 grep -E '^(use_asynchronous_gpu_emulation|async_presentation|driver_path)' $C; ls -la $F/panvk.conf 2> /dev/null; diff $K $C 2> /dev/null | grep -vE 'token|username'
