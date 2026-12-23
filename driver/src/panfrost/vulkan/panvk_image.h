@@ -183,6 +183,7 @@ panvk_image_stencil_only_pfmt(const struct panvk_image *image)
       image->planes[image->plane_count - 1].image.props.format);
 }
 
+unsigned panvk_g2_afbc_storage(struct vk_physical_device *phys_dev);
 const void *panvk_g2_plain_thread(void);
 void panvk_g2_plain_use(struct panvk_device *dev, struct panvk_image *image);
 void panvk_g2_plain_swap(struct panvk_device *dev, struct panvk_image *image);

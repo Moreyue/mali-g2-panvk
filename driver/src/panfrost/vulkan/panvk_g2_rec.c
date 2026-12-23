@@ -5,6 +5,7 @@
 
 #include "panvk_g2_rec.h"
 #include "panvk_device.h"
+#include "panvk_image.h"
 #include "panvk_physical_device.h"
 
 #include <pthread.h>
@@ -565,6 +566,12 @@ panvk_g2_rec_init(struct panvk_device *dev)
    const unsigned mode = option & REC_AUTO ? option | REC_WORKER : option;
    if (!(mode & (REC_SAME_THREAD | REC_WORKER)))
       return;
+   /* Storage descriptors tell which images can stay compressed, which only works when commands are
+    * recorded where and when the application calls them. */
+   if (panvk_g2_afbc_storage(dev->vk.physical) >= 2) {
+      mesa_logi("panvk record: off, afbc.storage is on");
+      return;
+   }
 
    struct panvk_g2_rec *rec = calloc(1, sizeof(*rec));
    if (!rec)

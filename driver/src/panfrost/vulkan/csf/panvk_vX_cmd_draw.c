@@ -6240,7 +6240,7 @@ g2_self_begin(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
 /* PANVK_G2_PASS_MERGE, before anything of a draw is recorded in a pass that goes on with the ones
  * before: does it need their fragment job done? */
 static void
-g2_pm_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *fs, uint64_t verts)
+g2_pm_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *fs, uint64_t bytes)
 {
    __typeof__(cmdbuf->state.g2_pm) *pm = &cmdbuf->state.g2_pm;
    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
@@ -6274,7 +6274,30 @@ g2_pm_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *fs, uint6
 
    if (why >= 0)
       panvk_per_arch(g2_pm_split)(cmdbuf, why, why != PANVK_G2_PM_QUERY && why != PANVK_G2_PM_PV);
-   pm->verts += verts;
+   pm->bytes += bytes;
+}
+
+/* PANVK_G2_MERGE_MB: how much of the tiler heap (64 chunks of 2 MB) passes that share a fragment
+ * job may fill, see g2_pm_try_hold(). 0: 256 Ki vertices or indices and 64 passes, whatever they
+ * write, the rule before exp408. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_merge_mb, "PANVK_G2_MERGE_MB", 64)
+/* PANVK_G2_MERGE_PASSES: how many passes may share a fragment job. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_merge_passes, "PANVK_G2_MERGE_PASSES", 256)
+
+/* What a draw can put into the tiler heap at most: a packet of its own for every vertex or index
+ * (16 bytes of position, and the varyings), and 16 bytes more for its share of the primitive
+ * lists. */
+static uint64_t
+g2_pm_heap_bytes(const struct panvk_shader_variant *vs, bool has_fs,
+                 const struct panvk_draw_info *draw)
+{
+   const uint64_t verts = draw->indirect.buffer_dev_addr
+                             ? UINT32_MAX
+                             : (uint64_t)draw->vertex.count * draw->instance.count;
+
+   if (!debug_get_option_g2_merge_mb())
+      return verts;
+   return verts * (32 + g2_vary_size(vs, has_fs));
 }
 #endif
 
@@ -6376,13 +6399,13 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
 
 #if PAN_ARCH == 15
    {
-      const uint64_t verts = draw.indirect.buffer_dev_addr
-                                ? UINT32_MAX : (uint64_t)draw.vertex.count * draw.instance.count;
+      const struct panvk_shader *fs = get_fs(cmdbuf);
+      const uint64_t bytes = g2_pm_heap_bytes(vs, fs != NULL, &draw);
 
       if (unlikely(cmdbuf->state.g2_pm.cont))
-         g2_pm_draw(cmdbuf, get_fs(cmdbuf), verts);
+         g2_pm_draw(cmdbuf, fs, bytes);
       else
-         cmdbuf->state.g2_pm.verts += verts;
+         cmdbuf->state.g2_pm.bytes += bytes;
    }
    {
       /* A wait on the fragment subqueue a barrier deferred has to be emitted
@@ -7062,7 +7085,7 @@ g2_pm_continue(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
    panvk_g2_rec_stat(PANVK_G2_REC_PM_CONT);
    if (panvk_g2_diagnostics) {
       memset(&cmdbuf->state.g2_passlog, 0, sizeof(cmdbuf->state.g2_passlog));
-      panvk_g2_trace("pass goes on, n=%u verts=%llu", pm->passes, (unsigned long long)pm->verts);
+      panvk_g2_trace("pass goes on, n=%u bytes=%llu", pm->passes, (unsigned long long)pm->bytes);
       g2_merge_begin(cmdbuf, info);
    }
 }
@@ -7090,7 +7113,7 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
          panvk_g2_rec_stat(PANVK_G2_REC_PM_NO + no);
       pm->cont = false;
       pm->known = plain;
-      pm->verts = 0;
+      pm->bytes = 0;
       if (plain)
          g2_pm_remember(cmdbuf, pRenderingInfo);
    }
@@ -8446,7 +8469,7 @@ panvk_per_arch(g2_pm_split)(struct panvk_cmd_buffer *cmdbuf, unsigned why, bool 
    cmdbuf->state.g2_pprof.why = 32 + why;
    panvk_g2_trace("passsplit why=%u", why);
    pm->cont = false;
-   pm->verts = 0;
+   pm->bytes = 0;
    ird->owed |= pm->owed;
    g2_pm_issue(cmdbuf);
 
@@ -8468,7 +8491,10 @@ g2_pm_try_hold(struct panvk_cmd_buffer *cmdbuf)
    /* While the job is held, compute work can wait for the vertex/tiler subqueue, which may be out
     * of tiler memory, and the fragment subqueue for that compute work, before it gets to where it
     * frees tiler memory. So what a group has drawn has to fit in the tiler heap (64 chunks of
-    * 2 MB) for sure: 256 Ki indices with 16 bytes of position and 128 of varyings are 36 MB. */
+    * 2 MB) for sure: half of that, counting a vertex for every index (g2_pm_heap_bytes()). */
+   const uint64_t limit = debug_get_option_g2_merge_mb()
+                             ? (uint64_t)MIN2(debug_get_option_g2_merge_mb(), 96) << 20 : 256 * 1024;
+   const uint32_t max_passes = debug_get_option_g2_merge_mb() ? debug_get_option_g2_merge_passes() : 64;
    enum panvk_g2_pm_no no = PANVK_G2_PM_OK;
    if (!render->tiler || !render->fbds.gpu || !render->fbds.cpu)
       no = PANVK_G2_PM_NO_EMPTY;
@@ -8477,7 +8503,7 @@ g2_pm_try_hold(struct panvk_cmd_buffer *cmdbuf)
    else if (render->oq.chain || cmdbuf->state.gfx.occlusion_query.syncobj ||
             cmdbuf->state.gfx.prims_generated_query.syncobj || cmdbuf->state.deferred_timestamps)
       no = PANVK_G2_PM_NO_QUERY;
-   else if (pm->verts > 256 * 1024 || (pm->cont && pm->passes >= 64))
+   else if (pm->bytes > limit || (pm->cont && pm->passes >= max_passes))
       no = PANVK_G2_PM_NO_SIZE;
    /* Once the shared job is recorded, g2_oq_settle() sees to the queries of all its passes. A
     * query still active after the pass was refused above. */
@@ -8827,7 +8853,7 @@ panvk_per_arch(cmd_draw_fullscreen)(struct vk_command_buffer *cmd,
       depth_write_enable && !(fs && fs->info.fs.writes_depth);
 #if PAN_ARCH == 15
    if (unlikely(cmdbuf->state.g2_pm.cont))
-      g2_pm_draw(cmdbuf, fs ? cmdbuf->state.gfx.fs.shader : NULL, 4);
+      g2_pm_draw(cmdbuf, fs ? cmdbuf->state.gfx.fs.shader : NULL, 4096);
    if (panvk_per_arch(g2_vt_track)() & 2) {
       const struct panvk_shader *track_fs = fs ? cmdbuf->state.gfx.fs.shader : NULL;
       struct g2_track *t = &cmdbuf->state.g2_track;

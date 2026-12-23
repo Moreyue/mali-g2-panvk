@@ -921,30 +921,39 @@ panvk_image_get_sparse_size(const struct panvk_image *image)
    return ALIGN_POT(image_size, page_size);
 }
 
-/* PANVK_G2_AFBC_STORAGE (debug.mesa.panvk.g2.afbc.storage), default 0. Storage writes cannot go to AFBC, so
+/* PANVK_G2_AFBC_STORAGE (debug.mesa.panvk.g2.afbc.storage), default 3. Storage writes cannot go to AFBC, so
  * images with storage usage are not compressed. yuzu and what came from it (Eden) ask for that usage
  * on every colour target whose format allows it, and hardly ever store to one. 2: compress them, and
  * decompress an image when a storage descriptor is written for it. That is only right for an
  * application that writes its descriptors while it records the commands that use them, in the order
  * the commands execute, as those do: descriptors written before that keep the compressed image. 3: 2
  * for those only, by engine name. 1: MEASUREMENT ONLY, storage writes to the compressed images are
- * dropped. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_afbc_storage, "PANVK_G2_AFBC_STORAGE", 0)
+ * dropped. 0: off.
+ * The thread that writes a descriptor has to be the one that records: with 2 there is no recording
+ * thread (panvk_g2_rec_init()). */
+DEBUG_GET_ONCE_NUM_OPTION(g2_afbc_storage, "PANVK_G2_AFBC_STORAGE", 3)
+
+unsigned
+panvk_g2_afbc_storage(struct vk_physical_device *phys_dev)
+{
+   const unsigned mode = debug_get_option_g2_afbc_storage();
+
+   if (pan_arch(to_panvk_physical_device(phys_dev)->kmod.dev->props.gpu_id) != 15)
+      return 0;
+   if (mode != 3)
+      return mode;
+   const char *engine = phys_dev->instance->app_info.engine_name;
+
+   return engine && !strcmp(engine, "yuzu Emulator") ? 2 : 0;
+}
 
 static unsigned
 g2_afbc_storage_mode(const struct panvk_image *image, const VkImageCreateInfo *info)
 {
    const VkImageUsageFlags both = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
-   const struct vk_device *dev = image->vk.base.device;
-   const struct panvk_physical_device *phys_dev = to_panvk_physical_device(dev->physical);
-   unsigned mode = debug_get_option_g2_afbc_storage();
+   const unsigned mode = panvk_g2_afbc_storage(image->vk.base.device->physical);
 
-   if (mode == 3) {
-      const char *engine = dev->physical->instance->app_info.engine_name;
-
-      mode = engine && !strcmp(engine, "yuzu Emulator") ? 2 : 0;
-   }
-   if (!mode || pan_arch(phys_dev->kmod.dev->props.gpu_id) != 15 ||
+   if (!mode ||
        (image->vk.usage & both) != both || (info->usage & both) != both ||
        (image->vk.usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT) ||
        (image->vk.create_flags & ~(VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT |

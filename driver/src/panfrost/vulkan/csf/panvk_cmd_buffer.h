@@ -947,8 +947,8 @@ struct panvk_cmd_buffer {
           * passes before it, which the barrier left to g2_ird.owed. */
          bool next_owed;
          uint32_t passes;
-         /* vertices or indices drawn so far, see g2_pm_try_hold() */
-         uint64_t verts;
+         /* what the draws so far can put into the tiler heap at most, see g2_pm_try_hold() */
+         uint64_t bytes;
          /* The sync point the fragment subqueue had reached when the first of the passes ended:
           * who waits for a later one waits for the job, too. */
          int32_t base;
