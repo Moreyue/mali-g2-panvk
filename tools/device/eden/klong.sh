@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # Kirby for minutes, system governor: does it hold 60 fps once the tablet is warm? Per minute: rate, frame intervals, clocks,
-# temperature; at each screen refresh rate also what was dropped and the time from present to screen (the screen goes to
+# temperature, the busiest threads (% of a core); at each screen refresh rate also what was dropped and the time from present to screen (the screen goes to
 # 120 Hz while a stick is moved). Standing and walking about where the save starts, or with ROUTE=1 on through the stage (a still of every minute).
 # usage: [ROUTE=1] sh klong.sh <label> <minutes> [prop=value... | cfg.<key>=<value>...]   on the installed driver (kb.sh installs one)
 R=/data/local/tmp/mali-g2; P=com.miHoYo.Yuanshen.nightly; C=$R/sgtotk/krun; G=/sys/class/devfreq/gpufreq_core; cd $R
@@ -13,6 +13,7 @@ timeout 20 am force-stop $P; sleep 2; cp $CF $KEEP
 line() { sed -e "s|^$1\\\\default=.*|$1\\\\default=$2|" -e "s|^$1=.*|$1=$3|" $CF > eden/cfg.kb; [ -s eden/cfg.kb ] && cat eden/cfg.kb > $CF; rm -f eden/cfg.kb; }
 fin() { timeout 20 am force-stop $P; for k in $keys; do line $k "$(grep "^$k.default=" $KEEP | cut -d= -f2)" "$(grep "^$k=" $KEEP | cut -d= -f2)"; done
   cmp $KEEP $CF && rm -f $KEEP; for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done; echo "dmesg $(faults)"; logcat -d -T "$T1" | grep -o 'panvk pace: frame.*' | tail -n 60 | awk '{l += $5; m += $8; e += $11; k = $0} END {if (NR) printf "pace: %d lines, shown late %d, later %d, earlier %d; last: %s\n", NR, l, m, e, k}'; echo KLONG_DONE; }
+ticks() { awk '{n = $0; sub(/^[0-9]+ \(/, "", n); a = n; sub(/\) [A-Z] .*/, "", n); sub(/.*\) /, "", a); split(a, f, " "); gsub(/ /, "_", n); print $1, n, f[12] + f[13]}' /proc/$(pidof $P)/task/*/stat 2> /dev/null; }
 trap fin EXIT; trap 'exit 4' INT TERM HUP
 for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done
 for kv in "$@"; do case $kv in cfg.*) k=${kv#cfg.}; k=${k%%=*}; keys="$keys $k"; line $k false ${kv#*=};; *) setprop debug.mesa.panvk.${kv%%=*} ${kv#*=};; esac; done
@@ -20,14 +21,14 @@ echo "#### $l $(date +%T) $* driver $(md5sum /data/data/$P/files/gpu_driver/libv
 sh edenrun.sh $l kirby-forgotten-land.nsp 45 | tail -1; sh edenpad.sh A wait:25 > /dev/null
 i=0; while [ $i -lt $min ]; do i=$((i + 1))
   [ $(sh touched.sh) -ge 60 ] || { echo touched; exit 4; }
-  dumpsys SurfaceFlinger --timestats -clear -enable > /dev/null; : > eden/klong.clk; rm -f eden/stop
+  dumpsys SurfaceFlinger --timestats -clear -enable > /dev/null; : > eden/klong.clk; rm -f eden/stop; ticks > eden/klong.t0; u0=$(cut -d' ' -f1 /proc/uptime)
   (while [ ! -e eden/stop ]; do echo "$(cat $G/cur_freq) $(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq | tr '\n' ' ')"; sleep 0.5; done > eden/klong.clk) &
   if [ -n "$ROUTE" ]; then sh edenpad.sh stick:0:-1:8 B stick:0:-1:4 B stick:0.3:-1:8 B stick:0:-1:8 B stick:-0.3:-1:8 B stick:0:-1:8 wait:4 > /dev/null
   else sh edenpad.sh wait:20 stick:0:-1:3 stick:1:0:3 stick:0:1:3 stick:-1:0:3 rstick:1:0:4 rstick:-1:0:4 stick:0:-1:3 stick:1:0:3 stick:0:1:3 stick:-1:0:3 wait:5 > /dev/null; fi
-  dumpsys SurfaceFlinger --timestats -dump > eden/klong-ts.txt; dumpsys SurfaceFlinger --timestats -disable > /dev/null; touch eden/stop; sleep 1
+  ticks > eden/klong.t1; u1=$(cut -d' ' -f1 /proc/uptime); dumpsys SurfaceFlinger --timestats -dump > eden/klong-ts.txt; dumpsys SurfaceFlinger --timestats -disable > /dev/null; touch eden/stop; sleep 1
   echo "min $i: $(awk '/^displayRefreshRate/ {hz = $3} /layerName/ {y = (/miHoYo|yuzu/ && /SurfaceView|BLAST/)} y && /droppedFrames/ {d = $3}
       y && /averageFPS/ {printf "%s%sHz fps %s ", n++ ? "; " : "", hz, $3} y && /present2present histogram/ {getline; for (i = 1; i <= NF; i++) {split($i, a, "="); if (a[2] > 0) printf " %s", $i}}
-      y && /post2present histogram/ {getline; t = f = 0; for (i = 1; i <= NF; i++) {split($i, a, "="); t += a[1] * a[2]; f += a[2]} printf " (dropped %d, to screen %.1f)", d, f ? t / f : 0}' eden/klong-ts.txt) | $(awk '{for (i = 1; i <= NF; i++) s[i] += $i; n = NF} END {printf "gpu %d cpu", s[1] / NR / 1e6; for (i = 2; i <= n; i++) printf " %d", s[i] / NR / 1000}' eden/klong.clk) MHz | $(dumpsys thermalservice | grep -m1 -o 'mValue=[0-9.]*') faults $(faults)"
+      y && /post2present histogram/ {getline; t = f = 0; for (i = 1; i <= NF; i++) {split($i, a, "="); t += a[1] * a[2]; f += a[2]} printf " (dropped %d, to screen %.1f)", d, f ? t / f : 0}' eden/klong-ts.txt) | $(awk '{for (i = 1; i <= NF; i++) s[i] += $i; n = NF} END {printf "gpu %d cpu", s[1] / NR / 1e6; for (i = 2; i <= n; i++) printf " %d", s[i] / NR / 1000}' eden/klong.clk) MHz | $(dumpsys thermalservice | grep -m1 -o 'mValue=[0-9.]*') faults $(faults) | $(awk -v t=$u0 -v u=$u1 'NR == FNR {a[$1] = $3; next} {d = $3 - a[$1]; if (d > (u - t) * 10) print int(d / (u - t) + 0.5), $2}' eden/klong.t0 eden/klong.t1 | sort -rn | head -8 | awk '{printf "%s %s%% ", $2, $1}')"
   [ "$(faults)" = 0 ] || exit 5; [ -n "$ROUTE" ] && screencap -p $C/$l-$i.png
   pidof $P > /dev/null || { echo "Eden is gone"; exit 6; }
 done
