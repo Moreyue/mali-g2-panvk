@@ -6,6 +6,7 @@
 #include "panvk_g2_framegen.h"
 #include "panvk_g2_hud.h"
 #include "panvk_g2_interp.h"
+#include "panvk_g2_pace.h"
 #ifdef PANVK_G2_LSFG
 #include "panvk_g2_lsfg.h"
 #endif
@@ -16,6 +17,7 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -31,6 +33,7 @@
 #include "vk_format.h"
 #include "vk_physical_device.h"
 #include "vk_queue.h"
+#include "vk_util.h"
 #include "vulkan/vulkan.h"
 #include "vulkan/vulkan_android.h"
 
@@ -42,6 +45,7 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_hud_pos, "PANVK_G2_HUD_POS", 0)
 DEBUG_GET_ONCE_NUM_OPTION(g2_hud_size, "PANVK_G2_HUD_SIZE", 2)
 DEBUG_GET_ONCE_NUM_OPTION(g2_fps_limit, "PANVK_G2_FPS_LIMIT", 0)
 DEBUG_GET_ONCE_NUM_OPTION(g2_refresh, "PANVK_G2_REFRESH", 120)
+DEBUG_GET_ONCE_NUM_OPTION(g2_pace, "PANVK_G2_PACE", 0)
 
 enum {
    FG_OFF = 0,
@@ -79,6 +83,14 @@ fg_fps_limit(void)
 {
    const int64_t limit = debug_get_option_g2_fps_limit();
    return limit >= 10 && limit <= 240 ? limit : 0;
+}
+
+/* PANVK_G2_PACE: the rate at which the application's frames are to be shown evenly (panvk_g2_pace.h), 0 for as they come. */
+static int
+fg_pace_rate(void)
+{
+   const int64_t rate = debug_get_option_g2_pace();
+   return rate >= 20 && rate <= 144 ? rate : 0;
 }
 
 /* PANVK_G2_REFRESH: the refresh rate asked for while generating, 60..144. */
@@ -145,7 +157,7 @@ struct fg_swapchain {
    struct g2_lsfg *lsfg;
 #endif
    uint32_t image_count;
-   /* generate: frames are generated for it, else it only has the overlay. */
+   /* generate: frames are generated for it, else it only has the overlay or is only paced. */
    bool generate, ready, failed, retired;
    VkCommandPool pool;
    struct fg_slot slots[FG_SLOTS];
@@ -180,6 +192,10 @@ struct fg_swapchain {
    int64_t last_report_ns;
    uint64_t last_frames, last_generated, last_skipped;
    uint64_t acquire_ns, submit_ns, present_ns;
+   /* PANVK_G2_PACE. only_paced: the swapchain is as the application asked for it. */
+   bool only_paced;
+   struct g2_pace pace;
+   int64_t pace_watch_ns, pace_report_ns;
    struct {
       unsigned count, cuts;
       float gpu_ms, difference, moving;
@@ -205,6 +221,7 @@ static PFN_vkGetSwapchainImagesKHR real_GetSwapchainImages;
 static PFN_vkAcquireNextImageKHR real_AcquireNextImage;
 static PFN_vkQueuePresentKHR real_QueuePresent;
 static PFN_vkGetRefreshCycleDurationGOOGLE real_GetRefreshCycleDuration;
+static PFN_vkGetPastPresentationTimingGOOGLE real_GetPastPresentationTiming;
 
 static struct fg_swapchain *
 fg_find(VkSwapchainKHR handle)
@@ -445,6 +462,71 @@ fg_watch_refresh(struct fg_swapchain *sc)
    sc->last_watch_ns = now;
 }
 
+static void
+fg_add_paced(VkDevice device, VkSurfaceKHR surface, VkSwapchainKHR swapchain)
+{
+   struct fg_swapchain sc = {
+      .handle = swapchain,
+      .device = device,
+      .surface = surface,
+      .only_paced = true,
+      .spare = UINT32_MAX,
+      .previous = UINT32_MAX,
+   };
+   pthread_mutex_lock(&fg.lock);
+   for (unsigned i = 0; i < FG_MAX_SWAPCHAINS; i++)
+      if (fg.surfaces[i].surface == surface)
+         sc.window = fg.surfaces[i].window;
+   for (unsigned i = 0; sc.window && i < FG_MAX_SWAPCHAINS; i++) {
+      if (!fg.swapchains[i].handle) {
+         fg.swapchains[i] = sc;
+         break;
+      }
+   }
+   pthread_mutex_unlock(&fg.lock);
+}
+
+/* When this frame is to be on screen. Called at each present of a swapchain without generated frames. */
+static void
+fg_pace(struct fg_swapchain *sc, VkPresentTimeGOOGLE *time)
+{
+   const int64_t now = os_time_get_nano();
+   struct g2_pace *p = &sc->pace;
+
+   /* The screen changes its rate with every touch and some time after. */
+   if (!sc->pace_watch_ns || now - sc->pace_watch_ns > 250000000ll) {
+      const int64_t before = p->refresh_ns;
+      VkRefreshCycleDurationGOOGLE cycle = {0};
+      if (real_GetRefreshCycleDuration(sc->device, sc->handle, &cycle) != VK_SUCCESS)
+         cycle.refreshDuration = 0;
+      g2_pace_set_refresh(p, cycle.refreshDuration, fg_pace_rate());
+      if (llabs(p->refresh_ns - before) > 1000000)
+         mesa_logi("panvk pace: the screen refreshes every %.2f ms, a frame every %.2f ms", p->refresh_ns / 1e6,
+                   p->frame_ns / 1e6);
+      sc->pace_watch_ns = now;
+   }
+
+   VkPastPresentationTimingGOOGLE past[G2_PACE_FRAMES];
+   uint32_t count = ARRAY_SIZE(past);
+   const VkResult result = real_GetPastPresentationTiming(sc->device, sc->handle, &count, past);
+   for (uint32_t i = 0; result >= VK_SUCCESS && i < count; i++)
+      g2_pace_shown(p, past[i].presentID, past[i].actualPresentTime);
+
+   const int64_t from = g2_pace_present(p, now);
+   fg_show_from(sc, from ? from : NATIVE_WINDOW_TIMESTAMP_AUTO);
+   /* The number to know it by later; the time is set already, and 0 leaves it alone. */
+   *time = (VkPresentTimeGOOGLE){.presentID = p->id};
+
+   if (!sc->pace_report_ns)
+      sc->pace_report_ns = now;
+   if (now - sc->pace_report_ns >= 10000000000ll) {
+      mesa_logi("panvk pace: frame %u, %u shown late, %u moved later, %u earlier, %.1f ms from present to screen", p->id,
+                p->missed, p->later, p->earlier, p->lead_ns / 1e6);
+      p->missed = p->later = p->earlier = 0;
+      sc->pace_report_ns = now;
+   }
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
                    const VkAllocationCallbacks *alloc, VkSwapchainKHR *swapchain)
@@ -467,8 +549,12 @@ fg_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR *info,
              info->imageExtent.width, info->imageExtent.height, info->imageFormat,
              info->presentMode, info->minImageCount, info->imageUsage, info->flags,
              usable ? "" : overlay ? ", only the overlay" : ", left as it is");
-   if (!usable && !overlay)
-      return real_CreateSwapchain(device, info, alloc, swapchain);
+   if (!usable && !overlay) {
+      result = real_CreateSwapchain(device, info, alloc, swapchain);
+      if (result == VK_SUCCESS && fg_pace_rate())
+         fg_add_paced(device, info->surface, *swapchain);
+      return result;
+   }
 
    VkSwapchainCreateInfoKHR ours = *info;
    if (usable) {
@@ -1271,6 +1357,27 @@ fg_QueuePresent(VkQueue queue, const VkPresentInfoKHR *info)
 
    VkResult result;
    fg_limit();
+
+   VkPresentTimeGOOGLE time;
+   const VkPresentTimesInfoGOOGLE times = {
+      .sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE,
+      .pNext = info->pNext,
+      .swapchainCount = 1,
+      .pTimes = &time,
+   };
+   VkPresentInfoKHR timed = *info;
+   if (fg_pace_rate() && !sc->generate && sc->window &&
+       !vk_find_struct_const(info->pNext, PRESENT_TIMES_INFO_GOOGLE)) {
+      fg_pace(sc, &time);
+      timed.pNext = &times;
+      info = &timed;
+   }
+   if (sc->only_paced) {
+      result = real_QueuePresent(queue, info);
+      if (result < 0)
+         fg_retire(sc);
+      return result;
+   }
    if (sc->generate && !sc->failed)
       fg_watch_refresh(sc);
    const int64_t t0 = os_time_get_nano();
@@ -1358,9 +1465,10 @@ panvk_g2_framegen_hook_loader(const void *caller)
       {"vkAcquireNextImageKHR", fg_AcquireNextImage, (void **)&real_AcquireNextImage},
       {"vkQueuePresentKHR", fg_QueuePresent, (void **)&real_QueuePresent},
       {"vkGetRefreshCycleDurationGOOGLE", NULL, (void **)&real_GetRefreshCycleDuration},
+      {"vkGetPastPresentationTimingGOOGLE", NULL, (void **)&real_GetPastPresentationTiming},
    };
 
-   if (fg_mode() <= FG_OFF && !fg_hud_level() && !fg_fps_limit())
+   if (fg_mode() <= FG_OFF && !fg_hud_level() && !fg_fps_limit() && !fg_pace_rate())
       return;
    pthread_mutex_lock(&lock);
    if (done)
