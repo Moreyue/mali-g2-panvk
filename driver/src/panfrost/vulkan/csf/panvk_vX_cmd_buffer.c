@@ -2258,7 +2258,7 @@ g2_quiet_record(struct panvk_cmd_buffer *cmdbuf,
          q->point[j] = cmdbuf->state.cs[j].relative_sync_point;
          /* A signal that waited for the jobs instead of the subqueue is no wait of its own. */
          q->sb[j] = deps->src[j].wait_sb_mask;
-         q->signal_sb[j] = q->sb[j] | deps->g2_signal_defer_sb[j];
+         q->signal_sb[j] = q->sb[j] | deps->g2_signal_defer_sb[j] | deps->g2_defer_flush_sb[j];
          q->flush[j] = deps->src[j].cache_flush;
          q->flush[j].others |= deps->g2_defer_others[j];
          keep = true;
@@ -2511,6 +2511,7 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
             cs_flush_caches(b, MALI_CS_FLUSH_MODE_NONE, MALI_CS_FLUSH_MODE_NONE,
                             deps.g2_defer_others[i], flush_id,
                             cs_defer(deps.g2_signal_defer_sb[i], SB_ID(DEFERRED_FLUSH)));
+            deps.g2_defer_flush_sb[i] = deps.g2_signal_defer_sb[i];
             deps.g2_signal_defer_sb[i] = SB_MASK(DEFERRED_FLUSH);
          }
          if (deps.g2_signal_defer_sb[i])
@@ -2562,6 +2563,13 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
             g2_signaled |= BITFIELD_BIT(i);
             continue;
          }
+         /* These signals are counted: one that does not wait for the jobs would stand for an older
+          * one that still does. */
+         if (deps.g2_signal_defer_sb[i])
+            signal_async = cs_defer(deps.g2_signal_defer_sb[i] | SB_MASK(DEFERRED_FLUSH),
+                                    SB_ID(DEFERRED_SYNC));
+         else
+            cs_wait_slot(b, SB_ID(DEFERRED_SYNC));
 #else
          assert(deps.src[i].wait_sb_mask);
 #endif

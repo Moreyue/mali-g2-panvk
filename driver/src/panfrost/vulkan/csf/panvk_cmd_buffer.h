@@ -248,8 +248,10 @@ struct panvk_cs_deps {
     * first. */
    uint32_t g2_signal_defer_sb[PANVK_SUBQUEUE_COUNT];
    /* PANVK_G2_IRD bit 5: the read-only cache invalidation such a signal still needs, issued
-    * on the same scoreboards before it. */
+    * on the same scoreboards before it: g2_defer_flush_sb, once it is. The signal then waits for
+    * the invalidation instead. */
    enum mali_cs_other_flush_mode g2_defer_others[PANVK_SUBQUEUE_COUNT];
+   uint32_t g2_defer_flush_sb[PANVK_SUBQUEUE_COUNT];
 
    struct panvk_cs_crc_deps crc;
 };

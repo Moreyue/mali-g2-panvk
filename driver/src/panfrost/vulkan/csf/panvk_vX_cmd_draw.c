@@ -6694,7 +6694,9 @@ g2_plain_remember(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
       p->ok &= att->storeOp == VK_ATTACHMENT_STORE_OP_STORE &&
                att->resolveMode == VK_RESOLVE_MODE_NONE;
       vk_foreach_struct_const(sType, ext, att->pNext) {
-         if (sType != VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INITIAL_LAYOUT_INFO_MESA)
+         if (sType == VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_FLAGS_INFO_KHR)
+            p->ok &= !((const VkRenderingAttachmentFlagsInfoKHR *)ext)->flags;
+         else if (sType != VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INITIAL_LAYOUT_INFO_MESA)
             p->ok = false;
       }
    }
