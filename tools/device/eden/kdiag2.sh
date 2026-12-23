@@ -7,7 +7,7 @@ R=/data/local/tmp/mali-g2; P=com.miHoYo.Yuanshen.nightly; F=/storage/emulated/0/
 [ $(sh touched.sh) -ge 60 ] || { echo touched; exit 4; }
 l=$1; shift
 timeout 20 am force-stop $P; sleep 2
-CF=$F/config/config.ini; KEEP=eden/config.kb; keys=; G=/sys/class/devfreq/gpufreq_core; lo=$(cat $G/min_freq); hi=$(cat $G/max_freq)
+CF=$F/config/config.ini; KEEP=eden/config.kb; keys=; G=/sys/class/devfreq/gpufreq_core; lo=$(tr ' ' '\n' < $G/available_frequencies | grep . | sort -n | head -1); hi=$(tr ' ' '\n' < $G/available_frequencies | grep . | sort -n | tail -1)
 [ -s $KEEP ] && { echo "$KEEP is there: a run was killed, look first"; exit 2; }
 cp $CF $KEEP
 line() { sed -e "s|^$1\\\\default=.*|$1\\\\default=$2|" -e "s|^$1=.*|$1=$3|" $CF > eden/cfg.kb; [ -s eden/cfg.kb ] && cat eden/cfg.kb > $CF; rm -f eden/cfg.kb; }

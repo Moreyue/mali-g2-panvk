@@ -7,7 +7,7 @@
 R=/data/local/tmp/mali-g2; P=com.miHoYo.Yuanshen.nightly; G=/sys/class/devfreq/gpufreq_core; cd $R
 if pidof io.github.freefrank.lostodyssey com.totkrecompandroid $P > /dev/null; then echo busy; echo K439_DONE; exit 3; fi
 [ -d $R/eden-before/gpu_driver ] || { echo "no eden-before"; echo K439_DONE; exit 2; }
-lo=$(cat $G/min_freq); hi=$(cat $G/max_freq)
+lo=$(tr ' ' '\n' < $G/available_frequencies | grep . | sort -n | head -1); hi=$(tr ' ' '\n' < $G/available_frequencies | grep . | sort -n | tail -1)
 restore() { pkill -f pinfreq.sh; echo $hi > $G/max_freq; echo $lo > $G/min_freq
   for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done; timeout 20 am force-stop $P
   echo "gpu $(cat $G/min_freq) $(cat $G/max_freq) props $(getprop | grep -E 'debug.mesa.*\[[^]]' | tr '\n' ' ')"; echo K439_DONE; }

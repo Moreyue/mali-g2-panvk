@@ -9,7 +9,7 @@ t=$1; pkg=$2; L=$3; shift 3; [ -n "$1" ] || { echo usage; exit 2; }
 if pidof io.github.freefrank.lostodyssey com.totkrecompandroid $P > /dev/null; then echo busy; echo K462_DONE; exit 3; fi
 T0=$(cut -d. -f1 /proc/uptime)
 faults() { dmesg | grep -v -E '\[wlan\]|Untracked process|mi_lb_do_compile|Process delayed fence' | grep -i -E 'page fault|device lost|gpu reset|soft.reset|timed out|timeout|CS FATAL|FATAL_CS' | awk -F'[][]' -v t=$T0 '$2+0 > t {n++} END {print n+0}'; }
-lo=$(cat $G/min_freq); hi=$(cat $G/max_freq)
+lo=$(tr ' ' '\n' < $G/available_frequencies | grep . | sort -n | head -1); hi=$(tr ' ' '\n' < $G/available_frequencies | grep . | sort -n | tail -1)
 restore() { pkill -f pinfreq.sh; echo $hi > $G/max_freq; echo $lo > $G/min_freq
   for p in $(getprop | grep -o 'debug\.mesa\.[a-z0-9.]*' | sort -u); do setprop $p ""; done; timeout 20 am force-stop $P
   echo "gpu $(cat $G/min_freq) $(cat $G/max_freq) dmesg $(faults)"; echo K462_DONE; }
