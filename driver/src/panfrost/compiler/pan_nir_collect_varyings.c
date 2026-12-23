@@ -143,14 +143,15 @@ walk_varyings(UNUSED nir_builder *b, nir_instr *instr, void *data)
 
    nir_io_semantics sem = nir_intrinsic_io_semantics(intr);
 
-   /* nir_opt_varyings (called in the GL linker) marks clip distance VS outputs
-    * as no_varying but nir_lower_clip_fs actually uses them.
+   /* nir_opt_varyings marks VS outputs the fragment shader does not read as
+    * no_varying. Some of them are still used: nir_lower_clip_fs reads the clip
+    * distances, and the tiler reads the point size and the layer.
     */
-   bool is_clip_dist_vs_output = is_store &&
-      (sem.location == VARYING_SLOT_CLIP_DIST0 ||
-       sem.location == VARYING_SLOT_CLIP_DIST1);
+   const uint64_t used_outputs = VARYING_BIT_CLIP_DIST0 | VARYING_BIT_CLIP_DIST1 |
+                                 VARYING_BIT_PSIZ | VARYING_BIT_LAYER;
 
-   if (sem.no_varying && !is_clip_dist_vs_output)
+   if (sem.no_varying &&
+       !(is_store && sem.location < 64 && (BITFIELD64_BIT(sem.location) & used_outputs)))
       return false;
 
    /* Count currently contains the number of components accessed by this
