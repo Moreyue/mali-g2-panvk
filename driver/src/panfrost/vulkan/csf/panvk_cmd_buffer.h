@@ -905,6 +905,12 @@ struct panvk_cmd_buffer {
          uint64_t key;
          struct g2_ranges att;
       } g2_merge;
+      /* PANVK_G2_PASS_PROF: slot + 1 of the render pass being recorded, the draws and passes that
+       * went into it, and why it ended: enum panvk_g2_pm_why, 32 + it when the pass was divided,
+       * 64 + enum panvk_g2_pm_no when it was never held. */
+      struct {
+         uint32_t slot, draws, passes, why;
+      } g2_pprof;
       /* PANVK_G2_PASS_MERGE: a render pass whose fragment job is held back at its end, so that the
        * next one on the same attachments can go on with its tiler context and frame descriptors.
        * Nothing but plain barriers and work on the other subqueues may come in between: whoever

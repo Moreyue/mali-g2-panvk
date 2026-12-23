@@ -148,7 +148,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_AFBC_CRC` | **1**（2.69 §46 起） | 1 时 v15 的 AFBC 渲染目标也开 CRC（transaction elimination）。早期单开 TOTK 略慢；和 `CRC_INTERSECT`、`UNUSED_ATT=3` 一起 TOTK 约 −1%、LOR −2%（2.6、2.14、2.29、2.69）。exp361 以前清除色的签名会撞，换一种颜色清除时没画到的 tile 可能留着旧颜色（2.70 §49） |
 | `PANVK_G2_CRC_BPP` | 4 | 建 CRC 表的像素字节数上限。8 时 RGBA16F 目标也有 CRC（AFBC 目标还要 `AFBC_CRC=1`）。合成测试持平原厂，LOR 整帧 +2.8%（2.28、2.29） |
 | `PANVK_G2_CRC_ALIAS` | **1**（exp369 起） | 和别的图像或缓冲共用内存的图像不靠 CRC 省写回：后绑定的一开始就没有 CRC 表，先绑定的照常写和作废、只是不再读（exp370 起，已录好的命令缓冲也对）。0：旧做法，共用内存的 render target 会留下别人的画面（`vulkan_alias`，2.70 §49） |
-| `PANVK_G2_AFBC_STORAGE` | 0（exp374 起） | 带 storage 用途的颜色目标怎么压缩。Eden 等 yuzu 系模拟器给几乎所有颜色目标都加这个用途，驱动因此不用 AFBC。2：照样压缩，内存里另留一份未压缩的布局，第一次写 storage 描述符时把内容转过去，之后不再压缩；只适合边录命令边写描述符的程序。3：只对引擎名是 `yuzu Emulator` 的程序按 2 做。1：只用来估价，往压缩图像的 storage 写入会丢掉。只管 2D、单层、单 mip、单采样、不小于 128×128 的图像。测试 `vulkan_afbcsto`。待测 |
+| `PANVK_G2_AFBC_STORAGE` | 0（exp374 起） | 带 storage 用途的颜色目标怎么压缩。Eden 等 yuzu 系模拟器给几乎所有颜色目标都加这个用途，驱动因此不用 AFBC。2：照样压缩，内存里另留一份未压缩的布局，第一次写 storage 描述符时把内容转过去，之后不再压缩；只适合边录命令边写描述符的程序。3：只对引擎名是 `yuzu Emulator` 的程序按 2 做。1：只用来估价，往压缩图像的 storage 写入会丢掉。只管 2D、单层、单 mip、单采样、不小于 128×128 的图像。测试 `vulkan_afbcsto`（exp376 上 2、3 都是 0 错）。卡比开 Eden 异步时没有提高帧率，GPU 频率也没降，所以默认留在 0（2.70 §51） |
 | `PANVK_G2_CRC_INTERSECT` | **1**（2.69 §46 起） | 1 时 `force_clean_tile` 不再因为有 CRC 把 INTERSECT 改成 ALWAYS（去掉 `has_crc` 项）；只和 `PANVK_G2_AFBC_CRC=1`、`PANVK_G2_CRC_BPP=8` 一起开才有意义。2.69 起默认开。上机结果见 2.43 A |
 | `PANVK_G2_ZS_EXP` | 0 | 写深度的 shader 保留 early kill：位 0 按声明的保守深度方向，位 1 无条件（**不安全**，只测量）（2.12） |
 | `PANVK_G2_ZS_PRELOAD` | **1**（2.55 起） | ZS 预载 frame shader 的模式：0 `PREPASS_ALWAYS`（默认），1 `PREPASS_INTERSECT`，2 `INTERSECT`（2.12）。开 HSR 时 2 会画错（2.69 §31） |
@@ -243,6 +243,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_HIER_MASK` | 0 | 通用选择为 0 时写的 tiler hierarchy mask；原厂 TOTK 写 0xAC（172），设 172 无收益（2.69 §59、§60） |
 | `PANVK_G2_VT_SPLIT` | 0 | 位 0：render pass 开始处 VT 只发等 COMPUTE 的等待，等 FRAG 的照 draw 规则延后。无收益（2.69 §70、§71） |
 | `PANVK_G2_BDA_WIDEN_NEVER` | 0 | 只用于测量：屏障从不为 BDA / UBO 预载加宽（不安全）。见 2.62、2.69 §67 |
+| `PANVK_G2_PASS_PROF` | 0（exp377 起） | 只用于测量，要和 `PANVK_G2_DIAGNOSTICS` 一起开：在每个渲染 pass 的 tiling 和片元作业前后写 GPU 时间戳，每 5 秒把最近 2048 个写进诊断日志（`pprof` 行），用 `tools/analysis/pprof.py` 汇总。不影响 pass 合并。还没在平板上跑过 |
 | `PANVK_G2_FS_PROFILE` | 0 | 片元样本采集：正值每录制 1024 个可采集 draw 检查秒数阈值，负值按录制 draw 数触发，结果在 `Download/panvk-fsprof/`（2.44、2.57） |
 | `PANVK_G2_DUMP_FS_MIN`、`PANVK_G2_DUMP_FS_COUNT` | 14000、96 | 诊断模式下导出二进制不小于 MIN 字节的片元 shader NIR，最多 COUNT 个（2.42） |
 | `BDAWRITE_PILOT` | — | `vulkan_bdawrite` 的环境变量，不是驱动属性。1 时片元 shader 做 13 种整数测试，和 `BDAWRITE_OUTSIDE` 互斥（2.42 E） |

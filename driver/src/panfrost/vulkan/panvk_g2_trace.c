@@ -88,6 +88,7 @@ panvk_g2_trace(const char *format, ...)
        strncmp(format, "dvsstat", 7) && strncmp(format, "acqstat", 7) &&
        strncmp(format, "sbwstat", 7) && strncmp(format, "earlyzs", 7) &&
        strncmp(format, "latstat", 7) && strncmp(format, "gapstat", 7) &&
+       strncmp(format, "pprof", 5) &&
        strncmp(format, "shader ready", 12) && strncmp(format, "image ", 6))
       goto out;
    char message[1024];

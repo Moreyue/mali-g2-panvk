@@ -49,6 +49,9 @@ struct panvk_cmd_buffer;
 #if PAN_ARCH == 15
 void panvk_per_arch(device_init_fsprof)(struct panvk_device *dev);
 void panvk_per_arch(device_finish_fsprof)(struct panvk_device *dev);
+void panvk_per_arch(device_init_pprof)(struct panvk_device *dev);
+void panvk_per_arch(device_finish_pprof)(struct panvk_device *dev);
+void panvk_per_arch(g2_pprof_dump)(const struct panvk_device *dev);
 #endif
 
 struct panvk_attrib_buf {

@@ -568,6 +568,147 @@ panvk_per_arch(device_finish_fsprof)(struct panvk_device *dev)
    vk_free(&dev->vk.alloc, prof);
 }
 
+/* PANVK_G2_PASS_PROF=1 (debug.mesa.panvk.g2.pass.prof, with PANVK_G2_DIAGNOSTICS), measuring only:
+ * GPU timestamps around the tiling and the fragment job of every render pass, in a ring of slots.
+ * Every five seconds the newest PPROF_DUMP finished ones go to the trace file, a line each, for
+ * tools/analysis/pprof.py. Pass merging works as without it. */
+DEBUG_GET_ONCE_NUM_OPTION(g2_pass_prof, "PANVK_G2_PASS_PROF", 0)
+#define PPROF_SLOTS 8192
+#define PPROF_DUMP 2048
+
+enum { PPROF_FRAG_BEGIN, PPROF_FRAG_END, PPROF_VT_BEGIN, PPROF_VT_END, PPROF_TS_COUNT };
+
+struct g2_pprof {
+   struct panvk_priv_bo *bo;
+   uint32_t next;
+   int64_t last_ns;
+   struct {
+      uint16_t w, h, tile;
+      uint8_t rts, loads, stores, why;
+      uint32_t draws, passes, fmt;
+   } info[PPROF_SLOTS];
+};
+
+void
+panvk_per_arch(device_init_pprof)(struct panvk_device *dev)
+{
+   if (!debug_get_option_g2_pass_prof() || !panvk_g2_diagnostics)
+      return;
+
+   struct g2_pprof *prof =
+      vk_zalloc(&dev->vk.alloc, sizeof(*prof), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+   if (!prof)
+      return;
+   if (panvk_priv_bo_create(dev, PPROF_SLOTS * PPROF_TS_COUNT * sizeof(uint64_t), 0,
+                            VK_SYSTEM_ALLOCATION_SCOPE_DEVICE, &prof->bo) != VK_SUCCESS) {
+      vk_free(&dev->vk.alloc, prof);
+      return;
+   }
+   prof->last_ns = os_time_get_nano();
+   dev->g2_pprof = prof;
+}
+
+void
+panvk_per_arch(device_finish_pprof)(struct panvk_device *dev)
+{
+   if (!dev->g2_pprof)
+      return;
+   panvk_priv_bo_unref(dev->g2_pprof->bo);
+   vk_free(&dev->vk.alloc, dev->g2_pprof);
+   dev->g2_pprof = NULL;
+}
+
+void
+panvk_per_arch(g2_pprof_dump)(const struct panvk_device *dev)
+{
+   struct g2_pprof *prof = dev->g2_pprof;
+   const int64_t now = os_time_get_nano();
+
+   if (!prof || now - p_atomic_read(&prof->last_ns) < 5000000000ll)
+      return;
+   p_atomic_set(&prof->last_ns, now);
+   /* The newest ones may not have run yet. */
+   const uint32_t end = p_atomic_read(&prof->next) - 768, begin = end - PPROF_DUMP;
+   if ((int32_t)begin < 0)
+      return;
+   panvk_g2_trace("pprof begin freq=%" PRIu64, dev->kmod.dev->props.timestamp_frequency);
+   for (uint32_t i = begin; i != end; i++) {
+      const uint32_t s = i % PPROF_SLOTS;
+      const uint64_t *ts = (const uint64_t *)prof->bo->addr.host + s * PPROF_TS_COUNT;
+      __typeof__(prof->info[0]) in = prof->info[s];
+
+      panvk_g2_trace("pprof %u %ux%u t%u rt%u z%u ld%x st%x f%u d%u p%u w%u %" PRIu64 " %" PRIu64
+                     " %" PRIu64 " %" PRIu64, i, in.w, in.h, in.tile, in.rts & 15, in.rts >> 4,
+                     in.loads, in.stores, in.fmt, in.draws, in.passes, in.why,
+                     ts[PPROF_FRAG_BEGIN], ts[PPROF_FRAG_END], ts[PPROF_VT_BEGIN],
+                     ts[PPROF_VT_END]);
+   }
+}
+
+static uint32_t
+g2_pprof_slot(struct panvk_cmd_buffer *cmdbuf)
+{
+   struct g2_pprof *prof = to_panvk_device(cmdbuf->vk.base.device)->g2_pprof;
+
+   if (!cmdbuf->state.g2_pprof.slot) {
+      const uint32_t s = (p_atomic_inc_return(&prof->next) - 1) % PPROF_SLOTS;
+
+      memset((uint64_t *)prof->bo->addr.host + s * PPROF_TS_COUNT, 0,
+             PPROF_TS_COUNT * sizeof(uint64_t));
+      memset(&prof->info[s], 0, sizeof(prof->info[s]));
+      cmdbuf->state.g2_pprof.slot = s + 1;
+   }
+   return cmdbuf->state.g2_pprof.slot - 1;
+}
+
+static void
+g2_pprof_stamp(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b, unsigned what,
+               struct cs_async_op async)
+{
+   const struct g2_pprof *prof = to_panvk_device(cmdbuf->vk.base.device)->g2_pprof;
+   if (!prof)
+      return;
+
+   struct cs_index addr = cs_scratch_reg64(b, CS_REG_SCRATCH_COUNT - 2);
+
+   if (!async.indirect)
+      async.signal_slot = SB_ID(DEFERRED_SYNC);
+   cs_move64_to(b, addr, prof->bo->addr.dev +
+                            (g2_pprof_slot(cmdbuf) * PPROF_TS_COUNT + what) * sizeof(uint64_t));
+   cs_store_state(b, addr, 0, MALI_CS_STATE_TIMESTAMP, async);
+}
+
+/* The fragment job of the slot is recorded. */
+static void
+g2_pprof_done(struct panvk_cmd_buffer *cmdbuf)
+{
+   struct g2_pprof *prof = to_panvk_device(cmdbuf->vk.base.device)->g2_pprof;
+   if (!prof)
+      return;
+
+   const struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
+   const struct pan_fb_layout *fb = &render->fb.layout;
+   __typeof__(prof->info[0]) *in = &prof->info[g2_pprof_slot(cmdbuf)];
+
+   in->w = fb->width_px;
+   in->h = fb->height_px;
+   in->tile = MIN2(fb->tile_size_px, UINT16_MAX);
+   in->rts = fb->rt_count | (fb->z_format != PIPE_FORMAT_NONE) << 4 |
+             (fb->s_format != PIPE_FORMAT_NONE) << 5;
+   for (unsigned i = 0; i < MIN2(fb->rt_count, 6); i++) {
+      in->loads |= (render->fb.load.rts[i].in_bounds_load == PAN_FB_LOAD_IMAGE) << i;
+      in->stores |= render->fb.store.rts[i].store << i;
+   }
+   in->loads |= (render->fb.load.z.in_bounds_load == PAN_FB_LOAD_IMAGE) << 6 |
+                (render->fb.load.s.in_bounds_load == PAN_FB_LOAD_IMAGE) << 7;
+   in->stores |= render->fb.store.zs.store << 6 | render->fb.store.s.store << 7;
+   in->fmt = fb->rt_count ? fb->rt_formats[0] : fb->z_format;
+   in->draws = cmdbuf->state.g2_pprof.draws;
+   in->passes = cmdbuf->state.g2_pprof.passes;
+   in->why = cmdbuf->state.g2_pprof.why;
+   memset(&cmdbuf->state.g2_pprof, 0, sizeof(cmdbuf->state.g2_pprof));
+}
+
 /* PANVK_G2_VS_PROFILE=<seconds> (debug.mesa.panvk.g2.vs.profile), measuring only, default 0:
  * CPU-side count of the draws recorded per vertex shader binary (hash, bytes, the compiler's
  * instruction and load/store counts, draws, vertices x instances, indirect draws, whose vertex
@@ -2130,6 +2271,9 @@ get_tiler_desc(struct panvk_cmd_buffer *cmdbuf)
                    cs_scratch_reg_tuple(b, 0, 2));
 
    cs_vt_start(b, cs_now());
+#if PAN_ARCH == 15
+   g2_pprof_stamp(cmdbuf, b, PPROF_VT_BEGIN, cs_now());
+#endif
    return VK_SUCCESS;
 }
 
@@ -6178,6 +6322,7 @@ panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
          panvk_per_arch(g2_inv_now)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER);
 
       panvk_g2_rec_stat(PANVK_G2_REC_DRAW);
+      cmdbuf->state.g2_pprof.draws++;
       if (fs_var && fs_var->info.fs.g2_no_atest) {
          panvk_g2_rec_stat(PANVK_G2_REC_NOATEST);
          if (cmdbuf->vk.dynamic_graphics_state.ms.alpha_to_coverage_enable)
@@ -7281,6 +7426,7 @@ flush_tiling(struct panvk_cmd_buffer *cmdbuf)
    }
    cs_vt_end(b, cs_defer_indirect());
 #if PAN_ARCH == 15
+   g2_pprof_stamp(cmdbuf, b, PPROF_VT_END, cs_defer_indirect());
    if (debug_get_option_g2_shared_sb()) {
       cs_emit(b, SHARED_SB_INC, I) {
          I.shared_entry = G2_TILING_SHARED_SB;
@@ -7878,6 +8024,10 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
       cs_wait_slot(b, SB_ID(IMM_FLUSH));
    }
 
+#if PAN_ARCH == 15
+   g2_pprof_stamp(cmdbuf, b, PPROF_FRAG_BEGIN, cs_now());
+#endif
+
    struct cs_index fbd_pointer = cs_sr_reg64(b, FRAGMENT, FBD_POINTER);
 
    if (cmdbuf->state.gfx.render.layer_count <= 1) {
@@ -8044,6 +8194,8 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
       }
 
 #if PAN_ARCH == 15
+      g2_pprof_stamp(cmdbuf, b, PPROF_FRAG_END, async);
+      g2_pprof_done(cmdbuf);
       if (!(debug_get_option_g2_pass_nosig() & 1))
 #endif
       panvk_instr_sync64_add(cmdbuf, PANVK_SUBQUEUE_FRAGMENT, true,
@@ -8139,6 +8291,7 @@ panvk_per_arch(g2_pm_close)(struct panvk_cmd_buffer *cmdbuf, unsigned why)
 
    assert(pm->hold && !pm->cont);
    panvk_g2_rec_stat(PANVK_G2_REC_PM_CLOSE + why);
+   cmdbuf->state.g2_pprof.why = why;
    pm->hold = pm->barrier_ok = false;
    cmdbuf->state.gfx.render.tiler = pm->tiler;
    cmdbuf->state.gfx.render.fbds = pm->fbds;
@@ -8158,6 +8311,7 @@ panvk_per_arch(g2_pm_split)(struct panvk_cmd_buffer *cmdbuf, unsigned why, bool 
 
    assert(pm->cont && !pm->hold);
    panvk_g2_rec_stat(PANVK_G2_REC_PM_SPLIT + why);
+   cmdbuf->state.g2_pprof.why = 32 + why;
    pm->cont = false;
    pm->verts = 0;
    ird->owed |= pm->owed;
@@ -8197,7 +8351,9 @@ g2_pm_try_hold(struct panvk_cmd_buffer *cmdbuf)
    else if (pm->known && render->oq.last &&
             !panvk_per_arch(g2_oq_defer)(cmdbuf, render->oq.last, 1))
       no = PANVK_G2_PM_NO_QUERY;
+   cmdbuf->state.g2_pprof.passes++;
    if (!pm->known || no != PANVK_G2_PM_OK) {
+      cmdbuf->state.g2_pprof.why = 64 + (pm->known ? no : PANVK_G2_PM_NO_COUNT + 1);
       if (pm->known)
          panvk_g2_rec_stat(PANVK_G2_REC_PM_NO + no);
       return false;

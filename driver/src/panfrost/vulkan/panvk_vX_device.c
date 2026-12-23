@@ -875,6 +875,7 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
 
 #if PAN_ARCH == 15
    panvk_per_arch(device_init_fsprof)(device);
+   panvk_per_arch(device_init_pprof)(device);
 #endif
    if (PAN_ARCH == 15) {
       panvk_g2_rec_init(device);
@@ -956,6 +957,7 @@ panvk_per_arch(destroy_device)(struct panvk_device *device,
 
 #if PAN_ARCH == 15
    panvk_per_arch(device_finish_fsprof)(device);
+   panvk_per_arch(device_finish_pprof)(device);
 #endif
 
 #if PAN_ARCH < 9
