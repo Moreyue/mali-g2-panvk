@@ -236,6 +236,13 @@ TEMPLATE_C = Template(COPYRIGHT + """
 #include "vulkan/runtime/vk_descriptor_update_template.h"
 #include "vulkan/runtime/vk_descriptor_set_layout.h"
 
+/* The vk_cmd_enqueue_if_deferred_* wrappers next to each other, to take little of the instruction cache. */
+#if defined(__ELF__) && defined(__GNUC__)
+#define IF_DEFERRED_SECTION __attribute__((section(".text.vk_cmd_if_deferred")))
+#else
+#define IF_DEFERRED_SECTION
+#endif
+
 const char *vk_cmd_queue_type_names[] = {
 % for c in commands:
 % if c.guard is not None:
@@ -623,8 +630,11 @@ vk_cmd_enqueue_unless_primary_${c.name}(${c.decl_params()})
    }
 }
 
-VKAPI_ATTR void VKAPI_CALL
-vk_cmd_enqueue_if_deferred_${c.name}(${c.decl_params()})
+/* Out of line: the wrapper is called for every command of every command buffer, and is a few
+ * instructions without a stack frame as long as nothing is put off.
+ */
+static ATTRIBUTE_NOINLINE void
+defer_${c.name}(${c.decl_params()})
 {
    VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
 
@@ -632,11 +642,19 @@ vk_cmd_enqueue_if_deferred_${c.name}(${c.decl_params()})
       vk_cmd_enqueue_${c.name}(${c.call_params()});
       vk_command_buffer_deferred(cmd_buffer);
    } else {
-      const struct vk_device_dispatch_table *disp =
-         cmd_buffer->base.device->command_dispatch_table;
-
-      disp->${c.name}(${c.call_params()});
+      cmd_buffer->base.device->command_dispatch_table->${c.name}(${c.call_params()});
    }
+}
+
+VKAPI_ATTR IF_DEFERRED_SECTION void VKAPI_CALL
+vk_cmd_enqueue_if_deferred_${c.name}(${c.decl_params()})
+{
+   VK_FROM_HANDLE(vk_command_buffer, cmd_buffer, commandBuffer);
+
+   if (unlikely(cmd_buffer->deferred.active))
+      defer_${c.name}(${c.call_params()});
+   else
+      cmd_buffer->base.device->command_dispatch_table->${c.name}(${c.call_params()});
 }
 % if c.guard is not None:
 #endif // ${c.guard}
