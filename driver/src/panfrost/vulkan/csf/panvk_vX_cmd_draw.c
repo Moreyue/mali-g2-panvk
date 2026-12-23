@@ -1185,10 +1185,12 @@ prepare_vs_driver_set(struct panvk_cmd_buffer *cmdbuf, uint32_t repeat_count)
    if (!driver_set.gpu)
       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
 
-   /* The table has room for every attribute; those the shader does not read are left alone. */
+   /* The table has room for every attribute; those the shader does not read are left alone.
+    * VERT_BIT_GENERIC_ALL stops at location 15 and is no use here. */
    const uint32_t attribs_read =
-      (panvk_shader_hw_variant(cmdbuf->state.gfx.vs.shader)->info.attributes_read &
-       VERT_BIT_GENERIC_ALL) >> VERT_ATTRIB_GENERIC0;
+      panvk_shader_hw_variant(cmdbuf->state.gfx.vs.shader)->info.attributes_read >>
+      VERT_ATTRIB_GENERIC0;
+   STATIC_ASSERT(MAX_VS_ATTRIBS == 32);
 
    for (uint32_t r = 0; r < repeat_count; r++) {
       u_foreach_bit(i, attribs_read) {
