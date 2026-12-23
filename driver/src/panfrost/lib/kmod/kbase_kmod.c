@@ -1479,6 +1479,8 @@ ks_now(void)
    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
 }
 
+void (*pan_kmod_kbase_wait_hook)(uint64_t from_ns, uint64_t to_ns, int ret);
+
 /* Called with ks_lock held. WAIT_AVAILABLE is satisfied by a submitted object, everything else
  * waits for it to be signaled; WAIT_FOR_SUBMIT needs nothing extra, an unsubmitted object just
  * keeps the wait going. */
@@ -1588,9 +1590,15 @@ static int
 ks_wait(struct util_sync_provider *p, uint32_t *handles, unsigned n, int64_t timeout_nsec,
         unsigned flags, uint32_t *first_signaled)
 {
+   const uint64_t from = pan_kmod_kbase_wait_hook ? ks_now() : 0;
    pthread_mutex_lock(&ks_lock);
    const int ret = ks_wait_locked(handles, n, timeout_nsec, flags, first_signaled);
    pthread_mutex_unlock(&ks_lock);
+   if (from) {
+      const uint64_t to = ks_now();
+      if (to - from > 50000)
+         pan_kmod_kbase_wait_hook(from, to, ret);
+   }
    return ks_ret(ret);
 }
 

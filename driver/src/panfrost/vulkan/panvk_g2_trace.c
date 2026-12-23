@@ -144,6 +144,60 @@ out:
    errno = saved_errno;
 }
 
+void
+panvk_g2_trace_block(const char *text, unsigned long length)
+{
+   pthread_once(&trace_once, init_trace);
+   if (trace_file_fd >= 0 && length)
+      (void)!write(trace_file_fd, text, length);
+}
+
+#define CPU_MARKS 8192
+bool panvk_g2_cpu_marks;
+static struct {
+   unsigned long long t0, t1;
+   unsigned tid, arg;
+   char kind;
+} cpu_marks[CPU_MARKS];
+static atomic_uint cpu_mark_next;
+
+void
+panvk_g2_cpu_mark(char kind, unsigned long long t0, unsigned long long t1, unsigned arg)
+{
+   if (!panvk_g2_cpu_marks)
+      return;
+   const unsigned i = atomic_fetch_add_explicit(&cpu_mark_next, 1, memory_order_relaxed);
+   __typeof__(cpu_marks[0]) *m = &cpu_marks[i % CPU_MARKS];
+   m->t0 = t0;
+   m->t1 = t1;
+   m->tid = syscall(SYS_gettid);
+   m->arg = arg;
+   m->kind = kind;
+}
+
+/* Called by one thread at a time. A mark being written meanwhile may come out torn: measuring
+ * only, and the script drops what makes no sense. */
+void
+panvk_g2_cpu_mark_dump(void)
+{
+   static unsigned from;
+   const unsigned end = atomic_load_explicit(&cpu_mark_next, memory_order_relaxed);
+   if (end - from > CPU_MARKS)
+      from = end - CPU_MARKS;
+   char text[8192];
+   int length = 0;
+   for (; from != end; from++) {
+      const __typeof__(cpu_marks[0]) m = cpu_marks[from % CPU_MARKS];
+      length += snprintf(text + length, sizeof(text) - length, " pprof cpu %c %u %llu %llu %u\n",
+                         m.kind ? m.kind : '?', m.tid, m.t0, m.t1, m.arg);
+      if (length > (int)sizeof(text) - 128) {
+         panvk_g2_trace_block(text, length);
+         length = 0;
+      }
+   }
+   panvk_g2_trace_block(text, length);
+}
+
 static pthread_mutex_t draw_key_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
    unsigned long long key;

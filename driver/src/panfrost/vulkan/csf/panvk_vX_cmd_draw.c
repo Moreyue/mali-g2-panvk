@@ -570,17 +570,17 @@ panvk_per_arch(device_finish_fsprof)(struct panvk_device *dev)
 
 /* PANVK_G2_PASS_PROF=1 (debug.mesa.panvk.g2.pass.prof, with PANVK_G2_DIAGNOSTICS), measuring only:
  * GPU timestamps around the tiling and the fragment job of every render pass, in a ring of slots.
- * Every five seconds the newest PPROF_DUMP finished ones go to the trace file, a line each, for
- * tools/analysis/pprof.py. Pass merging works as without it. */
+ * Every five seconds the newest PPROF_DUMP finished ones and what the CPU did (panvk_g2_cpu_mark())
+ * go to the trace file, a line each, for tools/analysis/pprof.py and pprof_frames.py. Pass merging works as without it. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_pass_prof, "PANVK_G2_PASS_PROF", 0)
-#define PPROF_SLOTS 8192
-#define PPROF_DUMP 2048
+#define PPROF_SLOTS 32768
+#define PPROF_DUMP 24576
 
 enum { PPROF_FRAG_BEGIN, PPROF_FRAG_END, PPROF_VT_BEGIN, PPROF_VT_END, PPROF_TS_COUNT };
 
 struct g2_pprof {
    struct panvk_priv_bo *bo;
-   uint32_t next;
+   uint32_t next, dumped;
    int64_t last_ns;
    struct {
       uint16_t w, h, tile;
@@ -588,6 +588,12 @@ struct g2_pprof {
       uint32_t draws, passes, fmt;
    } info[PPROF_SLOTS];
 };
+
+static void
+g2_pprof_wait(uint64_t from_ns, uint64_t to_ns, int ret)
+{
+   panvk_g2_cpu_mark('W', from_ns, to_ns, ret != 0);
+}
 
 void
 panvk_per_arch(device_init_pprof)(struct panvk_device *dev)
@@ -606,6 +612,8 @@ panvk_per_arch(device_init_pprof)(struct panvk_device *dev)
    }
    prof->last_ns = os_time_get_nano();
    dev->g2_pprof = prof;
+   panvk_g2_cpu_marks = true;
+   pan_kmod_kbase_wait_hook = g2_pprof_wait;
 }
 
 void
@@ -624,25 +632,38 @@ panvk_per_arch(g2_pprof_dump)(const struct panvk_device *dev)
    struct g2_pprof *prof = dev->g2_pprof;
    const int64_t now = os_time_get_nano();
 
-   if (!prof || now - p_atomic_read(&prof->last_ns) < 5000000000ll)
+   const int64_t last = prof ? p_atomic_read(&prof->last_ns) : 0;
+   if (!prof || now - last < 5000000000ll ||
+       p_atomic_cmpxchg(&prof->last_ns, last, now) != last)
       return;
-   p_atomic_set(&prof->last_ns, now);
    /* The newest ones may not have run yet. */
-   const uint32_t end = p_atomic_read(&prof->next) - 768, begin = end - PPROF_DUMP;
-   if ((int32_t)begin < 0)
+   const uint32_t next = p_atomic_read(&prof->next);
+   if (next < 1024)
       return;
+   const uint32_t end = next - 768;
+   const uint32_t begin = end - MIN2(end - MIN2(prof->dumped, end), PPROF_DUMP);
+   prof->dumped = end;
+   char text[8192];
+   int length = 0;
    panvk_g2_trace("pprof begin freq=%" PRIu64, dev->kmod.dev->props.timestamp_frequency);
    for (uint32_t i = begin; i != end; i++) {
       const uint32_t s = i % PPROF_SLOTS;
       const uint64_t *ts = (const uint64_t *)prof->bo->addr.host + s * PPROF_TS_COUNT;
       __typeof__(prof->info[0]) in = prof->info[s];
 
-      panvk_g2_trace("pprof %u %ux%u t%u rt%u z%u ld%x st%x f%u d%u p%u w%u %" PRIu64 " %" PRIu64
-                     " %" PRIu64 " %" PRIu64, i, in.w, in.h, in.tile, in.rts & 15, in.rts >> 4,
-                     in.loads, in.stores, in.fmt, in.draws, in.passes, in.why,
-                     ts[PPROF_FRAG_BEGIN], ts[PPROF_FRAG_END], ts[PPROF_VT_BEGIN],
-                     ts[PPROF_VT_END]);
+      length += snprintf(text + length, sizeof(text) - length,
+                         " pprof %u %ux%u t%u rt%u z%u ld%x st%x f%u d%u p%u w%u %" PRIu64
+                         " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", i, in.w, in.h, in.tile,
+                         in.rts & 15, in.rts >> 4, in.loads, in.stores, in.fmt, in.draws,
+                         in.passes, in.why, ts[PPROF_FRAG_BEGIN], ts[PPROF_FRAG_END],
+                         ts[PPROF_VT_BEGIN], ts[PPROF_VT_END]);
+      if (length > (int)sizeof(text) - 256) {
+         panvk_g2_trace_block(text, length);
+         length = 0;
+      }
    }
+   panvk_g2_trace_block(text, length);
+   panvk_g2_cpu_mark_dump();
 }
 
 static uint32_t

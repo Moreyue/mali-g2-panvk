@@ -542,6 +542,7 @@ g2_acquire_stats(int fence_fd)
    struct pollfd pfd = {.fd = fence_fd, .events = POLLIN};
    const bool is_pending = fence_fd >= 0 && poll(&pfd, 1, 0) == 0;
 
+   panvk_g2_cpu_mark('A', now, now, is_pending);
    pthread_mutex_lock(&lock);
    n++;
    pending += is_pending;
@@ -806,6 +807,7 @@ panvk_QueueSignalReleaseImageANDROID(VkQueue queue, uint32_t waitSemaphoreCount,
                                      const VkSemaphore *pWaitSemaphores, VkImage image,
                                      int *pNativeFenceFd)
 {
+   const int64_t enter_ns = panvk_g2_diagnostics ? os_time_get_nano() : 0;
    panvk_g2_adpf_frame();
    __atomic_fetch_add(&panvk_g2_present_count, 1, __ATOMIC_RELAXED);
 
@@ -838,7 +840,9 @@ panvk_QueueSignalReleaseImageANDROID(VkQueue queue, uint32_t waitSemaphoreCount,
          close(frame_fd);
       }
    }
-   if (panvk_g2_diagnostics)
+   if (panvk_g2_diagnostics) {
       g2_release_ns = os_time_get_nano();
+      panvk_g2_cpu_mark('R', enter_ns, g2_release_ns, frame_fd >= 0);
+   }
    return result;
 }

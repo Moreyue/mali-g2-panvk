@@ -219,6 +219,9 @@ int pan_kmod_kbase_csf_fence_fd(struct pan_kmod_kbase_csf_group *group, uint64_t
  * is none to make: all done, one of them pending on anything but a submission of the one group,
  * or PANVK_KBASE_FRAME_FENCE is not 1. */
 int pan_kmod_kbase_sync_frame_fence_fd(const uint32_t *handles, unsigned count);
+
+/* Diagnostics: called after every wait for sync objects that took over 50 us. */
+extern void (*pan_kmod_kbase_wait_hook)(uint64_t from_ns, uint64_t to_ns, int ret);
 /* The group's latest submission that is done, along with all before it. */
 uint64_t pan_kmod_kbase_csf_done_seq(struct pan_kmod_kbase_csf_group *group);
 /* The group's latest submission, or 0 when everything it was given is done. */

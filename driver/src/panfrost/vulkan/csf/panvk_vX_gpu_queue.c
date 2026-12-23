@@ -2315,9 +2315,12 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
       g2_blocked_ns = 0;
       g2_extwait_ns = 0;
       result = panvk_queue_submit_kbase(gpu_queue, vk_submit);
-      if (stats)
-         g2_submit_stats(enter_ns, g2_now_ns(), g2_blocked_ns, g2_extwait_ns,
+      if (stats) {
+         const uint64_t exit_ns = g2_now_ns();
+         g2_submit_stats(enter_ns, exit_ns, g2_blocked_ns, g2_extwait_ns,
                          vk_submit->signal_count != 0);
+         panvk_g2_cpu_mark('S', enter_ns, exit_ns, (g2_blocked_ns + g2_extwait_ns) / 1000);
+      }
 #if PAN_ARCH == 15
       if (stats)
          panvk_per_arch(g2_pprof_dump)(to_panvk_device(vk_queue->base.device));

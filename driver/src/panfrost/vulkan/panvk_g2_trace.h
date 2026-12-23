@@ -283,6 +283,15 @@ panvk_g2_rec_stat(enum panvk_g2_rec_stat stat)
 }
 
 void panvk_g2_trace(const char *format, ...);
+
+/* PANVK_G2_PASS_PROF: what the CPU did when, next to the GPU times of the passes (both clocks are
+ * CLOCK_MONOTONIC). S = vkQueueSubmit (arg: us blocked by the in-flight limit), R = the driver's
+ * part of a present, A = an acquired image, W = a wait for a fence or semaphore that slept. */
+extern bool panvk_g2_cpu_marks;
+void panvk_g2_cpu_mark(char kind, unsigned long long t0, unsigned long long t1, unsigned arg);
+/* Lines for the trace file, written in one go. Every line starts with " pprof ". */
+void panvk_g2_trace_block(const char *text, unsigned long length);
+void panvk_g2_cpu_mark_dump(void);
 /* Per-draw state histogram for the DVS investigation (diagnostics only). */
 void panvk_g2_draw_key(unsigned long long key);
 void panvk_g2_draw_key_dump(void);
