@@ -433,7 +433,7 @@ DEBUG_GET_ONCE_BOOL_OPTION(g2_inv_by_stage, "PANVK_G2_INV_BY_STAGE", true)
  * compute work are the read-only L1 caches, which only texture and image reads go through, and
  * few of those shaders have any. Bit 0 for the vertex/tiler and bit 1 for the compute subqueue:
  * leave it to the next draw or dispatch whose shader does. Needs PANVK_G2_INV_BY_STAGE. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_inv_lazy, "PANVK_G2_INV_LAZY", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_inv_lazy, "PANVK_G2_INV_LAZY", 3)
 
 #if PAN_ARCH == 15
 static uint32_t
@@ -2858,7 +2858,7 @@ g2_ird_relax_barrier(struct panvk_cmd_buffer *cmdbuf,
  * second scope (everything -> everything) as well. Later vertex work then waits for the other two
  * subqueues as before, and has nothing to wait for in its own as long as no vertex shader
  * writes. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_vt_async, "PANVK_G2_VT_ASYNC", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_vt_async, "PANVK_G2_VT_ASYNC", 13)
 
 unsigned
 panvk_per_arch(g2_vt_async)(void)
