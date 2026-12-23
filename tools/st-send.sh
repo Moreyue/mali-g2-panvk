@@ -3,7 +3,8 @@
 # usage: sh tools/st-send.sh <tag> [name]
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.."
-tag=$1; name=${2:-$1}; S=${ADB_SERIAL:-$(adb devices | awk '/^100\.126\.137\.8:[0-9]+\tdevice/ {print $1; exit}')}; [ -n "$S" ] || { echo "tablet not connected (adb connect 100.126.137.8:<port>)"; exit 2; }; A="adb -s $S"
+tag=${1:?tag}; name=${2:-$1}; case $name in */*|.*) echo "bad name $name"; exit 2;; esac; ls tools/work/builds/$tag/*.zip > /dev/null || exit 2 # $name goes into an rm -rf on the tablet
+S=${ADB_SERIAL:-$(adb devices | awk '/^100\.126\.137\.8:[0-9]+\tdevice/ {print $1; exit}')}; [ -n "$S" ] || { echo "tablet not connected (adb connect 100.126.137.8:<port>)"; exit 2; }; A="adb -s $S"
 z=$(ls -t tools/work/builds/$tag/*.zip | head -1)
 cp "$z" /c/Users/freefrank/mali-g2-sync/drv/$name.zip
 m=$(md5sum /c/Users/freefrank/mali-g2-sync/drv/$name.zip | cut -c1-32)
