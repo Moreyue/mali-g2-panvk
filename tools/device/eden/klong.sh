@@ -1,7 +1,8 @@
 #!/system/bin/sh
 # Kirby for minutes, system governor: does it hold 60 fps once the tablet is warm? Per minute: rate, frame intervals, clocks,
 # temperature, the busiest threads (% of a core); at each screen refresh rate also what was dropped and the time from present to screen (the screen goes to
-# 120 Hz while a stick is moved). Standing and walking about where the save starts, or with ROUTE=1 on through the stage (a still of every minute).
+# 120 Hz while a stick is moved). Standing and walking about where the save starts, or with ROUTE=1 on through the stage, with ROUTE=fly jumping over what is in the way
+# (a still of every minute).
 # Another game: ROM=<file in the rom folder>, SAVE=<title id> (its save is put back afterwards), FIRST="<pad steps after loading>",
 # LOOP="<pad steps of a minute>", LOADS=<seconds it needs to start, 45>.
 # ALT=1: PADCHK=adj (edenpad.sh) in every second minute, to see what the check costs.
@@ -36,6 +37,7 @@ i=0; while [ $i -lt $min ]; do i=$((i + 1))
   if [ -n "$QUIET" ]; then sleep 1; echo "$(cat $G/cur_freq) 0" > eden/klong.clk; dumpsys SurfaceFlinger --timestats -clear > /dev/null; else
   (while [ ! -e eden/stop ]; do echo "$(cat $G/cur_freq) $(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq | tr '\n' ' ')"; sleep 0.5; done > eden/klong.clk) & fi
   if [ -n "$ROM" ]; then m=$(($(date +%s) + 55)); while [ $(date +%s) -lt $m ]; do sh edenpad.sh ${LOOP:-wait:55} > /dev/null || break; done
+  elif [ "$ROUTE" = fly ]; then sh edenpad.sh fly:0:-1:7 stick:0:-1:3 fly:0.4:-1:7 stick:0:-1:3 fly:0:-1:7 X fly:-0.4:-1:7 stick:0:-1:3 fly:0:-1:7 wait:3 > /dev/null
   elif [ -n "$ROUTE" ]; then sh edenpad.sh stick:0:-1:8 B stick:0:-1:4 B stick:0.3:-1:8 B stick:0:-1:8 B stick:-0.3:-1:8 B stick:0:-1:8 wait:4 > /dev/null
   else sh edenpad.sh wait:20 stick:0:-1:3 stick:1:0:3 stick:0:1:3 stick:-1:0:3 rstick:1:0:4 rstick:-1:0:4 stick:0:-1:3 stick:1:0:3 stick:0:1:3 stick:-1:0:3 wait:5 > /dev/null; fi
   ticks > eden/klong.t1; u1=$(cut -d' ' -f1 /proc/uptime); dumpsys SurfaceFlinger --timestats -dump > eden/klong-ts.txt; dumpsys SurfaceFlinger --timestats -disable > /dev/null; touch eden/stop; sleep 1
