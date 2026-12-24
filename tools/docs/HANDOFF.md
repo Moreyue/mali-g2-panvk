@@ -87,7 +87,7 @@ exp414 的验收见 2.70 §56；以前各包的 md5 在 2.70 各节。
 4. 应用升级后重新确认内存导入仍然自动打开（日志里要有 `guest heap imported … 2144 MB`）。0.5.3-beta 上实测过，0.5.8-beta 只看过代码。
 5. **GPU 侧剩余差距**：同频下每三角形多 3.5%–4.5%（2.69 §132），主要在 tiler 迭代器和队列串行化，现在不影响实际帧率。已估价、不做的见第 4 节；逐项计数器对照见存档的交接和 2.69 §68、§74、§85。
 6. 原厂 shader 二进制在 `tools/work/vsnap290`（本地、不进 git），用 `vshader.py` 看；小用例用 `BUFBENCH_DUMP` 加 `mbs.py` 直接对比。
-7. **DroidDeck（2.72）**：显示要用的部分做完了，只在电脑上用假内核验证过，**没有上过平板**。整包是 `panvk-mali-g2-droiddeck-exp416-0d38cbb-8fec8f21.zip`，在同步文件夹的 `drv/`，DroidDeck 的 APK 在 `apk/`。等平板能用时，先看 Steam 界面和一个原生 Vulkan 程序能不能出画面，步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。DXVK 游戏还要 v15 的几何着色器，多数 D3D11 游戏再加细分着色器；用户 2026-12-23 已同意离线做，做法是移植上游 Mesa（`afe4417`）里默认关着的 PanVK 几何着色器。
+7. **DroidDeck（2.72）**：显示要用的部分做完了，只在电脑上用假内核验证过，**没有上过平板**。只看显示用 `panvk-mali-g2-droiddeck-exp416-0d38cbb-8fec8f21.zip`；`panvk-mali-g2-droiddeck-exp417-608d8c6-c5567e4d.zip` 多了 v15 的几何着色器，给 DXVK 游戏用。都在同步文件夹的 `drv/`，DroidDeck 的 APK 在 `apk/`。等平板能用时，先看 Steam 界面和一个原生 Vulkan 程序能不能出画面，步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。多数 D3D11 游戏还要细分着色器，用户 2026-12-23 已同意离线做，正在做。几何着色器出问题时用 `PANVK_G2_GS=0` 对照。
 
 ## 3. 工作约束（用户明确要求）
 

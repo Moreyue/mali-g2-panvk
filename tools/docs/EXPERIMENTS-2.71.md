@@ -84,3 +84,10 @@ Policy marker: biblioklept
    - **离线检查**：[tools/fakekbase](../fakekbase/) 用 `LD_PRELOAD` 假装内核，在 `qemu-user` 里跑 arm64 的库。提交立刻算完成，什么都不画。`check.sh` 三种情形（正常、内核没有 sync file、打开 AFBC）都通过：vulkaninfo 走完，gamescope 要的扩展齐全，dma-buf 导出再导入，Wayland 交换链 FIFO 和 MAILBOX 各 60 帧。
    - **对照**：第 1 条里没有改过的试编版，同一个检查在主节点、AFBC、sync file 三处失败，`vkQueuePresentKHR` 返回错误。所以不改这些，画面出不来。
    - **没有验证的**：真机内核接不接受这些请求、画出来的像素对不对、gamescope 本身、X11 直接呈现（DRI3）。游戏经 gamescope 的 WSI layer 走 Wayland，不靠 DRI3。
+5. **v15 几何着色器做完，离线走通（exp417，`19ce3a2`、`608d8c6`；没有上平板）**。整包 `panvk-mali-g2-droiddeck-exp417-608d8c6-c5567e4d.zip`，SHA256 `00025a30…5bef06`。
+   - **做法**：移植上游 Mesa（`afe4417`）的 `src/poly`。顶点着色器改成计算着色器，把输出存进内存；几何着色器要写内存、或顶点数事先算不出来时，再跑一个计算着色器；最后用硬件的顶点阶段读回结果来画。间接绘制的内存由 GPU 从 128 MB 的堆里分，不够时丢掉这次绘制。
+   - **和上游不同的地方**：计算队列和 VT 队列之间走我们的共享 scoreboard 令牌（`BARRIER_SB`），不用 sync object。计数器有多少位不知道，只见过原厂用到 3，设 8 时出过问题，所以加了限流：每 3 次这样的绘制，VT 用 entry 0 给计算队列一个令牌，计算队列最多领先约 6 次绘制。
+   - **默认值**：`PANVK_G2_GS` 在 Linux 版默认 1，Android 版默认 0，Android 上报告的特性不变。
+   - **离线检查**：`tools/fakekbase/geometry.c` 用 7 种管线、10 种绘制（带索引、间接、带计数、restart、实例、有邻接的图元、写内存、写 layer），另有 300 次连续绘制和二级命令缓冲，开 assert 的库和正式库都通过。`tokens.py` 按反解出来的命令流模拟三个队列互相等待：9 次提交没有死锁，也没有剩下的令牌，单个 entry 最多同时 6 个。
+   - **不支持的**：multiview 里的几何着色器（跳过并记一次日志）、图元查询（只计不带几何着色器的绘制）、transform feedback。
+   - **没有验证的**：画出来的像素、真机上的等待、性能。entry 0 在真机上没有用过，如果卡死，先用 `PANVK_G2_GS=0` 对照。
