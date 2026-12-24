@@ -109,3 +109,9 @@ Policy marker: biblioklept
    - **第一次看到的画面不算数**：Mali 桥接是开着的，画面由原厂驱动画。驱动方式还是 Auto、又没有它认识的组合时，DroidDeck 会自己把桥打开（`DriverMenus.kt` 的 `useMaliFallback`）。这次先关桥、后导入，桥就被重新打开了；导入以后再关，关掉 APP 重开也还是关的。会话日志 `graphics-report.txt` 的 `path:` 要是 `open driver pair (PanVK / RADV)`。
    - **DroidDeck Proton 没有装上**：它查 GitHub 发布页时得到 HTTP 403，界面显示 “Will retry”，和驱动无关。`compatibilitytools.d/droiddeck-proton-arm64` 里只有 32 KB 的启动脚本。它装上之前，Windows 游戏多半跑不了。
    - **没有验证的**：DXVK 游戏（要先登录 Steam）、桌面模式、性能、长时间运行。Zink 提示缺 `shaderClipDistance`，登录界面上看不出影响；按源码，兼容层在有 `WINEPREFIX` 的进程里自动打开，会顶替这一项，没有实际看到它工作。
+8. **第一个 DXVK 游戏能玩：ICEY（Unity，D3D11，exp419，2026-12-24）**。用户登录 Steam、DroidDeck Proton（`DroidDeck-Proton 11-19.8`）自动装好以后测的，驱动和设置同第 7 条，没有走 Mali 桥。
+   - **画面**：标题画面正常，用户自己玩了一段，没有看到错误。
+   - **帧率**：1280×720，刚进标题的几十秒里合成器每 10 秒显示 1047–1200 帧，最后两段是 1200 和 1199，也就是跟满 120 Hz。没有测游戏里的帧率、功耗和温度。
+   - **路径**：游戏进程加载我们的 Linux 库和 DroidDeck 的兼容层。兼容层的日志写着正在顶替 `fillModeNonSolid`、`multiViewport`、`shaderClipDistance`、`shaderCullDistance`，第 7 条里没看到它工作的那一项补上了。DXVK 报最高功能级别 11_1，游戏用 11_0。
+   - **报错**：DXVK 日志里没有 Vulkan 错误或设备丢失；内核只有 tiler heap 的回收提示，没有 GPU 错误。
+   - **没有验证的**：游戏有没有用到几何着色器和细分着色器（没有查）、3D 大作、D3D9、D3D12、长时间运行。
