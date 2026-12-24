@@ -121,3 +121,9 @@ Policy marker: biblioklept
    - **为什么**：Steam 的 `webhelper.txt` 每次建 overlay 都写 `Browser requested transparent background, but it is not supported`，`webhelper_gpu.txt` 写 `Disabled/CompositingCommandLine`。命令行里的 `--disable-gpu-compositing` 是 DroidDeck 加的（`DD_STEAM_SOFT_COMPOSITING=1`）。X 服务器有 12 个 depth 32 的 visual，都带 8 位 alpha，所以不是我们的驱动缺格式。
    - **为什么 DroidDeck 要关**：“Steam interface: GPU drawing” 这一项在 Mali 上只对 G715 开放（`SessionPrefs.kt` 的 `MALI_GPU_COMPOSITING`），其他 Mali 上隐藏，存成“开”也会被清掉。理由是一台 Mali-G615 手机用 PanVK 打开它，steamwebhelper 一启动手机就重启。上游到 2026-12-24 没有改。
    - **没有验证的**：打开 GPU 合成后 overlay 会不会变透明；我们的平板会不会也重启。这要绕过 DroidDeck 的保护，没有试。
+10. **试了打开 Steam 网页的 GPU 合成：没有重启，但 overlay 没变透明，还把内存占满，已还原（exp419，2026-12-24，用户同意后试的）**。
+   - **做法**：不用改启动脚本。DroidDeck 会读 `Android/data/com.droiddeck.launcher/files/droiddeck-env`，写 `DD_STEAM_SOFT_COMPOSITING=0` 和 `DD_WEBHELPER_ARGS=--no-zygote --in-process-gpu -AudioServiceOutOfProcess --use-gl=angle --use-angle=gl`。它只在会话启动时读一次，读完就删掉，重启会话即还原。
+   - **没变透明**：GPU 合成确实开了，但 Steam 自己的合成线程报 `CreateOutputWindow: failed to acquire a gl context`，退回 `System` 模式，仍然写“不支持透明背景”。为什么拿不到 GL 上下文还没有查；走 Mali 桥的那次会话（同一天 16:59）是 `OpenGL` 模式，没有这个报错。
+   - **内存**：约两分半钟后内核报整机内存不足，杀掉 steamwebhelper，当时它的 `file-rss` 是 6.8 GB；自动重开的那个 35 秒后是 4.4 GB。用原来的设置重开，同一个进程是 0.6–0.7 GB。匿名内存只有 70 MB 左右，多出来的都记在 `file-rss` 里，像是映射到 CPU 的 GPU 内存，没有查到是谁分配的。
+   - **帧率**：用户看到 Steam 界面在 80–110 之间跳。那段时间合成器每 10 秒平均 95–103 帧，系统因内存压力在杀后台应用，之后掉到 45–58。原来的设置下界面多数时候只有 15–36 帧，本来也不到 120；同一天 ICEY 在原来的设置下大多是 119–120。
+   - **影响**：试的这几分钟里，系统杀掉了包括 QQ 在内的一些后台应用。
