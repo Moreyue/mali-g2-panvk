@@ -39,6 +39,17 @@
 #define RESERVED_UBO_COUNT                   6
 #define MAX_INLINE_UNIFORM_BLOCK_DESCRIPTORS (32 - RESERVED_UBO_COUNT)
 
+/* VK_EXT_multisampled_render_to_single_sampled binds memory for a 2x, 4x, 8x and 16x copy of every
+ * image created with its flag, 31 times the size of the image. Zink sets the flag on every texture
+ * and render target it can once the extension is there, which took several GiB in a web browser and
+ * is of no use to it: without the extension it makes the few multisampled images it needs itself.
+ * Android keeps it, OpenGL ES applications render that way there. */
+static bool
+panvk_g2_msrtss(void)
+{
+   return PAN_ARCH != 15 || debug_get_bool_option("PANVK_G2_MSRTSS", DETECT_OS_ANDROID);
+}
+
 void
 panvk_per_arch(get_physical_device_extensions)(
    const struct panvk_physical_device *device,
@@ -202,7 +213,7 @@ panvk_per_arch(get_physical_device_extensions)(
       .EXT_memory_budget = true,
       .EXT_non_seamless_cube_map = true,
       .EXT_mutable_descriptor_type = PAN_ARCH >= 9,
-      .EXT_multisampled_render_to_single_sampled = true,
+      .EXT_multisampled_render_to_single_sampled = panvk_g2_msrtss(),
       .EXT_physical_device_drm = true,
       .EXT_pipeline_creation_cache_control = true,
       .EXT_pipeline_creation_feedback = true,
@@ -835,7 +846,7 @@ panvk_per_arch(get_physical_device_features)(
 #endif
 
       /* VK_EXT_multisampled_render_to_single_sampled */
-      .multisampledRenderToSingleSampled = true,
+      .multisampledRenderToSingleSampled = panvk_g2_msrtss(),
 
 #ifdef PANVK_USE_WSI_PLATFORM
       /* VK_EXT_present_timing */
