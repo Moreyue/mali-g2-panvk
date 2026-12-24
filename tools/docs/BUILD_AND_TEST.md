@@ -103,7 +103,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 迟到的帧在等什么：[seq535.sh](../device/chains/seq535.sh) `<标签>` 录下调度跟踪和每个 pass 的时间，`python tools/analysis/lateframes.py <目录>/d535x1` 给出关键路径。跟踪每份约 10 MB，用 Resilio Sync 取，不要走 adb。
 - 一帧为什么迟到：`SCHED=4 STEPS="<按键>" sh kdiag2.sh <名字> g2.pass.prof=1 ...` 同时记通道时间、CPU 提交和 present 的时刻、内核调度，取回后用 `python tools/analysis/lateframes.py <目录>/<名字> [个数]` 列出每个迟到帧的关键路径，`pprof_frames.py` 只看 GPU 部分。诊断日志每 5 秒写一次，写的那一帧本身超过 30 ms，不算。
 - 串几个测试时，自己等完前一条链之后要 `unset WAIT`，否则 `kb.sh` 会继承它再等一遍。全部停掉用 [stopall.sh](../device/eden/stopall.sh)：结束测试脚本和 Eden，清属性，还原频率、配置行和 `test62`。
-- 查 GPU 空档：[kgap.sh](../device/eden/kgap.sh) 只收 `gapstat`；[ksched.sh](../device/eden/ksched.sh) 同时记内核调度，用 `python tools/analysis/gapsched.py <目录>/<名字> [线程] [个数]` 看每个空档里谁在跑。两个都已经设了 `trace.after.s=100000`。
+- 查 GPU 空档：[kgap.sh](../device/eden/kgap.sh) 只收 `gapstat`；[ksched.sh](../device/eden/ksched.sh) 同时记内核调度，用 `python tools/analysis/gapsched.py <目录>/<名字> [线程] [个数]` 看每个空档里谁在跑。两个都已经设了 `trace.after.s=100000`。每个线程每帧跑多久、等 CPU 多久、被谁叫醒：`python tools/analysis/threadwait.py <名字>-sched.txt.gz [帧率] [线程数]`。
 - TOTK 链里要多张截图时给 `chain386.sh` 设 `SHOTS1="60 80 ..."`（每轮在这些秒数截图）和 `SMALL=6`（先缩小再存）。天气会变，单张截图的明暗差别要多跑几次再下结论。
 - 平板走 Tailscale 中继时 adb 会断，长链用 `nohup sh <链> > sgtotk/<名>.txt 2>&1 &` 在平板上后台跑，再读输出文件；断开不影响链本身（2.70 §47）。
 
