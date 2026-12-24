@@ -4904,7 +4904,7 @@ pan_g2_isel(void)
  *   bit 5: compute shaders are compiled a second time with bits 0 and 2; kept when that costs no
  *          spill and no higher register step. Bit 6: the same for fragment shaders.
  *   bits 8-15: registers the schedule of bit 2 may fill, 0 for the default of 44. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_latency, "PAN_G2_LATENCY", DETECT_OS_ANDROID ? 0 : 32)
+DEBUG_GET_ONCE_NUM_OPTION(g2_latency, "PAN_G2_LATENCY", DETECT_OS_ANDROID ? 0 : 96)
 
 unsigned
 pan_g2_latency(void)
