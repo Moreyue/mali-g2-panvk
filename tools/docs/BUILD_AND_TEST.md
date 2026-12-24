@@ -38,7 +38,7 @@ sh tools/wsl-build.sh <标签> --droiddeck
 
 - 先编 Android 版，再用 [driver/build-linux.sh](../../driver/build-linux.sh) 编 glibc 版，产物里多出 `panvk-mali-g2-droiddeck-*.zip`（整包）和 `panvk-mali-g2-linux-*.zip`。只有整包能用：DroidDeck 要求两半都在，才打开非 Adreno 的那套设置。
 - 第一次用之前在 WSL 里跑一次 `driver/linux/sysroot.sh`，它下载 Ubuntu 24.04 的 arm64 开发包。编出来的库要 glibc 2.38。
-- 电脑上的检查：`tools/fakekbase/check.sh <libvulkan_panfrost.so>`，在 WSL 里跑，要 `qemu-user`、`glslangValidator` 和一份 arm64 的运行库。它能查出创建设备、编管线、录制、呈现的错误，也查几何着色器的各种绘制和三个队列之间的等待（死锁、剩下的令牌）；查不出像素错误，也查不出真内核会拒绝的请求。
+- 电脑上的检查：`tools/fakekbase/check.sh <libvulkan_panfrost.so>`，在 WSL 里跑，要 `qemu-user`、`glslangValidator` 和一份 arm64 的运行库。它能查出创建设备、编管线、录制、呈现的错误，也查几何着色器和细分着色器的各种绘制和三个队列之间的等待（死锁、剩下的令牌）；查不出像素错误，也查不出真内核会拒绝的请求。
 - 在 DroidDeck 里（按它的源码写的，没有实际操作过）：导入整包，在驱动里手动选它，关掉 Venus 和 Mali 桥。0.8.0085 会把 `android/` 那半也用来上屏。屏幕不对时，把显示驱动改回 Auto，再到运行时驱动里单独选回我们的 Linux 驱动。
 
 ## 伴侣 APP（G2 补帧）

@@ -136,6 +136,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_INV_LAZY` | **3**（exp381 起；exp356–380 为 0） | 屏障给顶点、计算队列做的只读缓存失效推迟，按位：1 顶点队列，2 计算队列。推迟到下一个着色器真的读纹理或图像的绘制、派发，每条命令缓冲开头算欠一次。要 `INV_BY_STAGE`（默认开）。计数 `cftrack inv=推迟/实际做`。`VT_ASYNC` 位 3 要它（2.70 §51）。回退设 0 |
 | `PANVK_G2_END_DRAIN` | 0（exp346 起；2.62–exp345 相当于 1） | 主命令缓冲结束时，计算队列要不要等前面所有片元和顶点工作。只有写时间戳时才需要；2.62 改成令牌之后这个等待变成了每条都等。1：每条都等，只用来对比（2.70 §49） |
 | `PANVK_G2_GS` | Linux 版 1，Android 版 0（exp417 起） | v15 上报告 `geometryShader`，用计算着色器模拟（`csf/panvk_poly_draw.h`）。开着时 scoreboard entry 0 用来限制计算队列领先 VT 多少次绘制。见 2.72 第 5 条 |
+| `PANVK_G2_TESS` | Linux 版 1，Android 版 0（exp418 起） | v15 上报告 `tessellationShader`，TCS 和细分器用计算着色器跑，路径和 `PANVK_G2_GS` 共用。见 2.72 第 6 条 |
 | `PANVK_G2_BARRIER_SB_MASK` | 0 | 探针：给每个令牌的 defer 掩码再并上这些 slot（掩码为 0 的立即模式 `SHARED_SB_INC` 固件判非法，2.62） |
 | `PANVK_G2_BARRIER_SB_E7` | 7 | 探针：compute→FRAG 换用的 entry |
 | `PANVK_G2_INV_BY_STAGE` | 1 | 屏障的只读缓存失效只放在跑目标阶段的子队列上（2.9、2.11）。exp328 起，源是片元队列写的东西时，片元队列自己也在作业做完后失效一次：作业载入附件会把旧像素读进纹理缓存，只在目标队列上失效不够。exp372 起只要目标阶段含顶点或计算就做，不看写明的读取方式（2.70 §49） |
