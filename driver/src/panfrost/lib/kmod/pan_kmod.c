@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <sys/stat.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -84,7 +85,13 @@ pan_kmod_fd_is_kbase(int fd)
    if (n <= 0)
       return false;
    target[n] = 0;
-   return !strncmp(target, "/dev/mali", 9);
+   if (!strncmp(target, "/dev/mali", 9))
+      return true;
+
+   /* proot names a node by where it is bound, and DroidDeck binds this one to /dev/dri/renderD<n> too. */
+   struct stat node, st;
+   return !stat("/dev/mali0", &node) && S_ISCHR(node.st_mode) && !fstat(fd, &st) &&
+          S_ISCHR(st.st_mode) && st.st_rdev == node.st_rdev;
 }
 
 struct pan_kmod_dev *
