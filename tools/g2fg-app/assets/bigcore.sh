@@ -19,14 +19,16 @@ S=/data/local/tmp/g2fg-bigcore.state; P=/data/local/tmp/g2fg-bigcore.phase; C=/s
 EVERY=3     # seconds between looks while something is to be decided
 SLOW=6      # else (no late frames, or the move has been judged): a look costs a small core a tenth of a second
 BUSY=20     # % of a core: a thread that runs less is not looked at
-WAIT_ON=10  # % of the time the busy threads wait for a core, all together, and
-LATE_ON=30  # late frames in a thousand: at these for three looks a thread is moved
+WAIT_ON=8   # % of the time the busy threads wait for a core, all together, and
+LATE_ON=30  # late frames in a thousand: after BEFORE more looks with both than without a thread is moved
+BEFORE=5
 WAIT_OFF=4  # below this for five looks it is given back
 FULL=60     # % of a largest core the thread to move may need there, from what it ran where it was
 MUCH=8      # % fewer frames a second than before in the first two seconds after the move: given back at once, and
             # not moved again while this game runs
-WORSE=3     # % fewer in two looks: given back
-BETTER=85   # % of the late frames from before that may be left after TRY looks, else it is given back
+WORSE=3     # % fewer in two looks one after the other: given back
+BETTER=85   # % of the late frames from before that may be left after TRY looks; else as many looks again (how
+            # many are late changes with the place in the game), and then it is given back
 TRY=8
 AGAIN=60    # looks until a thread that was given back may be tried again
 
@@ -134,25 +136,23 @@ start)
     if ! in_front $game; then
       [ -n "$tid" ] && { give_back; save; }
       old=; high=0; low=0; every=$EVERY; looked=0; echo away > $P
-    elif [ -z "$tid" ] && [ ${late:-0} -lt $LATE_ON ]; then
-      old=; high=0; last=0; every=$SLOW; [ -n "$late" ] && echo "off 0 0 $late" > $P || echo noframes > $P   # nothing to do: the threads are not looked at
+    elif [ -z "$tid" ] && [ ${late:-0} -lt $LATE_ON ] && [ $high = 0 ]; then
+      old=; last=0; every=$SLOW; [ -n "$late" ] && echo "off 0 0 $late" > $P || echo noframes > $P   # nothing to do: the threads are not looked at
     elif look $tid || { [ -n "$tid" ] && [ $there_for = 0 ]; }; then
       if [ -n "$tid" ] && [ ! -d /proc/$game/task/$tid ]; then give_back; save; high=0; fi   # the thread has ended
       if [ -z "$tid" ]; then
         echo "off $n $waits ${late:-0}" > $P
         # sr, sl: rate and late frames of the looks that count towards a move
-        if [ $waits -ge $WAIT_ON ] && [ $best != 0 ]; then
-          [ $high -gt 0 ] && [ $best != $last ] && [ $high -ge 2 ] && high=2   # not yet the same one twice
-          [ $high = 0 ] && { sr=0; sl=0; seen=0; }
-          high=$((high + 1)); seen=$((seen + 1)); sr=$((sr + rate)); sl=$((sl + late))
-        else high=0; fi
-        if [ $high -ge 3 ] && [ $best = $last ]; then
+        [ $high = 0 ] && { sr=0; sl=0; seen=0; }
+        if [ $waits -ge $WAIT_ON ] && [ $best != 0 ] && [ ${late:-0} -ge $LATE_ON ]; then high=$((high + 1)); elif [ $high -gt 0 ]; then high=$((high - 1)); fi
+        [ -n "$late" ] && { seen=$((seen + 1)); sr=$((sr + rate)); sl=$((sl + late)); }
+        if [ $high -ge $BEFORE ] && [ $best != 0 ] && [ $best = $last ]; then
           omask=$(mask_of $game $best); high=0
           if [ "$omask" != $all ]; then bad="$bad $best"; omask=   # the game or the system has placed it
           else
             tid=$best; oclamp=$(clamp_of $game $tid); own=$(there $game | tr '\n' ' '); save
             uclampset -m $clamp -p $tid; taskset -p $big $tid > /dev/null
-            rate0=$((sr / seen)); late0=$((sl / seen)); sr=0; sl=0; seen=0; low=0; old=; there_for=0; worse=0; tight=0; lost=0; rose=0; every=2; cap0=$(($(now_cap $midcpu) + $(now_cap $bigcpu)))
+            rate0=$((sr / seen)); late0=$((sl / seen)); sr=0; sl=0; seen=0; low=0; old=; there_for=0; worse=0; tight=0; lost=0; rose=0; judged=0; every=2; cap0=$(($(now_cap $midcpu) + $(now_cap $bigcpu)))
             name=$(cat /proc/$game/task/$tid/comm 2> /dev/null | tr ' ' '_'); note "moved: $n busy threads waited $waits%, frames/s $((rate0 / 10)), late $late0/1000"
             echo "holding $name $n $waits" > $P
           fi
@@ -170,18 +170,20 @@ start)
         if [ $there_for = 1 ]; then
           # The wrong thread shows within a second (Kirby 58 -> 39): not a whole look of that.
           frames 40; [ -n "$rate" ] && [ $((rate * 100)) -lt $((rate0 * (100 - MUCH))) ] && { bad="$bad $tid"; why="much slower, frames/s $((rate / 10))"; }
-        elif [ $there_for -le $TRY ]; then
+        elif [ $judged = 0 ]; then
           frames
           if [ -n "$late" ]; then
             sr=$((sr + rate)); sl=$((sl + late)); seen=$((seen + 1))
-            [ $((rate * 100)) -lt $((rate0 * (100 - WORSE))) ] && worse=$((worse + 1))
+            [ $((rate * 100)) -lt $((rate0 * (100 - WORSE))) ] && worse=$((worse + 1)) || worse=0
             [ $worse -ge 2 ] && why="slower"
-            [ $there_for = $TRY ] && [ $((sl * 100)) -gt $((late0 * BETTER * seen)) ] && why="no better"
+            if [ $there_for -ge $TRY ]; then
+              if [ $((sl * 100)) -le $((late0 * BETTER * seen)) ]; then judged=1; elif [ $there_for -ge $((2 * TRY)) ]; then why="no better"; fi
+            fi
             [ -n "$why" ] && skip="$skip $tid"
-            [ -n "$why" ] || [ $there_for = $TRY ] && note "after $seen looks: frames/s $((sr / seen / 10)), late $((sl / seen))/1000"
+            [ -n "$why" ] || [ $judged = 1 ] && note "after $seen looks: frames/s $((sr / seen / 10)), late $((sl / seen))/1000"
           fi
         fi
-        [ $there_for -gt $TRY ] && every=$SLOW
+        [ $judged = 1 ] && every=$SLOW
         [ $there_for -gt 1 ] && [ $mine -gt 90 ] && tight=$((tight + 1)) || tight=0
         [ $tight -ge 2 ] && { skip="$skip $tid"; why="it needs $mine% of the core"; }
         # What it costs and wins is known for low limits only (2.71 §1).
