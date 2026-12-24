@@ -991,7 +991,7 @@ Policy marker: biblioklept
 
       只绑核不加 `uclamp` 是 55.6 帧（§51，exp386），因为大核不升频。
     - **为什么做不成**：上面的 `uclamp` 是用 root 设的。写进驱动后（exp412，没有进仓库）线程留在原处（日志只写了没有挪成，没有记错误码）；seccomp 过滤器放行 `sched_setattr`（解码过平板上的过滤器），TOTKDroid 在这台平板上做同样的调用得到 `Operation not permitted`，所以推断是内核不许没有特权的进程抬自己的 `uclamp`。
-    - 系统给应用的正规入口是 ADPF。打开会话（`PANVK_G2_ADPF=60`、`ADPF_THREADS=6`，日志里 7 个线程都在会话里）后没有任何线程带上 `uclamp`，`VulkanWorker` 绑到 `cpu8–9` 时那两个核仍然是 1113 MHz。HyperOS 的 ADPF 不管这件事。不要再试。
+    - 系统给应用的正规入口是 ADPF。打开会话（`PANVK_G2_ADPF=60`、`ADPF_THREADS=6`，日志里 7 个线程都在会话里）后没有任何线程带上 `uclamp`，`VulkanWorker` 绑到 `cpu8–9` 时那两个核仍然是 1113 MHz。HyperOS 的 ADPF 不管这件事。不要再试。用 root 做的版本在 APP 里，见 [2.71 §1](EXPERIMENTS-2.71.md)。
 56. **exp414 验收：定为推荐驱动**（2026-12-24，`seq571`，库 `5b237798027e8806353346538d8d7794`，提交 `f58b54e`，包 `panvk-mali-g2-exp414-f58b54e-c0c1a914.zip`）。
     - **合成测试**：`vulkan_layer` 200、`vulkan_bigtiler` 72 例、`vulkan_alias`、`vulkan_afbcsto`（默认和 `AFBCSTO_THREAD=1` 各两个种子）、`vulkan_vinput` 300 + 100、`vq.sh`、`fzn.sh`（20 种模式，每种 30–120 个程序）全部 0 错；`fzn.sh` 的负对照里 `BARRIER_SKIP=8`、`IDVS_EARLY=6` 照旧测不出错，其余都出错。`gates.sh` `wrong=0`，`skip6` 错 4178、`early6` 错 725，回归在 `IDVS_EARLY=1` 和默认下各 36 项全过。dmesg 0。
     - **别的游戏**（系统调频，Eden 最终设置，压缩开和关各两分钟，整机功率按充电器加电池）：

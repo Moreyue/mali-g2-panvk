@@ -4,7 +4,7 @@
 # clock. Every few seconds this looks at how long each thread of the game ran and waited for a core, and at the game's last frames.
 # While frames come late and the busy threads wait a lot, one of them is put there, with a utilization clamp so that these cores
 # clock up: the busiest of those that need at most FULL % of a largest core. Which one matters: on the clocks of a warm tablet a
-# largest core is slower than cpu4-7, and Kirby fell from 59 to 38 frames/s with its busiest thread there (2.70 57). So the
+# largest core is slower than cpu4-7, and Kirby fell from 59 to 38 frames/s with its busiest thread there (2.71 §1). So the
 # frames before and after are compared, and a thread that does not help is given back and another one tried. It is also given back
 # when nothing waits any more, while the game is not in front, when it exits, on stop, or on the next check after this process
 # was killed. No thread is chosen by its name; a thread the game has placed itself is left alone; the system's clock limits stay
@@ -96,6 +96,7 @@ frames() {
   set -- $(echo "$layers" | while read -r l; do dumpsys SurfaceFlinger --latency "$l" 2> /dev/null | awk 'NF == 3 && $2 > 0 && $2 < 9e18 {if (n++) print ($2 - p) / 1000; p = $2}' | tail -$last_n | sort -n \
       | awk '{d[++n] = $1; s += $1} END {if (n > 25 && s > 0) {m = d[int((n + 1) / 2)] * 1.35; for (i = 1; i <= n; i++) if (d[i] > m) k++; printf "%d %d\n", n * 1e7 / s, 1000 * k / n}}'; done | sort -n | tail -1)
   rate=$1; late=$2
+  [ -n "$rate" ] || looked=0   # the game may have a new layer (it gets one when it comes back from the home screen)
 }
 
 looked=0; layers=
@@ -130,7 +131,7 @@ start)
     every=$EVERY; [ -n "$tid" ] || frames
     if ! in_front $game; then
       [ -n "$tid" ] && { give_back; save; }
-      old=; high=0; low=0; every=$SLOW; echo away > $P
+      old=; high=0; low=0; every=$EVERY; looked=0; echo away > $P
     elif [ -z "$tid" ] && [ ${late:-0} -lt $LATE_ON ]; then
       old=; high=0; last=0; every=$SLOW; echo "off 0 0 ${late:-0}" > $P   # nothing to do: the threads are not looked at
     elif look $tid || { [ -n "$tid" ] && [ $there_for = 0 ]; }; then
@@ -186,7 +187,7 @@ start)
         [ $there_for -gt 1 ] && { [ $waits -lt $WAIT_OFF ] || [ $mine -lt $((BUSY / 2)) ]; } && low=$((low + 1)) || low=0
         [ $low -ge 5 ] && why="nothing waits any more"
         echo "holding $name $n $waits" > $P
-        [ -n "$why" ] && { note "given back: $why; $n busy threads waited $waits%, it ran $mine%"; give_back; save; old=; high=0; low=0; }
+        [ -n "$why" ] && { note "given back: $why${n:+; $n busy threads waited $waits%, it ran $mine%}"; give_back; save; old=; high=0; low=0; }
       fi
     fi
     sleep $every

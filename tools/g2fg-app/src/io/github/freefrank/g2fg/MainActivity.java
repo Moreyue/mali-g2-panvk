@@ -52,7 +52,8 @@ import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
     private static final int PICK_DLL = 1;
-    private static final String[] KNOWN = {"com.totkrecompandroid", "io.github.freefrank.lostodyssey"};
+    private static final String[] KNOWN = {"com.totkrecompandroid", "io.github.freefrank.lostodyssey",
+            "com.miHoYo.Yuanshen.nightly" /* Eden */};
     /* The file for every game. */
     private static final String ALL = "all";
     private static final int DEFAULT = Integer.MIN_VALUE;

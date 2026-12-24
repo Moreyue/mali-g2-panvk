@@ -65,11 +65,12 @@ Policy marker: biblioklept
 
 0. **G2 补帧 APP 和驱动在游戏里的设置（用户 2026-12-20 的想法，2.70 §16–§31）**。已做：
    - 补帧模式 5：带 LSFG 的构建（`BUILD_ENV="LSFG=1"`，GPL）用用户自己的 `Lossless.dll` 里的着色器生成中间帧。TOTK 监视堡 3408×2272、1593.6 MHz，原地读每生成一帧 3.26 ms（运动搜索 25%）/ 4.07 ms（50%）；模式 3 是 1.89 ms。同一条链里比显示帧率，模式 3 是 90.1，模式 5（拷贝进，50%）是 75.1（chain400）。驱动补帧插的是最终画面，含界面。
-   - APP「G2 补帧」0.3（`tools/g2fg-app/`），补帧和其他驱动设置不用 root：APP 和游戏都要「所有文件访问」（TOTKDroid、LOR 有，Eden 没有）。APP 把 DLL、`<包名>.conf` 和 `all.conf` 写进 `/storage/emulated/0/panvk/`，驱动在游戏里直接读。每个游戏和“所有游戏”都有设置对话框：补帧、LSFG 运动搜索、补帧时的刷新率、限帧、浮层档位 / 位置 / 大小、各向异性。每个游戏一行显示驱动写回的 `<包名>.status`（上次运行的帧率、驱动版本、读到的设置）。平板上点过一遍：保存、恢复默认、所有游戏（§27）。
-   - APP 0.3 的 GPU 锁频和 GPU 负载显示要 root，是可选的（§30、§31）。从 APP 点“启动游戏”时，APP 用 root 跑 `gpulock.sh` 锁 GPU 核心频率的 min / max，只在游戏在前台时锁，回到桌面、切走或游戏退出就放开；板温 42 °C 时只放开下限，上限不超过锁的频率。LOR 的 979.2 MHz 上限是调频器里的档位过滤，不在 min / max 里，脚本不写它，但锁在它上面照样生效（保持时 LOR 在 1593.6）。锁的进程先离开 APP 的 cgroup，否则 APP 在后台被冻结或强停时锁可能冻住或被杀（最坏情况测过，§30）。脚本测过：保持、退出时还原、过热放开（假板温）、被杀后由 `check` 还原、按 APP 的 `su -c` 写法启动、APP 冻结和强停后照样还原、按 Home 放开再回来重锁；chain408 里锁 748.8 MHz，19 次采样全是 748.8，游戏退出后限制还原。APP 没有 root，所以 APP 里只看过没有 root 时的界面。用户要用的话，先在 KernelSU 管理器里允许「G2 补帧」。
+   - APP「G2 补帧」0.4（`tools/g2fg-app/`），补帧和其他驱动设置不用 root：APP 和游戏都要「所有文件访问」（TOTKDroid、LOR 有，Eden 没有）。APP 把 DLL、`<包名>.conf` 和 `all.conf` 写进 `/storage/emulated/0/panvk/`，驱动在游戏里直接读。每个游戏和“所有游戏”都有设置对话框：补帧、LSFG 运动搜索、补帧时的刷新率、限帧、浮层档位 / 位置 / 大小、各向异性。每个游戏一行显示驱动写回的 `<包名>.status`（上次运行的帧率、驱动版本、读到的设置）。平板上点过一遍：保存、恢复默认、所有游戏（§27）。
+   - **放大核**（APP 0.4，要 root，用户 2026-12-24 同意加的，[2.71 §1](EXPERIMENTS-2.71.md)）：从 APP 点“启动游戏”时用 root 跑 `bigcore.sh`。画面有迟到帧、忙线程又在排队时，把一个线程移到 `cpu8–9` 并给 `uclamp`，再比较前后的帧，变慢或没变好就还回去、换一个。不按线程名选，不改系统的频率上限。卡比在热机频率（1804 / 1497 MHz）下，偏长的帧少约 45%，不多耗电；凉的时候不动。每个游戏和“所有游戏”都有开关，默认关。APP 还没有 root，等用户在 KernelSU 里允许后，从 APP 启动 Eden 再看一次。
+   - APP 的 GPU 锁频和 GPU 负载显示也要 root，是可选的（§30、§31）。从 APP 点“启动游戏”时，APP 用 root 跑 `gpulock.sh` 锁 GPU 核心频率的 min / max，只在游戏在前台时锁，回到桌面、切走或游戏退出就放开；板温 42 °C 时只放开下限，上限不超过锁的频率。LOR 的 979.2 MHz 上限是调频器里的档位过滤，不在 min / max 里，脚本不写它，但锁在它上面照样生效（保持时 LOR 在 1593.6）。锁的进程先离开 APP 的 cgroup，否则 APP 在后台被冻结或强停时锁可能冻住或被杀（最坏情况测过，§30）。脚本测过：保持、退出时还原、过热放开（假板温）、被杀后由 `check` 还原、按 APP 的 `su -c` 写法启动、APP 冻结和强停后照样还原、按 Home 放开再回来重锁；chain408 里锁 748.8 MHz，19 次采样全是 748.8，游戏退出后限制还原。APP 没有 root，所以 APP 里只看过没有 root 时的界面。用户要用的话，先在 KernelSU 管理器里允许「G2 补帧」。
    - exp289–292 的驱动侧：性能浮层，真帧和生成帧上都画，锁频下开销在噪声内（§23、§24）。限帧，exp290 起在 present 之前等；限 30 加驱动补帧时 99.7% 的帧间隔是 16.7 ms，exp289 只有 77%（§25）；不补帧只限 30 时 1199 帧全是 33 ms（§29）。补帧时请求的刷新率，TOTKDroid 里请求 144 系统仍给 120（§24）。各向异性下限。共享文件夹白名单扩到 8 个开关，其他的照旧跳过（§22）。
    - GPU 占用不做进浮层：GPU 的 sysfs 节点不用 root 读不了（SELinux，§22），游戏进程没有 root。APP 0.3 在有 root 时显示频率和负载（§31）。
-   - 平板现状：APP 0.3 已装，有「所有文件访问」，没有 root。DLL 在 `/storage/emulated/0/panvk/`，那里没有留 conf。`com.totkrecompandroid.status` 和 `io.github.freefrank.lostodyssey.status` 是测试留下的上次运行记录。
+   - 平板现状：APP 0.4 已装，有「所有文件访问」，没有 root。DLL 在 `/storage/emulated/0/panvk/`，那里没有留 conf。`com.totkrecompandroid.status` 和 `io.github.freefrank.lostodyssey.status` 是测试留下的上次运行记录。
 
    还没做：
    - TOTKDroid 槽已是 exp295（2.70 §41）。LOR 槽仍是用户自己的库，APP 里补帧以外的设置要 exp289 起的驱动才生效；换 LOR 槽前问用户。
@@ -161,7 +162,8 @@ LOR 时期的其他未决项（审计里没修的默认路径问题、没上平�
 | [EXPERIMENTS-2.01-2.51.md](EXPERIMENTS-2.01-2.51.md) | 2.1–2.51（2026-12-07 至 12-10，以 LOR 为主） | 已封存 |
 | [EXPERIMENTS-2.52-2.68.md](EXPERIMENTS-2.52-2.68.md) | 2.52–2.68（12-11 至 12-13，转向 TOTK） | 已封存 |
 | [EXPERIMENTS-2.69.md](EXPERIMENTS-2.69.md) | 2.69 §1–§140（12-13 至 12-20） | 已封存 |
-| [EXPERIMENTS-2.70.md](EXPERIMENTS-2.70.md) | 2.70 起（12-20 起，LOR 1080p 120 fps） | **新实验追加在这里**：同一节续编号（§1、§2…），换主题时开新节 2.71。超过约 1000 行另开 `EXPERIMENTS-2.<N>.md`，并更新本表 |
+| [EXPERIMENTS-2.70.md](EXPERIMENTS-2.70.md) | 2.70 §1–§56（12-20 至 12-24，LOR 1080p 120 fps、《星之卡比》稳 60） | 已封存 |
+| [EXPERIMENTS-2.71.md](EXPERIMENTS-2.71.md) | 2.71 起（12-24 起，APP 的放大核功能） | **新实验追加在这里**：同一节续编号（§1、§2…），换主题时开新节 2.72。超过约 1000 行另开 `EXPERIMENTS-2.<N>.md`，并更新本表 |
 | [KNOBS.md](KNOBS.md) | 全部开关、默认值、各方向的测量结果 | 加开关、改默认时同步 |
 | [BUILD_AND_TEST.md](BUILD_AND_TEST.md) | 构建、送到平板、链脚本、回归、离线分析、测量注意事项 | 流程变了就改 |
 | [DATA_LAYOUT.md](DATA_LAYOUT.md) | 目录职责，哪些在 Git 里 | |
