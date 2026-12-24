@@ -136,3 +136,14 @@ Policy marker: biblioklept
    - **真会话**：Steam 日志是 `Loaded GL 4.3`、`mode: OpenGL`，不再写“不支持透明背景”。ICEY 里打开 QAM，左边能看到游戏画面；`xalpha` 读到 overlay 窗口 63.9% 是全透明的像素（之前 0%）。steamwebhelper 稳定在 550–730 MB，可用内存 4.2–5.2 GB，平板没有重启。
    - **帧率**：Steam 首页约 117 帧/秒（第 10 条里原来的设置多数时候 15–36），QAM 打开时 102–108，ICEY 标题 120。
    - **没有验证的**：音量 HUD 和通知没有单独看（和 QAM 是同一种窗口）。启动时 `webhelper.txt` 有 22 条 `X Error`（`failed to create glx pixmap for window`），画面上没看出影响，没有细查。
+12. **Tiny Glade 进场景就卡死 GPU：已修好；所有 DX12 游戏现在都建不了设备，原因也查清了（exp422，`7a6690d`，2026-12-24）**。整包 `panvk-mali-g2-droiddeck-exp422-7c5b25f-f400669a.zip`，SHA256 `1cd3de2f563bf426a819650d9cf5d8e8d41c78d70df9af854133cd762ba2fe16`，取代 exp420。它编自提交前的工作树，驱动源码和 `7a6690d` 相同。
+   - **现象**：Tiny Glade Demo（Windows 版，直接用 Vulkan）加载画面正常，进场景几帧后 GPU 被内核重置，游戏报 `ERROR_DEVICE_LOST`。exp420、exp421a、exp421b 各复现一次，平板没有重启。
+   - **怎么定位的**：新开关 `PANVK_G2_MARK` 指出卡住的是一个间接 dispatch，工作组数是 1645038821（垃圾值），GPU 真的在一个个跑。`PANVK_G2_MARK_DIR` 存下它前面各步的缓冲区，在电脑上重算，第一处错在 `grass_tile_bundle_count`：有的 tile 一根草都没有，却算出 830。
+   - **原因**：这个着色器自己越界。共享数组有 64 个元素，64 个 lane 都去算前缀和，后 32 个会访问第 64–127 个。我们把各工作组的共享内存紧挨着放，越界的写就落进同时运行的别的工作组。
+   - **修法**：v15 上 4 KiB 以内的共享内存每份多留一倍空位，不按游戏区分。开关 `PANVK_G2_WLS_PAD`，Linux 版默认开，Android 版默认关。
+   - **验证**（`vulkan_csrun`，256 组，40 次）：关着时 `grass_tile_bundle_count` 有 39 次和第一次不同，开着时每次相同，并和原厂一致；`nani_prefix_sum_unsorted_instances_per_atlas_entry` 也是这样。以前只跑 1 组和 3 组，所以没发现。
+   - **Tiny Glade 现在**：1280×720，画面正常，约 20 帧/秒，GPU 一直在最高频 1593 MHz，瓶颈是 GPU。游戏占 1.86 GB，整机可用 3.9–4.2 GB。只看了开场的草地，前后两次共几分钟，没有长时间玩。
+   - **设成常驻**：DroidDeck 里显示驱动和运行时驱动都选了 exp422，`droiddeck-env` 留着第 10、11 条的四行，桥和 Venus 都关。重启会话后，Tiny Glade 里打开 QAM 能看到游戏，steamwebhelper 约 500 MB。
+   - **Bright Memory: Infinite Ray Tracing Benchmark 跑不了**：默认启动弹出“您的系统不支持 DX12”。vkd3d-proton 建设备时要求 `transformFeedbackQueries`（`libs/vkd3d/device.c`），我们在 v15 上没有 `VK_EXT_transform_feedback`，所以**任何 DX12 游戏都一样**。这是对照源码得出的，vkd3d 的日志没能打出来；同一段里其他几条硬性要求我们都报告了支持。
+   - **它的 DX11 模式**：加 `-dx11` 能建好设备和交换链，约 21 秒后自己退出，两次都这样，没有崩溃记录和 GPU 错误，屏幕上没看到它的窗口。原因没有查。这个测试本身要光线追踪，我们的驱动没有。
+   - **没有验证的**：多留空位对性能的影响；越界超过一倍、或共享内存大于 4 KiB 的着色器不受保护；Android 版打开这个开关后的游戏表现。
