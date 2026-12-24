@@ -1081,8 +1081,18 @@ panvk_per_arch(cmd_prepare_draw_sysvals)(struct panvk_cmd_buffer *cmdbuf,
    prepare_gs_viewports(cmdbuf, dirty_sysvals);
 #endif
 
-   const struct panvk_shader_variant *vs =
-      panvk_shader_hw_variant(cmdbuf->state.gfx.vs.shader);
+#if PAN_ARCH >= 10
+   if (unlikely(cmdbuf->state.gfx.gs.shader)) {
+      set_gfx_sysval(cmdbuf, dirty_sysvals, poly.vertex_params, cmdbuf->state.gfx.poly.vp_addr);
+      set_gfx_sysval(cmdbuf, dirty_sysvals, poly.geometry_params, cmdbuf->state.gfx.poly.gp_addr);
+      set_gfx_sysval(cmdbuf, dirty_sysvals, poly.rasterization_stream, 0);
+      set_gfx_sysval(cmdbuf, dirty_sysvals, poly.provoking_vertex,
+                     cmdbuf->state.gfx.poly.provoking_vertex);
+      set_gfx_sysval(cmdbuf, dirty_sysvals, poly.draw_id, cmdbuf->state.gfx.poly.draw_id);
+   }
+#endif
+
+   const struct panvk_shader_variant *vs = get_hw_vs(cmdbuf);
 
 #if PAN_ARCH < 9
    struct panvk_descriptor_state *desc_state = &cmdbuf->state.gfx.desc_state;

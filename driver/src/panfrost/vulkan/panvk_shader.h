@@ -174,6 +174,9 @@ struct panvk_graphics_sysvals {
       uint32_t rasterization_stream;
       /* 0, 1 or 2. 1 only for triangle fans. */
       uint32_t provoking_vertex;
+      /* gl_DrawID: the vertex shader does not come from a draw. */
+      uint32_t draw_id;
+      uint32_t pad;
    } poly;
 #endif
 

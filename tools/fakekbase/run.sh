@@ -15,9 +15,11 @@ BUILD=${BUILD:-/tmp/fakekbase}
 mkdir -p "$BUILD"
 if [ ! "$BUILD/fakekbase.so" -nt "$here/fakekbase.c" ]; then
    "$CLANG" --target=aarch64-linux-gnu --sysroot="$SYSROOT" -fuse-ld=lld --rtlib=libgcc -O1 -g -Wall -shared -fPIC \
-      -o "$BUILD/fakekbase.so" "$here/fakekbase.c"
+      -o "$BUILD/fakekbase.$$" "$here/fakekbase.c"
+   mv "$BUILD/fakekbase.$$" "$BUILD/fakekbase.so"
 fi
-printf '{"file_format_version":"1.0.0","ICD":{"library_path":"%s","api_version":"1.4.0"}}\n' "$lib" > "$BUILD/icd.json"
+printf '{"file_format_version":"1.0.0","ICD":{"library_path":"%s","api_version":"1.4.0"}}\n' "$lib" > "$BUILD/icd.$$"
+mv "$BUILD/icd.$$" "$BUILD/icd.json" # whole at once: check.sh runs several of these
 [ -n "${NOFAKE:-}" ] || set -- -E LD_PRELOAD="$BUILD/fakekbase.so" "$@"
 exec "$QEMU" -L "$ROOT" -E VK_DRIVER_FILES="$BUILD/icd.json" -E VK_LOADER_LAYERS_DISABLE='~all~' \
    -E MESA_SHADER_CACHE_DISABLE=true "$@"

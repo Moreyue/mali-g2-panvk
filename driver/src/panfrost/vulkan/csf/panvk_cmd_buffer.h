@@ -817,6 +817,10 @@ struct panvk_cmd_buffer {
          uint16_t slots[PANVK_SUBQUEUE_COUNT][PANVK_SUBQUEUE_COUNT];
          /* inside emit_barrier_csf(), which records builder positions itself */
          uint32_t in_barrier;
+         /* g2_poly_throttle(): draws with a geometry shader so far, and whether the vertex/tiler
+          * subqueue owes the compute one a token for them. */
+         uint32_t poly_draws;
+         bool poly_out;
       } g2_sbw;
 
       /* PANVK_G2_PROMO_REUSE: bumped by every dependency, so memory a draw's promoted words
@@ -1107,6 +1111,7 @@ void panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
                                             unsigned site);
 /* PANVK_G2_BARRIER_SB: make subqueue dst wait until subqueue src has passed its relative sync
  * point `point`. False when the switch is off and the caller has to wait on the sync object. */
+void panvk_per_arch(g2_poly_throttle)(struct panvk_cmd_buffer *cmdbuf);
 bool panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
                                  uint32_t src, int32_t point);
 unsigned panvk_per_arch(g2_ird_mode)(void);

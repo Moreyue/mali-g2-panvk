@@ -8,11 +8,13 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <linux/memfd.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -151,11 +153,36 @@ readlink(const char *path, char *buf, size_t size)
    return syscall(SYS_readlinkat, AT_FDCWD, path, buf, size);
 }
 
+/* Where the program died, for llvm-symbolizer: qemu-user leaves nothing to look at. */
+static void
+died(int sig)
+{
+   void *at[48];
+   signal(sig, SIG_DFL);
+   backtrace_symbols_fd(at, backtrace(at, 48), 2);
+   raise(sig);
+}
+
+__attribute__((constructor)) static void
+catch(void)
+{
+   signal(SIGABRT, died);
+   signal(SIGSEGV, died);
+}
+
+/* Android's kernels have 39 bits of address space, which the driver counts on; here there are more. */
+static void *
+low(size_t len)
+{
+   static uint64_t next = 1ull << 37;
+   return (void *)(uintptr_t)__atomic_fetch_add(&next, (len + (2 << 20)) & ~4095ull, __ATOMIC_RELAXED);
+}
+
 static void *
 reserve(size_t len)
 {
    const uint64_t big = 2ull << 20;
-   const uint64_t p = syscall(SYS_mmap, NULL, len + big, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+   const uint64_t p = syscall(SYS_mmap, low(len + big), len + big, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
    const uint64_t start = (p + big - 1) & ~(big - 1);
    if (start > p)
       syscall(SYS_munmap, p, start - p);
@@ -206,10 +233,14 @@ do_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off)
       if (first && len >= big && !addr) {
          addr = reserve(len);
          flags |= MAP_FIXED;
+      } else if (!addr) {
+         addr = low(len);
       }
       p = (void *)syscall(SYS_mmap, addr, len, prot, flags, buf >= 0 ? buf : fd, at);
    }
    if (first && p != MAP_FAILED) {
+      if ((uintptr_t)p >> 39)
+         abort();
       if (nr_anchors == 1 << 16)
          abort();
       anchors[nr_anchors].va = (uintptr_t)p;

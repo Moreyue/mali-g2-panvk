@@ -1265,6 +1265,32 @@ panvk_per_arch(g2_vt_relay_settle)(struct panvk_cmd_buffer *cmdbuf)
 }
 #endif
 
+/* With a geometry shader the vertex shader runs on the compute subqueue, and so does what the
+ * geometry shader itself writes (csf/panvk_poly_draw.h): that has to wait, and be waited for, where
+ * the application names the stages of a draw. Only a device that has loaded a geometry shader pays
+ * for it, as for g2_bda_push_widen_dst(). What is not covered: a barrier recorded before the first
+ * one was loaded, in a command buffer submitted again after draws with it. */
+static void
+poly_widen_scopes(const struct panvk_cmd_buffer *cmdbuf, struct panvk_sync_scope *src,
+                  struct panvk_sync_scope *dst)
+{
+   const VkPipelineStageFlags2 gs = VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
+   const VkPipelineStageFlags2 stages =
+      VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT |
+      VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | gs;
+   struct panvk_sync_scope *scopes[] = {src, dst};
+
+   if (likely(!p_atomic_read(&to_panvk_device(cmdbuf->vk.base.device)->poly_seen)))
+      return;
+   for (uint32_t i = 0; i < ARRAY_SIZE(scopes); i++) {
+      if (!(scopes[i]->stages & stages))
+         continue;
+      if (scopes[i]->stages & gs)
+         scopes[i]->stages |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+      scopes[i]->stages |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+   }
+}
+
 void
 panvk_per_arch(add_cs_deps)(struct panvk_cmd_buffer *cmdbuf,
                             const VkDependencyInfo *in,
@@ -1296,6 +1322,7 @@ panvk_per_arch(add_cs_deps)(struct panvk_cmd_buffer *cmdbuf,
       normalize_dependency(&src, &dst, VK_QUEUE_FAMILY_IGNORED,
                            VK_QUEUE_FAMILY_IGNORED);
       g2_bda_push_widen_dst(cmdbuf, &src, &dst);
+      poly_widen_scopes(cmdbuf, &src, &dst);
 
       collect_cs_deps(cmdbuf, in, src, dst, out);
    }
@@ -1307,6 +1334,7 @@ panvk_per_arch(add_cs_deps)(struct panvk_cmd_buffer *cmdbuf,
       normalize_dependency(&src, &dst, barrier->srcQueueFamilyIndex,
                            barrier->dstQueueFamilyIndex);
       g2_bda_push_widen_dst(cmdbuf, &src, &dst);
+      poly_widen_scopes(cmdbuf, &src, &dst);
 
       collect_cs_deps(cmdbuf, in, src, dst, out);
    }
@@ -1317,6 +1345,7 @@ panvk_per_arch(add_cs_deps)(struct panvk_cmd_buffer *cmdbuf,
       struct panvk_sync_scope dst = {barrier->dstStageMask, barrier->dstAccessMask};
       normalize_dependency(&src, &dst, barrier->srcQueueFamilyIndex,
                            barrier->dstQueueFamilyIndex);
+      poly_widen_scopes(cmdbuf, &src, &dst);
 
       collect_cs_deps(cmdbuf, in, src, dst, out);
    }
@@ -1641,6 +1670,40 @@ panvk_per_arch(g2_sbw_wait)(struct panvk_cmd_buffer *cmdbuf, uint32_t dst,
    return true;
 }
 
+/* Every draw with a geometry shader has the vertex/tiler subqueue wait for the compute one, so a
+ * pass of them puts hundreds of tokens in one entry if the compute subqueue runs ahead. How many
+ * an entry holds is not known (the vendor driver was seen with 3, 8 were tested), and one lost is
+ * a hang. So the vertex/tiler subqueue says how far it has come every few draws, through entry 0
+ * that nothing else uses, and the compute one stays less than two such steps ahead. */
+#define G2_POLY_THROTTLE_DRAWS 3
+
+static void
+g2_poly_throttle_take(struct panvk_cmd_buffer *cmdbuf)
+{
+   if (!cmdbuf->state.g2_sbw.poly_out)
+      return;
+   cs_emit(panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE), SHARED_SB_DEC, I)
+      I.shared_entry = 0;
+   cmdbuf->state.g2_sbw.poly_out = false;
+}
+
+void
+panvk_per_arch(g2_poly_throttle)(struct panvk_cmd_buffer *cmdbuf)
+{
+   if (!debug_get_option_g2_barrier_sb() ||
+       cmdbuf->state.g2_sbw.poly_draws++ % G2_POLY_THROTTLE_DRAWS)
+      return;
+
+   g2_poly_throttle_take(cmdbuf);
+   /* Not for the jobs: only for the waits recorded before it. */
+   cs_emit(panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER), SHARED_SB_INC, I) {
+      I.sb_mask = SB_MASK(LS);
+      I.shared_entry = 0;
+      I.defer_mode = MALI_CS_SHARED_SB_INCREMENT_DEFER_MODE_DEFER_IMMEDIATE;
+   }
+   cmdbuf->state.g2_sbw.poly_out = true;
+}
+
 /* Every command buffer leaves the entries empty: one recorded on its own, a secondary, or the
  * same one executed again starts from nothing. Deferred waits are flushed before this, so
  * usually nothing is left. */
@@ -1649,6 +1712,7 @@ g2_sbw_drain(struct panvk_cmd_buffer *cmdbuf)
 {
    __typeof__(cmdbuf->state.g2_sbw) *sbw = &cmdbuf->state.g2_sbw;
 
+   g2_poly_throttle_take(cmdbuf);
    for (uint32_t src = 0; src < PANVK_SUBQUEUE_COUNT; src++) {
       for (uint32_t dst = 0; dst < PANVK_SUBQUEUE_COUNT; dst++) {
          if (!sbw->out[src][dst])
@@ -3141,6 +3205,17 @@ panvk_per_arch(cmd_init_poly_heap)(struct panvk_cmd_buffer *cmdbuf)
    if (result != VK_SUCCESS)
       return result;
 
+   /* Draws of earlier command buffers may still read what is in there, the fragment subqueue
+    * among them when it shades varyings. */
+   const struct panvk_cs_deps deps = {
+      .src[PANVK_SUBQUEUE_VERTEX_TILER].wait_sb_mask = dev->csf.sb.all_iters_mask,
+      .src[PANVK_SUBQUEUE_FRAGMENT].wait_sb_mask = dev->csf.sb.all_iters_mask,
+      .src[PANVK_SUBQUEUE_COMPUTE].wait_sb_mask = dev->csf.sb.all_iters_mask,
+      .dst[PANVK_SUBQUEUE_COMPUTE].wait_subqueue_mask =
+         BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER) | BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT),
+   };
+   panvk_per_arch(emit_barrier)(cmdbuf, deps);
+
    struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
 
    struct cs_index addr = cs_scratch_reg64(b, 0);
@@ -3532,10 +3607,7 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
       primary->state.g2_track.early_all |= G2_EARLY_SECONDARY;
 #endif
 
-   /* Write out any pending seqno changes to registers before calling
-    * secondary command buffers. */
-   flush_sync_points(primary);
-
+   /* This signals, so before the sync points are written out. */
    for (uint32_t i = 0; i < commandBufferCount; i++) {
       VK_FROM_HANDLE(panvk_cmd_buffer, secondary, pCommandBuffers[i]);
 
@@ -3543,9 +3615,17 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
          VkResult result = panvk_per_arch(cmd_init_poly_heap)(primary);
          if (result != VK_SUCCESS) {
             vk_command_buffer_set_error(&primary->vk, result);
-            break;
+            return;
          }
       }
+   }
+
+   /* Write out any pending seqno changes to registers before calling
+    * secondary command buffers. */
+   flush_sync_points(primary);
+
+   for (uint32_t i = 0; i < commandBufferCount; i++) {
+      VK_FROM_HANDLE(panvk_cmd_buffer, secondary, pCommandBuffers[i]);
 
       /* make sure the CS context is setup properly
        * to inherit the primary command buffer state

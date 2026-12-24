@@ -158,6 +158,13 @@ panvk_lower_sysvals(nir_builder *b, nir_instr *instr, void *data)
 #endif
 
    case nir_intrinsic_load_draw_id:
+#if PAN_ARCH >= 10
+      /* The vertex shader of a draw with a geometry shader (panvk_compile_sw_vs()). */
+      if (b->shader->info.stage == MESA_SHADER_COMPUTE) {
+         val = load_sysval(b, graphics, bit_size, poly.draw_id);
+         break;
+      }
+#endif
       /* Multidraw is supported on v10. */
       if (PAN_ARCH >= 10)
          return false;
@@ -3284,6 +3291,9 @@ panvk_compile_sw_vs(struct panvk_device *dev, nir_shader *nir,
    NIR_PASS(_, nir, nir_opt_constant_folding);
    NIR_PASS(_, nir, nir_opt_dce);
 
+   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+   const uint64_t inputs_read = nir->info.inputs_read;
+
    /* Attribute loads name their vertex, which poly_nir_lower_sw_vs() has to find. */
    NIR_PASS(_, nir, pan_nir_lower_vs_inputs);
    NIR_PASS(_, nir, nir_opt_cse);
@@ -3295,8 +3305,11 @@ panvk_compile_sw_vs(struct panvk_device *dev, nir_shader *nir,
    NIR_PASS(_, nir, nir_shader_intrinsics_pass, panvk_poly_lower_vs_id,
             nir_metadata_control_flow, NULL);
 
-   return panvk_compile_poly_cs(dev, nir, info, inputs, state, desc_info, outputs_written,
-                                variant);
+   VkResult result = panvk_compile_poly_cs(dev, nir, info, inputs, state, desc_info,
+                                           outputs_written, variant);
+   /* The driver only looks at vertex shaders for these. */
+   variant->info.attributes_read = inputs_read;
+   return result;
 }
 
 static VkResult
@@ -3307,6 +3320,8 @@ panvk_compile_gs(struct panvk_device *dev, struct vk_shader_compile_info *info,
 {
    nir_shader *main = info->nir;
    VkResult result = VK_SUCCESS;
+
+   p_atomic_set(&dev->poly_seen, 1);
 
    /* Transform feedback is not there yet. */
    main->xfb_info = NULL;
@@ -4414,8 +4429,10 @@ panvk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
       return panvk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
    shader->num_variants = num_variants;
 #if PAN_ARCH >= 10
-   if (stage == MESA_SHADER_GEOMETRY)
+   if (stage == MESA_SHADER_GEOMETRY) {
       blob_copy_bytes(blob, &shader->gs_info, sizeof(shader->gs_info));
+      p_atomic_set(&device->poly_seen, 1);
+   }
 #endif
 
    result = shader_desc_info_deserialize(device, blob, shader);

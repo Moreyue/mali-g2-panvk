@@ -13,6 +13,9 @@
 
 #include "git_sha1.h"
 
+#include "util/detect_os.h"
+#include "util/u_debug.h"
+
 #include "vk_android.h"
 #include "vk_device.h"
 #include "vk_limits.h"
@@ -312,6 +315,14 @@ has_texture_compression_bc(const struct panvk_physical_device *physical_device)
       BITFIELD_BIT(MALI_BC6H_UF16) | BITFIELD_BIT(MALI_BC7_UNORM));
 }
 
+/* Geometry shaders of the CSF architectures (csf/panvk_poly_draw.h). Only v15 was worked on, and
+ * Android keeps the features its applications were tested with. */
+static bool
+panvk_poly_gs(void)
+{
+   return PAN_ARCH == 15 && debug_get_bool_option("PANVK_G2_GS", !DETECT_OS_ANDROID);
+}
+
 void
 panvk_per_arch(get_physical_device_features)(
    const struct panvk_instance *instance,
@@ -337,7 +348,7 @@ panvk_per_arch(get_physical_device_features)(
        * supported_features -- so with it false the geometry shader is never handed to
        * cmd_bind_shaders at all and the whole emulation is dead code. (The assert that would
        * have caught it is compiled out in a release build.) */
-      .geometryShader = PAN_ARCH < 10,
+      .geometryShader = PAN_ARCH < 10 || panvk_poly_gs(),
       .tessellationShader = PAN_ARCH < 9,
       .sampleRateShading = true,
       .dualSrcBlend = true,
@@ -372,7 +383,7 @@ panvk_per_arch(get_physical_device_features)(
          (PAN_ARCH >= 13 && instance->drirc.misc.enable_vertex_pipeline_stores_atomics) ||
          instance->drirc.misc.force_enable_shader_atomics,
       .fragmentStoresAndAtomics = true,
-      .shaderTessellationAndGeometryPointSize = false,
+      .shaderTessellationAndGeometryPointSize = PAN_ARCH >= 10 && panvk_poly_gs(),
       .shaderImageGatherExtended = true,
       .shaderStorageImageExtendedFormats = true,
       .shaderStorageImageMultisample = false,
@@ -981,11 +992,11 @@ panvk_per_arch(get_physical_device_properties)(
       /* Matching what the vendor driver reports on the same chip, except invocations: the
        * emulation runs a geometry shader once per input primitive, not N times. */
       /* One emulation invocation per (primitive, gl_InvocationID); 32 is the spec minimum. */
-      .maxGeometryShaderInvocations = PAN_ARCH < 10 ? 32 : 0,
-      .maxGeometryInputComponents = PAN_ARCH < 10 ? 64 : 0,
-      .maxGeometryOutputComponents = PAN_ARCH < 10 ? 128 : 0,
-      .maxGeometryOutputVertices = PAN_ARCH < 10 ? 256 : 0,
-      .maxGeometryTotalOutputComponents = PAN_ARCH < 10 ? 1024 : 0,
+      .maxGeometryShaderInvocations = PAN_ARCH < 10 || panvk_poly_gs() ? 32 : 0,
+      .maxGeometryInputComponents = PAN_ARCH < 10 ? 64 : panvk_poly_gs() ? 128 : 0,
+      .maxGeometryOutputComponents = PAN_ARCH < 10 || panvk_poly_gs() ? 128 : 0,
+      .maxGeometryOutputVertices = PAN_ARCH < 10 ? 256 : panvk_poly_gs() ? 1024 : 0,
+      .maxGeometryTotalOutputComponents = PAN_ARCH < 10 || panvk_poly_gs() ? 1024 : 0,
       /* 32 vec4 varyings. */
       .maxFragmentInputComponents = 128,
       /* 8 render targets. */

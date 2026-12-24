@@ -228,6 +228,10 @@ struct panvk_cmd_graphics_state {
       uint64_t vp_addr;
       struct poly_geometry_params gp;
       uint64_t gp_addr;
+      uint32_t draw_id;
+      uint32_t provoking_vertex;
+      /* The vertex attributes were moved to the first instance of an indirect draw. */
+      bool vs_patched;
    } poly;
 #endif
 
@@ -512,6 +516,17 @@ cached_fs_required(ASSERTED const struct panvk_cmd_graphics_state *state,
                        (__cmdbuf)->state.gfx.fs.required)                      \
        ? (__cmdbuf)->state.gfx.fs.shader                                       \
        : NULL)
+
+/* The shader variant the tiler runs. */
+#if PAN_ARCH >= 10
+#define get_hw_vs(__cmdbuf)                                                    \
+   panvk_shader_hw_variant((__cmdbuf)->state.gfx.gs.shader                     \
+                              ? (__cmdbuf)->state.gfx.gs.shader                \
+                              : (__cmdbuf)->state.gfx.vs.shader)
+#else
+#define get_hw_vs(__cmdbuf)                                                    \
+   panvk_shader_hw_variant((__cmdbuf)->state.gfx.vs.shader)
+#endif
 
 /* Anything that might change the value returned by get_fs() makes users of the
  * fragment shader dirty, because not using the fragment shader (when

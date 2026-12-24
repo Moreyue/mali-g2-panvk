@@ -304,6 +304,9 @@ panvk_per_arch(cmd_dispatch_shader)(
       info->direct.wg_count.z,
    };
    bool indirect = info->indirect.buffer_dev_addr != 0;
+   /* The stages src/poly makes of a draw read graphics sysvals, which are something else at the
+    * same offsets. */
+   const bool num_wg_sysval = !cs->gs.poly;
 
    /* Only used for indirect dispatch */
    unsigned wg_per_task = 0;
@@ -369,21 +372,21 @@ panvk_per_arch(cmd_dispatch_shader)(
                     cs_scratch_reg64(b, 0), BITFIELD_MASK(3), 0);
          cs_move64_to(b, cs_scratch_reg64(b, 0), push_uniforms);
 
-         if (shader_uses_sysval(cs, compute, num_work_groups.x)) {
+         if (num_wg_sysval && shader_uses_sysval(cs, compute, num_work_groups.x)) {
             cs_store32(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_X),
                        cs_scratch_reg64(b, 0),
                        shader_remapped_sysval_offset(
                           cs, sysval_offset(compute, num_work_groups.x)));
          }
 
-         if (shader_uses_sysval(cs, compute, num_work_groups.y)) {
+         if (num_wg_sysval && shader_uses_sysval(cs, compute, num_work_groups.y)) {
             cs_store32(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_Y),
                        cs_scratch_reg64(b, 0),
                        shader_remapped_sysval_offset(
                           cs, sysval_offset(compute, num_work_groups.y)));
          }
 
-         if (shader_uses_sysval(cs, compute, num_work_groups.z)) {
+         if (num_wg_sysval && shader_uses_sysval(cs, compute, num_work_groups.z)) {
             cs_store32(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_Z),
                        cs_scratch_reg64(b, 0),
                        shader_remapped_sysval_offset(

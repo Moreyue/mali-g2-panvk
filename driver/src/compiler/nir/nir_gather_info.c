@@ -588,7 +588,9 @@ gather_intrinsic_info(nir_intrinsic_instr *instr, nir_shader *shader)
          if (instr->intrinsic == nir_intrinsic_load_per_primitive_input)
             shader->info.per_primitive_inputs |= slot_mask;
          shader->info.inputs_read_16bit |= slot_mask_16bit;
-         if (!nir_src_is_const(*nir_get_io_offset_src(instr))) {
+         /* load_attr_pan has no offset: it names one attribute. */
+         if (instr->intrinsic != nir_intrinsic_load_attr_pan &&
+             !nir_src_is_const(*nir_get_io_offset_src(instr))) {
             shader->info.inputs_read_indirectly |= slot_mask;
             shader->info.inputs_read_indirectly_16bit |= slot_mask_16bit;
          }
