@@ -115,3 +115,9 @@ Policy marker: biblioklept
    - **路径**：游戏进程加载我们的 Linux 库和 DroidDeck 的兼容层。兼容层的日志写着正在顶替 `fillModeNonSolid`、`multiViewport`、`shaderClipDistance`、`shaderCullDistance`，第 7 条里没看到它工作的那一项补上了。DXVK 报最高功能级别 11_1，游戏用 11_0。
    - **报错**：DXVK 日志里没有 Vulkan 错误或设备丢失；内核只有 tiler heap 的回收提示，没有 GPU 错误。
    - **没有验证的**：游戏有没有用到几何着色器和细分着色器（没有查）、3D 大作、D3D9、D3D12、长时间运行。
+9. **Steam 的音量 HUD、QAM 和通知把游戏盖成黑色：原因在 Steam 和 DroidDeck 的设置，不在驱动（exp419，2026-12-24；还没有修）**。
+   - **现象**：ICEY 里按音量键或打开 QAM，HUD 以外的地方全黑；游戏照常约 119 帧/秒，HUD 收起后画面恢复。没有 GPU 错误。
+   - **透明在哪里丢的**：`tools/xalpha.c` 读 X 窗口内容，只统计数字，不存画面。Steam 的 overlay 窗口是 depth 32，但盖在上面的网页子窗口全是 depth 24，读回的像素里没有一个透明的，QAM 打开时 66.4% 是不透明黑。所以送到 gamescope 之前就已经不透明。
+   - **为什么**：Steam 的 `webhelper.txt` 每次建 overlay 都写 `Browser requested transparent background, but it is not supported`，`webhelper_gpu.txt` 写 `Disabled/CompositingCommandLine`。命令行里的 `--disable-gpu-compositing` 是 DroidDeck 加的（`DD_STEAM_SOFT_COMPOSITING=1`）。X 服务器有 12 个 depth 32 的 visual，都带 8 位 alpha，所以不是我们的驱动缺格式。
+   - **为什么 DroidDeck 要关**：“Steam interface: GPU drawing” 这一项在 Mali 上只对 G715 开放（`SessionPrefs.kt` 的 `MALI_GPU_COMPOSITING`），其他 Mali 上隐藏，存成“开”也会被清掉。理由是一台 Mali-G615 手机用 PanVK 打开它，steamwebhelper 一启动手机就重启。上游到 2026-12-24 没有改。
+   - **没有验证的**：打开 GPU 合成后 overlay 会不会变透明；我们的平板会不会也重启。这要绕过 DroidDeck 的保护，没有试。

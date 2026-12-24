@@ -42,6 +42,7 @@ sh tools/wsl-build.sh <标签> --droiddeck
 - 在 DroidDeck 里（0.8.0085 上按这个顺序走通）：更多 → 组件 → 驱动方式选「配对组合」→ 导入 `.zip` 并选中；最后到「配置」页关掉 Mali 桥接，Venus 也要关。**桥要最后关**：驱动方式还是 Auto 时它会自己再打开，画面就变成原厂驱动画的，看不出区别。它的文件选择器读同步文件夹需要「所有文件访问权限」；不想给的话，用 root 把包放进它的 `files/linuxfs/tmp/`，从「Linux 系统」里选。
 - 确认用的是我们的驱动：会话目录 `files/logs/<会话>/graphics-report.txt` 里 `path:` 是 `open driver pair (PanVK / RADV)`，`mali bridge setting` 是 `false`。屏幕不对时，把显示驱动改回 Auto 对照。
 - 不装 DroidDeck 也能在真 GPU 上跑 Linux 库：平板的 `/data/local/tmp/mali-g2/lrt/` 里有一份 glibc 运行库和 `present`、`geometry` 两个检查程序，root 的 adb shell 里跑 `sh lrt/lx.sh <Linux 版 .so 的绝对路径> present`（脚本是 [lx.sh](../device/lx.sh)）。要重建的话：两个程序是 `check.sh` 编出来的（它的 `$BUILD`），`lib/` 是 `$ROOT` 里的 `ld-linux-aarch64.so.1` 和这两个程序、驱动依赖的库。
+- 查 Steam 窗口的透明度：`wsl -d Ubuntu-26.04 -u root -- sh tools/xalpha-build.sh` 编出 `tools/build/bin/xalpha`，放进 `lrt/`，会话开着时在那里跑 `lib/ld-linux-aarch64.so.1 --library-path lib ./xalpha :0`（`:1` 是游戏）。它只读，只打印比例；depth 24 的窗口没有 alpha，显示 255 是正常的。
 
 ## 伴侣 APP（G2 补帧）
 
