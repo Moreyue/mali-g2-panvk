@@ -144,6 +144,6 @@ Policy marker: biblioklept
    - **验证**（`vulkan_csrun`，256 组，40 次）：关着时 `grass_tile_bundle_count` 有 39 次和第一次不同，开着时每次相同，并和原厂一致；`nani_prefix_sum_unsorted_instances_per_atlas_entry` 也是这样。以前只跑 1 组和 3 组，所以没发现。
    - **Tiny Glade 现在**：1280×720，画面正常，约 20 帧/秒，GPU 一直在最高频 1593 MHz，瓶颈是 GPU。游戏占 1.86 GB，整机可用 3.9–4.2 GB。只看了开场的草地，前后两次共几分钟，没有长时间玩。
    - **设成常驻**：DroidDeck 里显示驱动和运行时驱动都选了 exp422，`droiddeck-env` 留着第 10、11 条的四行，桥和 Venus 都关。重启会话后，Tiny Glade 里打开 QAM 能看到游戏，steamwebhelper 约 500 MB。
-   - **Bright Memory: Infinite Ray Tracing Benchmark 跑不了**：默认启动弹出“您的系统不支持 DX12”。vkd3d-proton 建设备时要求 `transformFeedbackQueries`（`libs/vkd3d/device.c`），我们在 v15 上没有 `VK_EXT_transform_feedback`，所以**任何 DX12 游戏都一样**。这是对照源码得出的，vkd3d 的日志没能打出来；同一段里其他几条硬性要求我们都报告了支持。
+   - **Bright Memory: Infinite Ray Tracing Benchmark 跑不了**：默认启动弹出“您的系统不支持 DX12”。vkd3d-proton 建设备时要求 `transformFeedbackQueries` 和 `robustImageAccess2`（`libs/vkd3d/device.c`），我们在 v15 上没有 `VK_EXT_transform_feedback`，`robustImageAccess2` 也报告为不支持，和第 1 条里列的一致，所以**任何 DX12 游戏都一样**。这是对照源码得出的，vkd3d 的日志没能打出来；同一段里其他硬性要求我们都报告了支持。
    - **它的 DX11 模式**：加 `-dx11` 能建好设备和交换链，约 21 秒后自己退出，两次都这样，没有崩溃记录和 GPU 错误，屏幕上没看到它的窗口。原因没有查。这个测试本身要光线追踪，我们的驱动没有。
    - **没有验证的**：多留空位对性能的影响；越界超过一倍、或共享内存大于 4 KiB 的着色器不受保护；Android 版打开这个开关后的游戏表现。
