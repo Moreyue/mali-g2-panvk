@@ -69,8 +69,10 @@ poly_unroll_restart_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info
       .index_buffer_range_el = draw->index.buffer_size / draw->index.index_size,
       .index_size_log2 = util_logbase2(draw->index.index_size),
       .restart_index = u_uintN_max(draw->index.index_size * 8),
+      /* Fans start at the shared vertex, as they do without restarts (provoking_vertex). */
       .flatshade_first =
-         dyns->rs.provoking_vertex == VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT,
+         dyns->rs.provoking_vertex == VK_PROVOKING_VERTEX_MODE_FIRST_VERTEX_EXT &&
+         draw->prim != MESA_PRIM_TRIANGLE_FAN,
    };
    struct panvk_precomp_ctx ctx = panvk_per_arch(precomp_cs)(cmdbuf);
    panlib_unroll_restart_struct(&ctx, panlib_1d(1), PANLIB_BARRIER_CSF_WAIT, args,

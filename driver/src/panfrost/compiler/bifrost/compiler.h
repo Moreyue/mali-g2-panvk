@@ -1303,7 +1303,7 @@ unsigned pan_g2_quad_clper(void);
 static inline unsigned
 bi_preload_reg(enum bi_preload val, unsigned arch)
 {
-   /* v15 hands fragment shaders their inputs in r0-r4. With PAN_G2_PRELOAD_DIRECT they
+   /* v15 hands fragment shaders their inputs in r0-r4 and r6. With PAN_G2_PRELOAD_DIRECT they
     * are used where they arrive, and the blend shader ABI moves out of their way. */
    if (arch >= 15 && pan_g2_preload_direct()) {
       switch (val) {
@@ -1319,6 +1319,8 @@ bi_preload_reg(enum bi_preload val, unsigned arch)
          return 3;
       case BI_PRELOAD_FRAME_ARG_LO:
          return 4;
+      case BI_PRELOAD_PRIMITIVE_ID:
+         return 6;
       case BI_PRELOAD_BLEND_SRC0_C0:
       case BI_PRELOAD_BLEND_SRC0_C1:
       case BI_PRELOAD_BLEND_SRC0_C2:

@@ -165,10 +165,12 @@ panvk_device_init_poly_heap_inner(struct panvk_device *dev)
       return result;
    }
 
-   struct poly_heap *state_cpu = panvk_priv_mem_host_addr(dev->poly_heap.state);
-   state_cpu->base = dev->poly_heap.buffer->addr.dev;
-   state_cpu->bottom = 0;
-   state_cpu->size = PANVK_POLY_HEAP_SIZE;
+   /* Flushed: the pool is mapped cached. A draw that finds a size of zero draws nothing. */
+   panvk_priv_mem_write(dev->poly_heap.state, 0, struct poly_heap, state_cpu) {
+      state_cpu->base = dev->poly_heap.buffer->addr.dev;
+      state_cpu->bottom = 0;
+      state_cpu->size = PANVK_POLY_HEAP_SIZE;
+   }
 
    return VK_SUCCESS;
 }

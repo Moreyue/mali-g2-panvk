@@ -4303,11 +4303,16 @@ compile_shaders(struct vk_device *vk_dev, uint32_t shader_count,
       noperspective_varyings = pan_nir_collect_noperspective_varyings_fs(nir);
       use_static_noperspective = true;
 
+      /* Preprocessing has turned the system value into an intrinsic. */
       fs_primitive_id = false;
-      nir_foreach_variable_with_modes(var, nir, nir_var_shader_in | nir_var_system_value)
-         fs_primitive_id |= var->data.location == (var->data.mode == nir_var_shader_in
-                                                      ? (int)VARYING_SLOT_PRIMITIVE_ID
-                                                      : (int)SYSTEM_VALUE_PRIMITIVE_ID);
+      nir_foreach_function_impl(impl, nir) {
+         nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block)
+               fs_primitive_id |=
+                  instr->type == nir_instr_type_intrinsic &&
+                  nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_primitive_id;
+         }
+      }
    }
 #if PAN_ARCH >= 10
    for (i = 1; i < shader_count; i++) {

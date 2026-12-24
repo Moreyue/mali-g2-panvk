@@ -1282,11 +1282,12 @@ va_v15_preload_reg(mesa_shader_stage stage, unsigned reg)
       }
    }
    if (stage == MESA_SHADER_FRAGMENT && pan_g2_preload_direct()) {
-      assert(reg - 32 < 5);
+      assert(reg - 32 < 5 || reg - 32 == 6);
       return reg - 32;
    }
    if (stage == MESA_SHADER_FRAGMENT) {
       switch (reg) {
+      case 57: return 6; /* gl_PrimitiveID, as the vendor's shaders read it */
       case 58: return 3;
       case 59: return 2;
       case 60: return 0;
@@ -1306,8 +1307,8 @@ va_v15_preload_regs(mesa_shader_stage stage)
    if (stage == MESA_SHADER_VERTEX)
       return BITFIELD64_RANGE(59 - 32, 5);
    if (stage == MESA_SHADER_FRAGMENT)
-      return pan_g2_preload_direct() ? BITFIELD64_MASK(5)
-                                     : BITFIELD64_RANGE(58 - 32, 5);
+      return pan_g2_preload_direct() ? BITFIELD64_MASK(5) | BITFIELD64_BIT(6)
+                                     : BITFIELD64_RANGE(57 - 32, 6);
    return 0;
 }
 

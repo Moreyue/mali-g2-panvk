@@ -500,6 +500,61 @@ lower_id(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    return true;
 }
 
+static bool
+strip_side_effect(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   switch (intr->intrinsic) {
+   case nir_intrinsic_global_atomic:
+   case nir_intrinsic_global_atomic_swap:
+   case nir_intrinsic_ssbo_atomic:
+   case nir_intrinsic_ssbo_atomic_swap:
+   case nir_intrinsic_image_atomic:
+   case nir_intrinsic_image_atomic_swap:
+   case nir_intrinsic_image_deref_atomic:
+   case nir_intrinsic_image_deref_atomic_swap:
+   case nir_intrinsic_bindless_image_atomic:
+   case nir_intrinsic_bindless_image_atomic_swap:
+      /* What an output is made from has to stay. */
+      if (!list_is_empty(&intr->def.uses))
+         return false;
+      break;
+
+   case nir_intrinsic_store_global:
+   case nir_intrinsic_store_ssbo:
+   case nir_intrinsic_image_store:
+   case nir_intrinsic_image_deref_store:
+   case nir_intrinsic_bindless_image_store:
+   case nir_intrinsic_fence_pbe_to_tex_agx:
+      break;
+
+   default:
+      return false;
+   }
+
+   nir_instr_remove(&intr->instr);
+   return true;
+}
+
+/*
+ * The main shader runs once for each input primitive and is the one that writes
+ * the application's memory. Its clones run any number of times. Call this before
+ * they get stores of our own.
+ */
+static void
+strip_side_effects(nir_shader *clone)
+{
+   bool progress;
+
+   do {
+      progress = false;
+      NIR_PASS(progress, clone, nir_shader_intrinsics_pass, strip_side_effect,
+               nir_metadata_control_flow, NULL);
+
+      NIR_PASS(progress, clone, nir_opt_dce);
+      NIR_PASS(progress, clone, nir_opt_dead_cf);
+   } while (progress);
+}
+
 /*
  * Create a "Geometry count" shader. This is a stripped down geometry shader
  * that just write its number of emitted vertices / primitives / transform
@@ -519,6 +574,8 @@ create_geometry_count_shader(nir_shader *gs, struct lower_gs_state *state)
    } else {
       shader->info.name = "count";
    }
+
+   strip_side_effects(shader);
 
    NIR_PASS(_, shader, nir_shader_intrinsics_pass, lower_gs_count_instr,
             nir_metadata_control_flow, state);
@@ -631,40 +688,6 @@ lower_to_gs_rast(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    }
 }
 
-static bool
-strip_side_effect_from_main(nir_builder *b, nir_intrinsic_instr *intr,
-                            void *data)
-{
-   switch (intr->intrinsic) {
-   case nir_intrinsic_global_atomic:
-   case nir_intrinsic_global_atomic_swap:
-   case nir_intrinsic_image_atomic:
-   case nir_intrinsic_image_atomic_swap:
-   case nir_intrinsic_bindless_image_atomic:
-   case nir_intrinsic_bindless_image_atomic_swap:
-      if (list_is_empty(&intr->def.uses)) {
-         nir_instr_remove(&intr->instr);
-         return true;
-      }
-
-      return false;
-
-   case nir_intrinsic_store_global:
-   case nir_intrinsic_image_store:
-   case nir_intrinsic_bindless_image_store:
-   case nir_intrinsic_fence_pbe_to_tex_agx:
-      if (data) {
-         nir_instr_remove(&intr->instr);
-         return true;
-      }
-
-      return false;
-
-   default:
-      return false;
-   }
-}
-
 /*
  * The stream # is encoded into the lower bits of an index. The stream
  * multiplier is the factor to multiply vertex IDs before adding the stream #.
@@ -699,6 +722,8 @@ create_gs_rast_shader(const nir_shader *gs, const struct lower_gs_state *state)
    } else {
       shader->info.name = "gs rast";
    }
+
+   strip_side_effects(shader);
 
    /* Optimize out pointless gl_PointSize outputs. Bizarrely, these occur. */
    if (shader->info.gs.output_primitive != MESA_PRIM_POINTS)
@@ -1370,17 +1395,6 @@ poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
    else
       *gs_count = NULL;
 
-   /* Strip stores and atomics */
-   do {
-      progress = false;
-      NIR_PASS(progress, gs, nir_shader_intrinsics_pass,
-               strip_side_effect_from_main, nir_metadata_control_flow,
-               (void *)true);
-
-      NIR_PASS(progress, gs, nir_opt_dce);
-      NIR_PASS(progress, gs, nir_opt_dead_cf);
-   } while (progress);
-
    NIR_PASS(_, gs, nir_shader_intrinsics_pass, lower_gs_instr,
             nir_metadata_none, &gs_state);
 
@@ -1400,17 +1414,6 @@ poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
       NIR_PASS(progress, gs, nir_opt_dce);
       NIR_PASS(progress, gs, nir_opt_loop_unroll);
 
-   } while (progress);
-
-   /* Strip remaining atomics, but not stores - since those are from us */
-   do {
-      progress = false;
-      NIR_PASS(progress, gs, nir_shader_intrinsics_pass,
-               strip_side_effect_from_main, nir_metadata_control_flow,
-               (void *)false);
-
-      NIR_PASS(progress, gs, nir_opt_dce);
-      NIR_PASS(progress, gs, nir_opt_dead_cf);
    } while (progress);
 
    /* All those variables we created should've gone away by now */

@@ -16,6 +16,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 #include <wayland-client.h>
@@ -390,7 +391,10 @@ main(void)
    VkPhysicalDeviceDrmPropertiesEXT drm = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
    VkPhysicalDeviceProperties2 props = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &drm};
    vkGetPhysicalDeviceProperties2(phys, &props);
-   CHECK(drm.hasPrimary && drm.hasRender && drm.primaryMinor == 123 && drm.renderMinor == 123,
+   struct stat node;
+   CHECK(!stat("/dev/mali0", &node) && drm.hasPrimary && drm.hasRender &&
+         makedev(drm.primaryMajor, drm.primaryMinor) == node.st_rdev &&
+         makedev(drm.renderMajor, drm.renderMinor) == node.st_rdev,
          "%s: primary %ld:%ld, render %ld:%ld", props.properties.deviceName, (long)drm.primaryMajor,
          (long)drm.primaryMinor, (long)drm.renderMajor, (long)drm.renderMinor);
 
