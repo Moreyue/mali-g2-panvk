@@ -8911,15 +8911,18 @@ panvk_per_arch(CmdEndRendering2KHR)(
       /* If no draw was performed, we should ensure sample count is valid and that we emit tile size */
       panvk_per_arch(cmd_select_tile_size)(cmdbuf);
 
+      /* A clear or a resolve in the tile buffer needs the fragment job even without draws */
       const struct pan_fb_load *fb_load = &cmdbuf->state.gfx.render.fb.load;
-      bool clear = fb_load->z.in_bounds_load == PAN_FB_LOAD_CLEAR ||
-                   fb_load->s.in_bounds_load == PAN_FB_LOAD_CLEAR;
+      const struct pan_fb_resolve *fb_resolve = &cmdbuf->state.gfx.render.fb.resolve;
+      bool needs_frag = fb_load->z.in_bounds_load == PAN_FB_LOAD_CLEAR ||
+                        fb_load->s.in_bounds_load == PAN_FB_LOAD_CLEAR ||
+                        fb_resolve->z.iview || fb_resolve->s.iview;
       for (unsigned rt = 0; rt < PAN_MAX_RTS; rt++) {
-         if (fb_load->rts[rt].in_bounds_load == PAN_FB_LOAD_CLEAR)
-            clear = true;
+         if (fb_load->rts[rt].in_bounds_load == PAN_FB_LOAD_CLEAR || fb_resolve->rts[rt].iview)
+            needs_frag = true;
       }
 
-      if (clear && !inherits_render_ctx(cmdbuf)) {
+      if (needs_frag && !inherits_render_ctx(cmdbuf)) {
          bool needs_crc_tiler =
             (cmdbuf->flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT) &&
             render_needs_crc_patch(cmdbuf);
