@@ -77,3 +77,10 @@ Policy marker: biblioklept
    - **没有验证的风险**：gamescope 和系统驱动之间共享 dma-buf 的格式和 modifier、Xwayland 重绘；别人的 PanVK 在 G925 上有过 Steam 黑屏和花屏。补帧和显示节奏的代码只在 Android 版里编，Linux 版没有。
 3. **值不值得做**：同芯片在 DroidDeck 上现在走 Mali 桥，报告差别很大。issue #3973 里是 6–10 fps，Venus 约 8 秒后 Steam 退出；MaliBridge 的 README 里 Portal 2 是 40–50 fps，Titanfall 2 是 57–83 fps。都是别人的数字，我们没有测。
    - **建议的顺序**：先补主节点、加 Linux 构建和打包，在平板上只看 Steam 界面和一个原生 Vulkan 程序能不能出画面。出得来，再决定做不做 v15 的几何着色器和细分着色器。试编脚本在 `/root/ddeck/scripts`。
+4. **显示要用的几处补齐，离线走通（exp416，`0d38cbb`；没有上平板）**。用户 2026-12-23：先离线开发，先做到正常显示。
+   - **构建**：`sh tools/wsl-build.sh <标签> --droiddeck` 先编 Android 版，再用同一份源码编 glibc 版，合成一个 DroidDeck 整包（`tag` 是 `PanVK-Mali-G2`）。做法见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。
+   - **驱动改动，都只影响非 Android**：`/dev/mali0` 同时报成主节点；交换链默认不给 AFBC（`PANVK_G2_WSI_AFBC` 在 Linux 上默认 0），带 AFBC 的外来图像不能用时返回错误而不是断言；查询 dma-buf 的内存类型时不再真的导入一次；内核不能从 dma-buf 导出 sync file 时，呈现前改在 CPU 上等画完；GPU 已经画完时 sync file 是 −1，当作成功。
+   - **proot 会让驱动认不出 GPU**：它改写 `/proc/self/fd` 里的链接名，`/dev/mali0` 看起来像 `/dev/dri/renderD128`。现在名字对不上时再比设备号。
+   - **离线检查**：[tools/fakekbase](../fakekbase/) 用 `LD_PRELOAD` 假装内核，在 `qemu-user` 里跑 arm64 的库。提交立刻算完成，什么都不画。`check.sh` 三种情形（正常、内核没有 sync file、打开 AFBC）都通过：vulkaninfo 走完，gamescope 要的扩展齐全，dma-buf 导出再导入，Wayland 交换链 FIFO 和 MAILBOX 各 60 帧。
+   - **对照**：第 1 条里没有改过的试编版，同一个检查在主节点、AFBC、sync file 三处失败，`vkQueuePresentKHR` 返回错误。所以不改这些，画面出不来。
+   - **没有验证的**：真机内核接不接受这些请求、画出来的像素对不对、gamescope 本身、X11 直接呈现（DRI3）。游戏经 gamescope 的 WSI layer 走 Wayland，不靠 DRI3。

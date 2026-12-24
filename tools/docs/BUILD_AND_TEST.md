@@ -30,6 +30,17 @@ sh tools/wsl-build.sh <标签> --pkg
 - 改了 `src/panfrost/compiler` 里的结构体以后，要先重编 host 的 `panfrost_compile`，再删掉 `libpan_shaders_v*` 重新生成。
 - 补帧模式 5（LSFG）要 `BUILD_ENV="LSFG=1" sh tools/wsl-build.sh <标签> --pkg`（exp284 起）。它把 `driver/src/panfrost/vulkan/lsfg/`（GPL-3.0-or-later，来自 TOTKDroid / Eden / lsfg-vk）编进驱动，这样出的驱动整体按 GPL-3.0-or-later。不带 `LSFG=1` 的构建里没有这部分。`Lossless.dll` 是用户买的软件里的文件，它和从里面读出来的着色器都不能进仓库、不能发给外部服务。
 
+## DroidDeck 整包
+
+```sh
+sh tools/wsl-build.sh <标签> --droiddeck
+```
+
+- 先编 Android 版，再用 [driver/build-linux.sh](../../driver/build-linux.sh) 编 glibc 版，产物里多出 `panvk-mali-g2-droiddeck-*.zip`（整包）和 `panvk-mali-g2-linux-*.zip`。只有整包能用：DroidDeck 要求两半都在，才打开非 Adreno 的那套设置。
+- 第一次用之前在 WSL 里跑一次 `driver/linux/sysroot.sh`，它下载 Ubuntu 24.04 的 arm64 开发包。编出来的库要 glibc 2.38。
+- 电脑上的检查：`tools/fakekbase/check.sh <libvulkan_panfrost.so>`，在 WSL 里跑，要 `qemu-user` 和一份 arm64 的运行库。它能查出创建设备、编管线、录制、呈现的错误；查不出像素错误，也查不出真内核会拒绝的请求。
+- 在 DroidDeck 里（按它的源码写的，没有实际操作过）：导入整包，在驱动里手动选它，关掉 Venus 和 Mali 桥。0.8.0085 会把 `android/` 那半也用来上屏。屏幕不对时，把显示驱动改回 Auto，再到运行时驱动里单独选回我们的 Linux 驱动。
+
 ## 伴侣 APP（G2 补帧）
 
 ```sh

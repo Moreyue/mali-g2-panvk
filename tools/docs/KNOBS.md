@@ -29,7 +29,7 @@ Policy marker: biblioklept
 | dma-buf 导入的 memory group | `PANVK_G2_IMPORT_GROUP`（0） | TOTK 与 present 无收益 | 2.8 |
 | AFBC 渲染目标的 CRC（transaction elimination）和没用的附件 | `PANVK_G2_AFBC_CRC`（**1**）、`PANVK_G2_CRC_INTERSECT`（**1**）、`PANVK_G2_UNUSED_ATT`（**3**），都是 2.69 §46 起；`PANVK_G2_CRC_BPP`（4） | 三项一起：TOTK 约 −1.2%，LOR −1.5～2%，负载下 `vulkan_unatt` 0 失败。早期单开 `AFBC_CRC` 时 TOTK 略慢（`CRC_INTERSECT` 之前每个 tile 都预载）；LOR 加 `CRC_BPP=8` 整帧 +2.8% | 2.6、2.14、2.28、2.29、2.69 |
 | 交换链的 CRC | `PANVK_G2_ANB_CRC`（**1**，2.68 起；2 只用于测量） | TOTK −1.6%（8 轮）；LOR 交换链带 STORAGE，不生效 | 2.21、2.68 |
-| 交换链改用 AFBC | `PANVK_G2_WSI_AFBC`（**1**，2.69 起） | TOTK 每三角形 `GPU_ACTIVE` −6.5%，写停顿减半；2.20 无效是因为 Android 16 loader 从 `android_ahb_image_usage` 取 usage。LOR 交换链带 STORAGE，仍是 linear | 2.18、2.20、2.69 |
+| 交换链改用 AFBC | `PANVK_G2_WSI_AFBC`（**1**，2.69 起；Linux 版 **0**，2.72） | TOTK 每三角形 `GPU_ACTIVE` −6.5%，写停顿减半；2.20 无效是因为 Android 16 loader 从 `android_ahb_image_usage` 取 usage。LOR 交换链带 STORAGE，仍是 linear | 2.18、2.20、2.69 |
 | tile buffer 64 KiB | `PANVK_G2_TIB_SIZE`（**65536**，2.55 起；0 为不覆盖，即 32 KiB） | PTILES 降到原厂水平，GPU_ACTIVE 0.99，帧率不变（2.14）。DDR 锁频重测设 65536：每帧 GPU_ACTIVE −1.2%（2.27） | 2.14、2.27 |
 | HSR 预处理 | `PANVK_G2_HSR`（0） | TOTK 比不开慢（20.73 / 20.43，2.2）。LOR 无收益，+10% 为噪声 | 2.2、2.23 |
 | HSR 对有 discard 的片元 | `PANVK_G2_HSR_DISCARD`（0） | 剔除约 3.9 万图元，但 GPU_ACTIVE +9–12%，帧率无收益 | 2.23 |
@@ -158,7 +158,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_FS_REGS_MIN` | 0 | **只测量**：片元 SPD 声明的寄存器数至少为该值（只往上取整），同一个二进制按更低占用率跑（2.16） |
 | `PANVK_G2_EMPTY_CLEAR` | **2**（2.67 起） | 位 0：只用于测量，零 draw、只清整张线性颜色图的 pass 不跑（之后的 LOAD 会读到旧内容）。位 1：只对 Android 交换链图（无 STORAGE / INPUT_ATTACHMENT 用途），清屏 pass 不跑，下一个覆盖整图的 LOAD + STORE pass 改成 CLEAR；遇到别的布局的图像屏障、别的用法、`ExecuteCommands`、`EndCommandBuffer` 时补发 `CmdClearColorImage`。位 2：只用于测试，不限交换链 |
 | `PANVK_G2_ANB_CRC` | **1**（2.68 起） | 1：Android 交换链图像用单独的 BO 放 CRC 表，开 transaction elimination（带 STORAGE usage 的不开）；2：带 STORAGE 也开，只用于测量。LOR 上无收益（2.21） |
-| `PANVK_G2_WSI_AFBC` | **1**（2.69 起） | 交换链（以及 Android 16 loader 用来定交换链 usage 的 `android_ahb_image_usage`）不再带 `MALI_GRALLOC_USAGE_NO_AFBC`，按 gralloc 报的布局导入（含 XRing gralloc 的 `0x0800000000000071`），不能用就拒绝。0 恢复 linear |
+| `PANVK_G2_WSI_AFBC` | **1**（2.69 起；Linux 版 **0**，2.72） | 交换链（以及 Android 16 loader 用来定交换链 usage 的 `android_ahb_image_usage`）不再带 `MALI_GRALLOC_USAGE_NO_AFBC`，按 gralloc 报的布局导入（含 XRing gralloc 的 `0x0800000000000071`），不能用就拒绝。0 恢复 linear |
 | `PANVK_G2_TILED_BLOCKS` | 1 | 1：任何块尺寸的 2D 压缩纹理（ASTC 5×5 到 12×12 也算）都用 U 交错平铺；0：只有 4×4 块的平铺，其余是 LINEAR（exp300 之前的做法）。应用自己设了 `BLOCK_TEXEL_VIEW_COMPATIBLE` 的、3D 的仍然是 LINEAR。TOTK 里测不出差别（2.70 §43） |
 | `PANVK_G2_BC_SYNC` | **1**（exp308 起） | **在 Mali-G2（v15）上不起作用**：v15 原生解码 BC1–BC7（`TEXTURE_FEATURES_0 = 0xc3ffff9e`，十个格式位全有），转码 `panvk_bc_emu` 只在 arch 6–7 启用。以下说的是 v6 / v7。BC4–BC7 模拟：拷贝进这种图像后，驱动要再跑一次转码（读平面 0，写隐藏的平面 1）。1：拷贝在计算队列上时，转码前只等计算队列自己，转码后不再加屏障（之后采样它的工作经应用自己的屏障等拷贝，屏障源阶段含拷贝，覆盖同一队列上的转码）；转码的派发说明读写的是这张图像，`VT_TRACK` 不再把它当成写了未知内存。0：转码前后各一道所有命令到所有命令的屏障（原来的做法）。拷贝走图形管线时仍是两道全屏障（2.70 §47） |
 | `PANVK_G2_WSI_STORAGE` | 1 | 0：AHardwareBuffer 图像（Android 16 loader 建交换链时就查这个）拒绝 STORAGE 用途。LOR 会自己去掉 STORAGE 重试，改用片元呈现，交换链就能用 AFBC |

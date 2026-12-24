@@ -12,6 +12,7 @@
 - [构建与测试](docs/BUILD_AND_TEST.md)：WSL 出包、经 Resilio Sync 送到平板、链脚本、回归、离线分析、测量注意事项。
 - [归档](docs/archive/)：旧交接快照、PRoot 时期的构建文档和 test10 时期的历史记录，不是当前操作清单。
 - [设备端脚本](device/README.md)：用 adb 在平板上执行的采样、A/B 和测试链脚本。
+- `fakekbase/`：假的 Mali 内核接口，在电脑上检查 Linux 版驱动。
 - `analysis/`：计数器和指令构成的离线分析脚本。
 - [目录与数据](docs/DATA_LAYOUT.md)：目录职责、哪些文件可重建、哪些证据必须保留。
 - `artifacts/`：各测试版本的解包驱动和元数据。
