@@ -15,6 +15,8 @@
 #include "pan_desc.h"
 #include "pan_earlyzs.h"
 
+#include "poly/nir/poly_nir.h"
+
 #include "panvk_cmd_push_constant.h"
 #include "panvk_gs.h"
 #include "panvk_descriptor_set.h"
@@ -163,6 +165,17 @@ struct panvk_graphics_sysvals {
       int32_t base_instance;
       uint32_t noperspective_varyings;
    } vs;
+
+#if PAN_ARCH >= 10
+   /* Geometry shaders, run as compute by src/poly (csf/panvk_poly_draw.h) */
+   struct {
+      aligned_u64 vertex_params;   /* struct poly_vertex_params */
+      aligned_u64 geometry_params; /* struct poly_geometry_params */
+      uint32_t rasterization_stream;
+      /* 0, 1 or 2. 1 only for triangle fans. */
+      uint32_t provoking_vertex;
+   } poly;
+#endif
 
 #if PAN_ARCH == 9
    /* Geometry shader emulation on v9: where the vertex shader run as compute writes its records,
@@ -530,6 +543,10 @@ struct panvk_shader_variant {
        * captures. */
       uint8_t stream_mask;
       uint8_t xfb_buffer_stream[4];
+      /* v10+: one of the stages src/poly makes out of a vertex or a geometry shader. The draw
+       * path that runs them does not fill what the promotion passes ask the command stream or
+       * the CPU for, so those leave such a variant alone. */
+      bool poly;
       /* Vertex shader variants: compiled to feed the emulation, so gl_Position is clip space
        * (pan_compile_inputs::vs_keep_clip_space) and must be stored unsnapped. */
       bool vs_clip_space;
@@ -617,22 +634,55 @@ enum panvk_vs_variant {
    /* Hardware vertex shader, when next stage is fragment */
    PANVK_VS_VARIANT_HW,
 
+#if PAN_ARCH >= 10
+   /* Compute shader that stores its outputs for a geometry shader (src/poly) */
+   PANVK_VS_VARIANT_SW,
+#endif
+
    PANVK_VS_VARIANTS,
 };
+
+#if PAN_ARCH >= 10
+enum panvk_gs_variant {
+   /* Vertex shader that hands the output vertices to the tiler */
+   PANVK_GS_VARIANT_RAST,
+
+   /* Main compute shader */
+   PANVK_GS_VARIANT_MAIN,
+
+   /* Compute shaders that only transform feedback and queries need */
+   PANVK_GS_VARIANT_COUNT,
+   PANVK_GS_VARIANT_PRE,
+
+   PANVK_GS_VARIANTS,
+};
+#endif
 
 struct panvk_shader {
    struct vk_shader vk;
 
    struct panvk_shader_desc_info desc_info;
 
+#if PAN_ARCH >= 10
+   struct poly_gs_info gs_info;
+#endif
+
+   /* How many of the stage's variants were allocated: the ones past it are not there. */
+   uint32_t num_variants;
    struct panvk_shader_variant variants[];
 };
 
+/* The most a shader of this stage can have. */
 static inline unsigned
 panvk_shader_num_variants(mesa_shader_stage stage)
 {
    if (stage == MESA_SHADER_VERTEX)
       return PANVK_VS_VARIANTS;
+
+#if PAN_ARCH >= 10
+   if (stage == MESA_SHADER_GEOMETRY)
+      return PANVK_GS_VARIANTS;
+#endif
 
 #if PAN_ARCH == 9
    /* v9: the lowered geometry shader (compute) and the vertex shader that rasterizes its
@@ -646,19 +696,36 @@ panvk_shader_num_variants(mesa_shader_stage stage)
 
 static const char *panvk_vs_shader_variant_name[] = {
    [PANVK_VS_VARIANT_HW] = NULL,
+#if PAN_ARCH >= 10
+   [PANVK_VS_VARIANT_SW] = "Software",
+#endif
 };
+
+#if PAN_ARCH >= 10
+static const char *panvk_gs_variant_name[] = {
+   [PANVK_GS_VARIANT_RAST] = "Rasterization",
+   [PANVK_GS_VARIANT_MAIN] = "Main",
+   [PANVK_GS_VARIANT_COUNT] = "Count",
+   [PANVK_GS_VARIANT_PRE] = "Pre-GS",
+};
+#endif
 
 static const char *
 panvk_shader_variant_name(const struct panvk_shader *shader,
                           struct panvk_shader_variant *variant)
 {
    unsigned i = variant - shader->variants;
-   assert(i < panvk_shader_num_variants(shader->vk.stage));
+   assert(i < shader->num_variants);
 
    if (shader->vk.stage == MESA_SHADER_VERTEX) {
       assert(i < ARRAY_SIZE(panvk_vs_shader_variant_name));
       return panvk_vs_shader_variant_name[i];
    }
+
+#if PAN_ARCH >= 10
+   if (shader->vk.stage == MESA_SHADER_GEOMETRY)
+      return panvk_gs_variant_name[i];
+#endif
 
    return NULL;
 }
@@ -669,7 +736,7 @@ panvk_shader_only_variant(const struct panvk_shader *shader)
    if (!shader)
       return NULL;
 
-   assert(panvk_shader_num_variants(shader->vk.stage) == 1 ||
+   assert(shader->num_variants == 1 ||
           shader->vk.stage == MESA_SHADER_GEOMETRY);
    return &shader->variants[0];
 }
@@ -682,6 +749,8 @@ panvk_shader_gs_rast_variant(const struct panvk_shader *shader)
 }
 #endif
 
+/* The variant the tiler runs: of a vertex shader, or of a geometry shader (its rasterization
+ * variant comes first as well). */
 static const struct panvk_shader_variant *
 panvk_shader_hw_variant(const struct panvk_shader *shader)
 {
@@ -691,6 +760,19 @@ panvk_shader_hw_variant(const struct panvk_shader *shader)
    return &shader->variants[0];
 }
 
+#if PAN_ARCH >= 10
+static_assert(PANVK_VS_VARIANT_HW == 0 && PANVK_GS_VARIANT_RAST == 0,
+              "panvk_shader_hw_variant() returns the first variant");
+
+/* NULL when the vertex shader was compiled for a pipeline without a geometry shader. */
+static inline const struct panvk_shader_variant *
+panvk_shader_sw_vs_variant(const struct panvk_shader *shader)
+{
+   return shader && shader->num_variants > PANVK_VS_VARIANT_SW
+             ? &shader->variants[PANVK_VS_VARIANT_SW] : NULL;
+}
+#endif
+
 static inline uint64_t
 panvk_shader_variant_get_dev_addr(const struct panvk_shader_variant *shader)
 {
@@ -698,15 +780,15 @@ panvk_shader_variant_get_dev_addr(const struct panvk_shader_variant *shader)
 }
 
 #define panvk_shader_foreach_variant(__shader, __var)                          \
-   for (struct panvk_shader_variant *__var = (__shader)->variants;             \
-        (__shader) && __var < (__shader)->variants +                           \
-                   panvk_shader_num_variants((__shader)->vk.stage);            \
+   for (struct panvk_shader_variant *__var =                                   \
+           (__shader) ? (__shader)->variants : NULL;                           \
+        (__shader) && __var < (__shader)->variants + (__shader)->num_variants; \
         ++__var)
 
 #define panvk_shader_foreach_variant_const(__shader, __var)                    \
-   for (const struct panvk_shader_variant *__var = (__shader)->variants;       \
-        (__shader) && __var < (__shader)->variants +                           \
-                   panvk_shader_num_variants((__shader)->vk.stage);            \
+   for (const struct panvk_shader_variant *__var =                             \
+           (__shader) ? (__shader)->variants : NULL;                           \
+        (__shader) && __var < (__shader)->variants + (__shader)->num_variants; \
         ++__var)
 
 

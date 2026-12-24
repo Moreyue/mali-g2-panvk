@@ -215,6 +215,22 @@ struct panvk_cmd_graphics_state {
       bool restart;
    } idvs;
 
+#if PAN_ARCH >= 10
+   /* The geometry shader bound, and what the stages src/poly makes of it read for the draw being
+    * recorded (csf/panvk_poly_draw.h). */
+   struct {
+      const struct panvk_shader *shader;
+      struct panvk_shader_desc_state desc;
+   } gs;
+
+   struct {
+      struct poly_vertex_params vp;
+      uint64_t vp_addr;
+      struct poly_geometry_params gp;
+      uint64_t gp_addr;
+   } poly;
+#endif
+
 #if PAN_ARCH < 10
    /* Geometry shaders are emulated by a compute job between the vertex and tiler jobs; see
     * panvk_nir_lower_gs.c. The buffers are the ones that job writes and the tiler then reads. */
