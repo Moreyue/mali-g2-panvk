@@ -5786,8 +5786,9 @@ launch_indirect_draw(struct panvk_cmd_buffer *cmdbuf,
    struct cs_index fau_src = cs_scratch_reg64(b, 12);
    const bool copy_faus = patch_faus && g2_indirect_fau(draw);
    if (copy_faus) {
+      /* Only the GPU writes them. This pool keeps its big buffers for the next recording. */
       const uint64_t faus =
-         panvk_cmd_alloc_dev_mem(cmdbuf, desc,
+         panvk_cmd_alloc_dev_mem(cmdbuf, tls,
                                  (uint64_t)vs_fau_count * sizeof(uint64_t) *
                                     draw->indirect.draw_count,
                                  sizeof(uint64_t)).gpu;
