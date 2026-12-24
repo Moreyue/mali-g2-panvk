@@ -777,6 +777,16 @@ bi_load_ubo_to(bi_builder *b, unsigned bitsize, bi_index dest0, bi_index src0,
 static void
 bi_load_sample_id_to(bi_builder *b, bi_index dst)
 {
+   /* v15 no longer passes the sample ID, only the coverage. Shading per sample that is the bit
+    * of the sample. Otherwise this is the first sample covered, and 0 without coverage. */
+   if (b->shader->arch >= 15) {
+      bi_index coverage = bi_u16_to_u32(
+         b, bi_half(bi_preload(b, BI_PRELOAD_RASTERIZER_COVERAGE), false));
+      bi_index ctz = bi_clz_u32(b, bi_bitrev_i32(b, coverage), false);
+      bi_lshift_and_i32_to(b, dst, ctz, bi_imm_u32(0x1f), bi_imm_u8(0));
+      return;
+   }
+
    /* r61[16:23] contains the sampleID, mask it out. Upper bits
     * seem to read garbage (despite being architecturally defined
     * as zero), so use a 5-bit mask instead of 8-bits */
@@ -1556,6 +1566,9 @@ bi_emit_intrinsic(bi_builder *b, nir_intrinsic_instr *instr)
       break;
 
    case nir_intrinsic_load_sample_centroid_pan:
+      /* v15 passes neither, see sample_src_from_coverage() */
+      assert(b->shader->arch < 15);
+
       /* They're the same register */
       bi_mov_i32_to(b, dst, bi_preload(b, BI_PRELOAD_SAMPLE_ID));
       break;

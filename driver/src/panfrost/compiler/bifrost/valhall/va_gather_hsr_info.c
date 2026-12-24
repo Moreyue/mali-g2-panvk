@@ -8,15 +8,24 @@
 #include "va_compiler.h"
 #include "valhall_enums.h"
 
+struct coverage_read {
+   unsigned arch;
+   bool read;
+};
+
 static bool
 reads_rasterizer_coverage(nir_builder *b, nir_intrinsic_instr *intrin,
                           void *data)
 {
-   bool *rasterizer_coverage_read = data;
+   struct coverage_read *coverage = data;
 
    switch (intrin->intrinsic) {
+   case nir_intrinsic_load_sample_id:
+      /* bi_load_sample_id_to() makes it from the coverage */
+      coverage->read |= coverage->arch >= 15;
+      break;
    case nir_intrinsic_load_sample_mask_in:
-      *rasterizer_coverage_read = true;
+      coverage->read = true;
       break;
    default:
       break;
@@ -28,12 +37,12 @@ reads_rasterizer_coverage(nir_builder *b, nir_intrinsic_instr *intrin,
 static void
 walk_nir_intrinsics(bi_context *ctx, struct pan_shader_info *info)
 {
-   bool rasterizer_coverage_read = false;
+   struct coverage_read coverage = {.arch = ctx->arch};
 
    nir_shader_intrinsics_pass(ctx->nir, reads_rasterizer_coverage,
-                              nir_metadata_all, &rasterizer_coverage_read);
+                              nir_metadata_all, &coverage);
 
-   info->fs.hsr.rasterizer_coverage_read = rasterizer_coverage_read;
+   info->fs.hsr.rasterizer_coverage_read = coverage.read;
 }
 
 static void

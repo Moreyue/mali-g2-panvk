@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <assert.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "pan_samples.h"
@@ -29,8 +31,13 @@ struct mali_sample_position {
 struct mali_sample_positions {
    struct mali_sample_position positions[32];
    struct mali_sample_position origin;
-   struct mali_sample_position padding[64 - (32 + 1)];
+   /* Not for the hardware: the number of samples, for the centroid on v15 */
+   uint32_t count;
+   struct mali_sample_position padding[64 - (32 + 2)];
 } __attribute__((packed));
+
+static_assert(offsetof(struct mali_sample_positions, count) == 33 * 4,
+              "PAN_SAMPLE_POSITIONS_COUNT_OFFSET");
 
 /* SAMPLE16 constructs a single sample in terms of 1/16's of the grid, centered
  * at the origin. SAMPLE4/8 swap the units for legibility. */
@@ -49,7 +56,8 @@ const struct mali_sample_positions sample_position_lut[] = {
       .positions = {
          SAMPLE4(0, 0)
       },
-      .origin = SAMPLE4(0, 0)
+      .origin = SAMPLE4(0, 0),
+      .count = 1,
    },
 
    [MALI_SAMPLE_PATTERN_ORDERED_4X_GRID] = {
@@ -59,7 +67,8 @@ const struct mali_sample_positions sample_position_lut[] = {
          SAMPLE4(-1,  1),
          SAMPLE4( 1,  1),
       },
-      .origin = SAMPLE4(0, 0)
+      .origin = SAMPLE4(0, 0),
+      .count = 4,
    },
 
    [MALI_SAMPLE_PATTERN_ROTATED_4X_GRID] = {
@@ -69,7 +78,8 @@ const struct mali_sample_positions sample_position_lut[] = {
          SAMPLE8(-3,  1),
          SAMPLE8( 1,  3),
       },
-      .origin = SAMPLE8(0, 0)
+      .origin = SAMPLE8(0, 0),
+      .count = 4,
    },
 
    [MALI_SAMPLE_PATTERN_D3D_8X_GRID] = {
@@ -83,7 +93,8 @@ const struct mali_sample_positions sample_position_lut[] = {
          SAMPLE16( 3,  7),
          SAMPLE16( 7, -7),
       },
-      .origin = SAMPLE16(0, 0)
+      .origin = SAMPLE16(0, 0),
+      .count = 8,
    },
 
    [MALI_SAMPLE_PATTERN_D3D_16X_GRID] = {
@@ -105,7 +116,8 @@ const struct mali_sample_positions sample_position_lut[] = {
          SAMPLE16( 6,  7),
          SAMPLE16(-7, -8),
       },
-      .origin = SAMPLE16(0, 0)
+      .origin = SAMPLE16(0, 0),
+      .count = 16,
    },
 
    [MALI_SAMPLE_PATTERN_ROTATED_2X_GRID] = {
@@ -113,7 +125,8 @@ const struct mali_sample_positions sample_position_lut[] = {
          SAMPLE4( 1,  1),
          SAMPLE4(-1, -1),
       },
-      .origin = SAMPLE4(0, 0)
+      .origin = SAMPLE4(0, 0),
+      .count = 2,
    }
 };
 /* clang-format on */

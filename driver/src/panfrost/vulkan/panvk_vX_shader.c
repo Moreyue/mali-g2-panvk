@@ -3907,8 +3907,11 @@ panvk_compile_shader(struct panvk_device *dev,
 
       nir_shader *nir = info->nir;
 
-      if (state && state->ms && state->ms->sample_shading_enable)
+      if (state && state->ms && state->ms->sample_shading_enable) {
          nir->info.fs.uses_sample_shading = true;
+         /* Inputs without a qualifier are interpolated at the sample too */
+         NIR_PASS(_, nir, nir_lower_sample_shading);
+      }
 
       /* We need to lower input attachments before we lower descriptors */
       NIR_PASS(_, nir, panvk_per_arch(nir_lower_input_attachment_loads),

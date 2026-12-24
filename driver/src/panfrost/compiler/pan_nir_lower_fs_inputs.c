@@ -12,9 +12,39 @@ struct lower_fs_inputs_ctx {
    struct pan_shader_info *info;
 };
 
+/* v15 no longer passes the sample and centroid IDs, only the coverage, which is the bit of the
+ * sample when shading per sample. LD_VAR still takes them in [16:23] and [24:31], where 32 is
+ * the centre of the pixel. */
 static nir_def *
-interpolated_src_from_intrin(struct nir_builder *b, nir_intrinsic_instr *bary,
-                             enum pan_bi_sample_loc *loc)
+sample_src_from_coverage(struct nir_builder *b, bool centroid)
+{
+   nir_def *coverage = nir_load_sample_mask_in(b);
+
+   /* Helper invocations have no coverage, but their input has to be at the same sample for
+    * the derivatives to be right. The others of the quad know which one it is. */
+   if (!centroid && b->shader->info.fs.needs_coarse_quad_helper_invocations) {
+      coverage = nir_ior(b, coverage, nir_quad_swap_horizontal(b, coverage));
+      coverage = nir_ior(b, coverage, nir_quad_swap_vertical(b, coverage));
+   }
+
+   /* The first sample covered, 32 without any */
+   nir_def *id = nir_uclz(b, nir_bitfield_reverse(b, coverage));
+
+   if (centroid) {
+      nir_def *samples = nir_load_global(
+         b, 1, 32,
+         nir_iadd_imm(b, nir_load_sample_positions_pan(b), PAN_SAMPLE_POSITIONS_COUNT_OFFSET),
+         .access = ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER);
+      nir_def *whole = nir_iadd_imm(b, nir_ishl(b, nir_imm_int(b, 1), samples), -1);
+      id = nir_bcsel(b, nir_ieq(b, coverage, whole), nir_imm_int(b, 32), id);
+   }
+
+   return nir_ishl_imm(b, id, centroid ? 24 : 16);
+}
+
+static nir_def *
+interpolated_src_from_intrin(struct nir_builder *b, unsigned arch,
+                             nir_intrinsic_instr *bary, enum pan_bi_sample_loc *loc)
 {
    switch (bary->intrinsic) {
       case nir_intrinsic_load_barycentric_pixel:
@@ -22,10 +52,12 @@ interpolated_src_from_intrin(struct nir_builder *b, nir_intrinsic_instr *bary,
          return nir_imm_zero(b, 1, 32);
       case nir_intrinsic_load_barycentric_centroid:
          *loc = PAN_SAMPLE_LOC_CENTROID;
-         return nir_load_sample_centroid_pan(b);
+         return arch >= 15 ? sample_src_from_coverage(b, true) :
+                nir_load_sample_centroid_pan(b);
       case nir_intrinsic_load_barycentric_sample:
          *loc = PAN_SAMPLE_LOC_SAMPLE;
-         return nir_load_sample_centroid_pan(b);
+         return arch >= 15 ? sample_src_from_coverage(b, false) :
+                nir_load_sample_centroid_pan(b);
       case nir_intrinsic_load_barycentric_at_sample:
          *loc = PAN_SAMPLE_LOC_SAMPLE;
 
@@ -91,7 +123,7 @@ lower_fs_input_load(struct nir_builder *b,
       /* Cannot interpolate ints */
       assert(nir_alu_type_get_base_type(dest_type) == nir_type_float);
       nir_intrinsic_instr *bary = nir_src_as_intrinsic(load->src[0]);
-      sample_src = interpolated_src_from_intrin(b, bary, &sample_loc);
+      sample_src = interpolated_src_from_intrin(b, ctx->arch, bary, &sample_loc);
       is_nopersp = nir_intrinsic_interp_mode(bary) == INTERP_MODE_NOPERSPECTIVE;
       break;
    }

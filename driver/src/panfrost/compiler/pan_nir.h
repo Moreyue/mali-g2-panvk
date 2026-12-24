@@ -12,6 +12,10 @@
 
 struct util_format_description;
 
+/* Where the driver keeps the number of samples in the array of sample positions it gives the
+ * hardware (lib/pan_samples.c): after the positions and the origin */
+#define PAN_SAMPLE_POSITIONS_COUNT_OFFSET (33 * 4)
+
 #define PAN_NIR_SET_BLAKE3_INTERNAL(nir, key)                                  \
    _mesa_blake3_compute(key, sizeof(*key), nir->info.source_blake3)
 
