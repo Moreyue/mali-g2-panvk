@@ -33,9 +33,18 @@
 
 #define PANVK_GEOM_BUF_SIZE (PAN_ARCH >= 15 ? 256 * 1024 : 64 * 1024)
 
-/* Experiment knob (debug.mesa.panvk.kbase.group.priority): raw kbase group priority, 0 high,
- * 1 medium, 2 low; -1 keeps the one mapped from the Vulkan queue priority. */
-DEBUG_GET_ONCE_NUM_OPTION(kbase_group_priority, "PANVK_KBASE_GROUP_PRIORITY", -1)
+/* PANVK_KBASE_GROUP_PRIORITY (debug.mesa.panvk.kbase.group.priority): raw kbase group priority, 0 high,
+ * 1 medium, 2 low; -1 keeps the one mapped from the Vulkan queue priority. 3: like -1, but a program that
+ * presents to a swapchain and asks for no priority gets low. kbase takes turns among groups of one priority
+ * every 100 ms, so a game that keeps the GPU busy two frames ahead held up the compositor's millisecond of
+ * work for up to 130 ms, and with it the picture. OpenGL programs on zink also enable swapchains when they
+ * have none (Xwayland), so they stay where they are. */
+#if DETECT_OS_ANDROID
+#define GROUP_PRIORITY_DEFAULT -1
+#else
+#define GROUP_PRIORITY_DEFAULT 3
+#endif
+DEBUG_GET_ONCE_NUM_OPTION(kbase_group_priority, "PANVK_KBASE_GROUP_PRIORITY", GROUP_PRIORITY_DEFAULT)
 
 #define MIN_DESC_TRACEBUF_SIZE (128 * 1024)
 #define DEFAULT_DESC_TRACEBUF_SIZE (2 * 1024 * 1024)
@@ -703,9 +712,16 @@ err_cleanup_queue:
    return result;
 }
 
+static bool
+presents_for_itself(const struct panvk_device *dev)
+{
+   const char *engine = dev->vk.physical->instance->app_info.engine_name;
+   return dev->vk.enabled_extensions.KHR_swapchain && !(engine && strstr(engine, "zink"));
+}
+
 static VkResult
 create_group(struct panvk_gpu_queue *queue,
-             enum drm_panthor_group_priority group_priority,
+             enum drm_panthor_group_priority group_priority, bool asked,
              uint32_t shader_core_count)
 {
    const struct panvk_device *dev = to_panvk_device(queue->vk.base.device);
@@ -746,6 +762,8 @@ create_group(struct panvk_gpu_queue *queue,
          [PANTHOR_GROUP_PRIORITY_REALTIME] = PAN_KMOD_KBASE_CSF_PRIORITY_REALTIME,
       };
       const int64_t prio_override = debug_get_option_kbase_group_priority();
+      if (prio_override == 3 && !asked && presents_for_itself(dev))
+         group_priority = PANTHOR_GROUP_PRIORITY_LOW;
       queue->kbase_group = pan_kmod_kbase_csf_group_create(
          dev->kmod.dev, PANVK_SUBQUEUE_COUNT, phys_dev->compute_core_mask,
          phys_dev->fragment_core_mask, max_compute_cores, max_fragment_cores,
@@ -2421,6 +2439,7 @@ panvk_per_arch(create_gpu_queue)(struct panvk_device *dev,
                            DEVICE_QUEUE_SHADER_CORE_CONTROL_CREATE_INFO_ARM);
 
    result = create_group(queue, get_panthor_group_priority(create_info),
+                         vk_find_struct_const(create_info->pNext, DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR),
                          core_ctrl ? core_ctrl->shaderCoreCount : 0);
    if (result != VK_SUCCESS)
       goto err_cleanup_tiler;

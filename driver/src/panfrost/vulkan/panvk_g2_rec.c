@@ -49,9 +49,16 @@ enum {
  * thread again goes back to one, since handing over is work too. Only one thread at a time: the worker is one thread, and an
  * application that records on several is faster without it. */
 #define REC_AUTO_WINDOW_NS   500000000ll
+#if DETECT_OS_ANDROID
 #define REC_AUTO_BUSY        75
-#define REC_AUTO_BUSY_TIMES  3
 #define REC_AUTO_CALM        60
+#else
+/* PC games hand work to a pool of threads and wait for it: the thread that records sleeps half of the frame and is
+ * still what the frame waits for. */
+#define REC_AUTO_BUSY        45
+#define REC_AUTO_CALM        30
+#endif
+#define REC_AUTO_BUSY_TIMES  3
 #define REC_AUTO_CALM_TIMES  6
 /* The worker's part of a core below which it is of no use, and how long to leave it then. */
 #define REC_AUTO_USELESS     8
