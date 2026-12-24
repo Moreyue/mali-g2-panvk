@@ -1980,8 +1980,12 @@ panvk_queue_submit_kbase(struct panvk_gpu_queue *queue, struct vk_queue_submit *
 {
    struct panvk_device *dev = to_panvk_device(queue->vk.base.device);
 
-   if (queue->kbase_lost || pan_kmod_kbase_csf_group_faulted(queue->kbase_group))
+   if (queue->kbase_lost || pan_kmod_kbase_csf_group_faulted(queue->kbase_group)) {
+#if PAN_ARCH == 15
+      panvk_per_arch(g2_mark_report)(dev);
+#endif
       return vk_queue_set_lost(&queue->vk, "kbase: the queue group faulted");
+   }
 
    uint64_t wait_seq = 0;
    if (vk_submit->wait_count) {
@@ -2487,6 +2491,9 @@ panvk_per_arch(gpu_queue_check_status)(struct vk_queue *vk_queue)
       if (!queue->kbase_lost && !pan_kmod_kbase_csf_group_faulted(queue->kbase_group))
          return VK_SUCCESS;
       u_printf_with_ctx(stdout, &dev->printf.ctx);
+#if PAN_ARCH == 15
+      panvk_per_arch(g2_mark_report)(dev);
+#endif
       return vk_queue_set_lost(&queue->vk, "kbase: the queue group faulted");
    }
 

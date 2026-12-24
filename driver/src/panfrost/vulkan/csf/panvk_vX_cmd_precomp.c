@@ -150,6 +150,10 @@ panvk_per_arch(dispatch_precomp)(struct panvk_precomp_ctx *ctx,
       }
    }
 
+#if PAN_ARCH == 15
+   panvk_per_arch(g2_mark_dispatch)(cmdbuf, shader, grid.csf.dynamic_count, true);
+#endif
+
    cs_next_iter_sb(cmdbuf, PANVK_SUBQUEUE_COMPUTE,
                    cs_scratch_reg_tuple(b, 0, 2));
 

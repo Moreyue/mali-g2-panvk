@@ -812,6 +812,10 @@ panvk_per_arch(create_device)(struct panvk_physical_device *physical_device,
    u_printf_init(&device->printf.ctx, device->printf.bo,
                  device->printf.bo->addr.host);
 
+#if PAN_ARCH == 15
+   panvk_per_arch(g2_mark_init)(device);
+#endif
+
    device->drm_fd = device->kmod.dev->fd;
    device->vk.sync =  pan_kmod_sync_clone(device->kmod.dev);
 
@@ -907,6 +911,9 @@ err_free_priv_bos:
    if (device->printf.bo)
       u_printf_destroy(&device->printf.ctx);
    panvk_priv_bo_unref(device->printf.bo);
+#if PAN_ARCH == 15
+   panvk_per_arch(g2_mark_finish)(device);
+#endif
    panvk_priv_bo_unref(device->tiler_oom.handlers_bo);
    panvk_priv_bo_unref(device->sample_positions);
    panvk_pool_free_mem(&device->poly_heap.state);
@@ -982,6 +989,9 @@ panvk_per_arch(destroy_device)(struct panvk_device *device,
    pan_kmod_bo_put(device->sparse_mem.blackhole);
    u_printf_destroy(&device->printf.ctx);
    panvk_priv_bo_unref(device->printf.bo);
+#if PAN_ARCH == 15
+   panvk_per_arch(g2_mark_finish)(device);
+#endif
    panvk_priv_bo_unref(device->tiler_oom.handlers_bo);
    panvk_pool_free_mem(&device->poly_heap.state);
    panvk_priv_bo_unref(device->poly_heap.buffer);

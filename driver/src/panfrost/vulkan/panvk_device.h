@@ -262,6 +262,9 @@ struct panvk_device {
       struct panvk_priv_bo *bo;
    } printf;
 
+   /* PANVK_G2_MARK, see panvk_vX_cmd_dispatch.c. */
+   struct panvk_g2_mark *g2_mark;
+
    union {
       struct {
          struct {

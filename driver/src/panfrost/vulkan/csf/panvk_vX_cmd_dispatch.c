@@ -36,6 +36,121 @@
 
 #include <vulkan/vulkan_core.h>
 
+#if PAN_ARCH == 15
+/* PANVK_G2_MARK=1 finds the dispatch a hang is in: every dispatch waits for the ones before it and
+ * stores its number and size in memory the CPU can read, and a lost queue logs the last one with
+ * its shader. The compile logs which SPIR-V module (by its blake3) each binary came from.
+ * PANVK_G2_SKIP_CS lists binaries whose dispatches are dropped. Both are for debugging only. */
+struct g2_mark_entry {
+   uint32_t hash, size;
+   uint32_t local[3];
+   bool indirect, precomp;
+};
+
+#define G2_MARK_ENTRIES 65536
+
+struct panvk_g2_mark {
+   struct panvk_priv_bo *bo;
+   uint32_t next, reported;
+   struct g2_mark_entry e[G2_MARK_ENTRIES];
+};
+
+DEBUG_GET_ONCE_BOOL_OPTION(g2_mark, "PANVK_G2_MARK", false)
+DEBUG_GET_ONCE_OPTION(g2_skip_cs, "PANVK_G2_SKIP_CS", NULL)
+
+void
+panvk_per_arch(g2_mark_init)(struct panvk_device *dev)
+{
+   if (!debug_get_option_g2_mark())
+      return;
+
+   struct panvk_g2_mark *m = calloc(1, sizeof(*m));
+   if (!m)
+      return;
+   if (panvk_priv_bo_create(dev, 4096, PAN_KMOD_BO_FLAG_GPU_UNCACHED,
+                            VK_SYSTEM_ALLOCATION_SCOPE_DEVICE, &m->bo) != VK_SUCCESS) {
+      free(m);
+      return;
+   }
+   memset(m->bo->addr.host, 0, 16);
+   dev->g2_mark = m;
+   mesa_logi("panvk mark: on");
+}
+
+void
+panvk_per_arch(g2_mark_finish)(struct panvk_device *dev)
+{
+   if (!dev->g2_mark)
+      return;
+   panvk_priv_bo_unref(dev->g2_mark->bo);
+   free(dev->g2_mark);
+   dev->g2_mark = NULL;
+}
+
+void
+panvk_per_arch(g2_mark_report)(struct panvk_device *dev)
+{
+   struct panvk_g2_mark *m = dev->g2_mark;
+
+   if (!m || p_atomic_xchg(&m->reported, 1))
+      return;
+   const volatile uint32_t *v = m->bo->addr.host;
+   const uint32_t id = v[0];
+   mesa_loge("panvk mark: last dispatch %u of %u, size %ux%ux%u", id, p_atomic_read(&m->next),
+             v[1], v[2], v[3]);
+   /* The ones before it, too: a loop often comes from what they wrote. */
+   for (uint32_t i = id; i && id - i < 12; i--) {
+      const struct g2_mark_entry *e = &m->e[i % G2_MARK_ENTRIES];
+      mesa_loge("panvk mark:   %u: %s %08x (%u bytes), workgroup %ux%ux%u%s", i,
+                e->precomp ? "driver" : "shader", e->hash, e->size, e->local[0], e->local[1],
+                e->local[2], e->indirect ? ", indirect" : "");
+   }
+}
+
+/* After the registers of the dispatch are set. */
+void
+panvk_per_arch(g2_mark_dispatch)(struct panvk_cmd_buffer *cmdbuf,
+                                 const struct panvk_shader_variant *cs, bool indirect,
+                                 bool precomp)
+{
+   struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   struct panvk_g2_mark *m = dev->g2_mark;
+
+   if (likely(!m))
+      return;
+
+   const uint32_t id = p_atomic_inc_return(&m->next);
+   m->e[id % G2_MARK_ENTRIES] = (struct g2_mark_entry){
+      .hash = cs->bin_ptr ? _mesa_hash_data(cs->bin_ptr, cs->bin_size) : 0,
+      .size = cs->bin_size,
+      .local = {cs->cs.local_size.x, cs->cs.local_size.y, cs->cs.local_size.z},
+      .indirect = indirect,
+      .precomp = precomp,
+   };
+
+   struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
+   cs_wait_slots(b, dev->csf.sb.all_iters_mask);
+   cs_move64_to(b, cs_scratch_reg64(b, 0), m->bo->addr.dev);
+   cs_move32_to(b, cs_scratch_reg32(b, 2), id);
+   cs_store32(b, cs_scratch_reg32(b, 2), cs_scratch_reg64(b, 0), 0);
+   cs_store(b, cs_sr_reg_tuple(b, COMPUTE, JOB_SIZE_X, 3), cs_scratch_reg64(b, 0),
+            BITFIELD_MASK(3), 4);
+   cs_flush_stores(b);
+}
+
+static bool
+g2_skip_cs(const struct panvk_shader_variant *cs)
+{
+   const char *list = debug_get_option_g2_skip_cs();
+   if (likely(!list) || !cs || !cs->bin_ptr)
+      return false;
+
+   char hash[9];
+   snprintf(hash, sizeof(hash), "%08x", _mesa_hash_data(cs->bin_ptr, cs->bin_size));
+   return strstr(list, hash) != NULL;
+}
+#endif
+
 void panvk_per_arch(cmd_signal_barrier)(
    struct panvk_cmd_buffer *cmdbuf, enum panvk_csf_barrier barrier)
 {
@@ -404,6 +519,10 @@ panvk_per_arch(cmd_dispatch_shader)(
       }
    }
 
+#if PAN_ARCH == 15
+   panvk_per_arch(g2_mark_dispatch)(cmdbuf, cs, indirect, false);
+#endif
+
    cs_next_iter_sb(cmdbuf, PANVK_SUBQUEUE_COMPUTE,
                    cs_scratch_reg_tuple(b, 0, 2));
 
@@ -452,6 +571,9 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
 
    panvk_g2_rec_stat(PANVK_G2_REC_DISPATCH);
 #if PAN_ARCH == 15
+   if (g2_skip_cs(cs))
+      return;
+
    const bool g2_tracking = panvk_per_arch(g2_vt_track)();
    if (g2_tracking) {
       panvk_per_arch(g2_track_dispatch)(cmdbuf, cmdbuf->state.compute.shader);

@@ -2583,6 +2583,12 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
    shader->info.reads_images = g2_nir_reads_images(nir);
    shader->info.uses_global = g2_global;
    shader->info.writes_buffers = g2_wbuf;
+   /* PANVK_G2_MARK, see panvk_vX_cmd_dispatch.c. */
+   if (PAN_ARCH == 15 && dev->g2_mark && nir->info.stage == MESA_SHADER_COMPUTE)
+      mesa_logi("panvk mark: compiled %08x (%u bytes) from %02x%02x%02x%02x",
+                _mesa_hash_data(binary.data, binary.size), (unsigned)binary.size,
+                nir->info.source_blake3[0], nir->info.source_blake3[1],
+                nir->info.source_blake3[2], nir->info.source_blake3[3]);
    /* PANVK_G2_DUMP_SPV (see vk_spirv_to_nir()): which module each binary came from. The hash
     * and size are the ones PANVK_G2_DUMP_BIN and PANVK_G2_FS_PROFILE print. */
    if (PAN_ARCH == 15 && nir->info.name && !strncmp(nir->info.name, "g2spv-", 6)) {
