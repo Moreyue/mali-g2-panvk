@@ -2,7 +2,8 @@
  * every driver, and prints a hash of each buffer after it: compare our driver with the vendor's.
  *
  * usage: vulkan_csrun <driver.so> <groups> <max> <repeats> <file.spv>...
- *   Every binding gets a buffer of 1 MiB of words below max (max 0: all zero), made from its number.
+ *   Every binding gets a buffer of 4 MiB of words below max (max 0: all zero), made from its number;
+ *   push constants are 1, 2, 3 and so on.
  *   The shaders run one after the other on their own buffers. With repeats > 1, runs that differ from
  *   the first are counted. CSRUN_DUMP=<directory> writes the buffers there.
  */
@@ -16,8 +17,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define WORDS (256 * 1024)
-#define MAX_BINDINGS 32
+#define WORDS (1024 * 1024)
+#define MAX_BINDINGS 16
 #define CHECK(call) do { VkResult r_ = (call); if (r_ != VK_SUCCESS) { \
    fprintf(stderr, "%s failed: %d\n", #call, r_); return 1; } } while (0)
 
@@ -127,6 +128,10 @@ main(int argc, char **argv)
       CHECK(F(vkBindBufferMemory)(dev, buf[b], mem, (VkDeviceSize)b * WORDS * 4));
    }
 
+   uint32_t push[32];
+   for (uint32_t i = 0; i < 32; i++)
+      push[i] = i + 1;
+
    for (int a = 5; a < argc; a++) {
       const char *name = strrchr(argv[a], '/') ? strrchr(argv[a], '/') + 1 : argv[a];
       static uint32_t code[1 << 20];
@@ -144,7 +149,9 @@ main(int argc, char **argv)
          NULL, &sl));
       VkPipelineLayout pl;
       CHECK(F(vkCreatePipelineLayout)(dev, &(VkPipelineLayoutCreateInfo){
-         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &sl}, NULL, &pl));
+         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &sl,
+         .pushConstantRangeCount = 1,
+         .pPushConstantRanges = &(VkPushConstantRange){VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push)}}, NULL, &pl));
       VkDescriptorPool dp;
       const VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, MAX_BINDINGS},
                                           {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, MAX_BINDINGS}};
@@ -185,6 +192,7 @@ main(int argc, char **argv)
             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}));
          F(vkCmdBindPipeline)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
          F(vkCmdBindDescriptorSets)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, NULL);
+         F(vkCmdPushConstants)(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), push);
          F(vkCmdDispatch)(cmd, groups, 1, 1);
          F(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1,
             &(VkMemoryBarrier){.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,

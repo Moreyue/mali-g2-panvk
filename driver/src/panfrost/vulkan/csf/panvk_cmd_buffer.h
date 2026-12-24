@@ -1119,8 +1119,8 @@ void panvk_per_arch(g2_inv_now)(struct panvk_cmd_buffer *cmdbuf, uint32_t subque
 /* PANVK_G2_MARK, see panvk_vX_cmd_dispatch.c. */
 void panvk_per_arch(g2_mark_report)(struct panvk_device *dev);
 void panvk_per_arch(g2_mark_dispatch)(struct panvk_cmd_buffer *cmdbuf,
-                                      const struct panvk_shader_variant *cs, bool indirect,
-                                      bool precomp);
+                                      const struct panvk_shader_variant *cs,
+                                      uint64_t indirect_va, bool indirect, bool precomp);
 /* Whether waits and signals are set up the way PANVK_G2_PASS_MERGE relies on. */
 bool panvk_per_arch(g2_pm_sync_ok)(void);
 unsigned panvk_per_arch(g2_pass_merge)(void);
