@@ -27,7 +27,7 @@ r=0; while [ $r -lt ${ROUNDS:-2} ]; do r=$((r + 1)); for m in $modes; do
   o=$(sh edenplay.sh $L-u stick:0:-1:3 stick:1:0:3 stick:0:1:3 stick:-1:0:3 rstick:1:0:3 stick:0:-1:3 stick:1:0:3 stick:0:1:3); touch eden/ucstop; sleep 1; rm -f eden/ucstop
   for x in $ws; do x=$(tid $x); uclampset -m ${U0:-0} -p $x; taskset -p 3ff $x > /dev/null; done
   case $m in auto:*) echo "  bigcore: $(sh bigcore.sh status)"; sh bigcore.sh stop > /dev/null;; esac
-  echo "$m $r fps $(echo "$o" | grep averageFPS | grep -o '[0-9.]*$' | tr '\n' ' ') $(echo "$o" | grep -o 'clock avg [0-9]*') cpu $(awk '{a+=$1;b+=$2;c+=$3} END {printf "%d/%d/%d", a/NR/1000, b/NR/1000, c/NR/1000}' eden/uc-f.txt) $(awk 'NF == 4 {s += $1 * $2 - $3 * $4; n++} END {if (n) printf "%.2f W", s / n / 1e12}' eden/uc-w.txt) $w runs $(grep -c '^R' eden/uc-cpu.txt)/$(wc -l < eden/uc-cpu.txt) on $(grep '^R' eden/uc-cpu.txt | cut -d' ' -f2 | sort -n | uniq -c | awk '{printf "%s:%s ", $2, $1}') $(echo "$o" | grep -o 'faults [0-9]*')"
+  echo "$m $r fps $(echo "$o" | grep averageFPS | grep -o '[0-9.]*$' | tr '\n' ' ') $(echo "$o" | grep -o 'clock avg [0-9]*') cpu $(awk '{a+=$1;b+=$2;c+=$3} END {printf "%d/%d/%d", a/NR/1000, b/NR/1000, c/NR/1000}' eden/uc-f.txt) $(awk 'NF == 4 {s += $1 * $2 + $3 * $4; n++} END {if (n) printf "%.2f W", s / n / 1e12}' eden/uc-w.txt) $w runs $(grep -c '^R' eden/uc-cpu.txt)/$(wc -l < eden/uc-cpu.txt) on $(grep '^R' eden/uc-cpu.txt | cut -d' ' -f2 | sort -n | uniq -c | awk '{printf "%s:%s ", $2, $1}') $(echo "$o" | grep -o 'faults [0-9]*')"
   echo "$o" | grep -E '^ ?[0-9]+ms=' | sed 's/[0-9]*ms=0 //g' | cut -c1-200
   case $m in def|auto:*) cut -c1-330 eden/big.log;; *) sed -n '2p;5p' eden/big.log | cut -c1-330;; esac
 done; done

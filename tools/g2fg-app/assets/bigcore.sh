@@ -6,7 +6,7 @@
 # clock up: the busiest of those that need at most FULL % of a largest core. Which one matters: on the clocks of a warm tablet a
 # largest core is slower than cpu4-7, and Kirby fell from 59 to 38 frames/s with its busiest thread there (2.71 §1). So the
 # frames before and after are compared, and a thread that does not help is given back and another one tried. It is also given back
-# when nothing waits any more, while the game is not in front, when it exits, on stop, or on the next check after this process
+# when nothing waits any more, when the system lets the cores clock higher again (then it is decided anew), while the game is not in front, when it exits, on stop, or on the next check after this process
 # was killed. No thread is chosen by its name; a thread the game has placed itself is left alone; the system's clock limits stay
 # as they are.
 # usage: sh bigcore.sh start <package> [clamp, 1-1024, default 1024]
@@ -92,14 +92,16 @@ look() {
 # (median) time. Both empty when the system does not say. $1: only the last so many.
 frames() {
   last_n=${1:-127}
-  looked=$((looked + 1)); [ $((looked % 10)) = 1 ] && layers=$(dumpsys SurfaceFlinger --list 2> /dev/null | tr -d '\r' | grep -F "$pkg" | grep -E 'SurfaceView|BLAST' | grep -v Background | sed 's/^RequestedLayerState{//; s/ parentId=.*//')
+  # A SurfaceView if there is one; a game may also draw into its window (after a look without frames every layer is tried).
+  looked=$((looked + 1)); [ $((looked % 10)) = 1 ] && layers=$(dumpsys SurfaceFlinger --list 2> /dev/null | tr -d '\r' | grep -F "$pkg" | grep -E "$which" | grep -v -E 'Background|InputSink|ActivityRecord|Bounds' | sed 's/^RequestedLayerState{//; s/ parentId=.*//')
   set -- $(echo "$layers" | while read -r l; do dumpsys SurfaceFlinger --latency "$l" 2> /dev/null | awk 'NF == 3 && $2 > 0 && $2 < 9e18 {if (n++) print ($2 - p) / 1000; p = $2}' | tail -$last_n | sort -n \
       | awk '{d[++n] = $1; s += $1} END {if (n > 25 && s > 0) {m = d[int((n + 1) / 2)] * 1.35; for (i = 1; i <= n; i++) if (d[i] > m) k++; printf "%d %d\n", n * 1e7 / s, 1000 * k / n}}'; done | sort -n | tail -1)
   rate=$1; late=$2
-  [ -n "$rate" ] || looked=0   # the game may have a new layer (it gets one when it comes back from the home screen)
+  # None: the game may have a new layer (it gets one when it comes back from the home screen), or it draws elsewhere.
+  [ -n "$rate" ] || { looked=0; [ "$which" = . ] && which='SurfaceView|BLAST' || which=.; }
 }
 
-looked=0; layers=
+looked=0; layers=; which='SurfaceView|BLAST'
 cores
 [ $mid -gt 0 ] || { echo "no larger cores here"; exit 2; }
 case $1 in
@@ -133,7 +135,7 @@ start)
       [ -n "$tid" ] && { give_back; save; }
       old=; high=0; low=0; every=$EVERY; looked=0; echo away > $P
     elif [ -z "$tid" ] && [ ${late:-0} -lt $LATE_ON ]; then
-      old=; high=0; last=0; every=$SLOW; echo "off 0 0 ${late:-0}" > $P   # nothing to do: the threads are not looked at
+      old=; high=0; last=0; every=$SLOW; [ -n "$late" ] && echo "off 0 0 $late" > $P || echo noframes > $P   # nothing to do: the threads are not looked at
     elif look $tid || { [ -n "$tid" ] && [ $there_for = 0 ]; }; then
       if [ -n "$tid" ] && [ ! -d /proc/$game/task/$tid ]; then give_back; save; high=0; fi   # the thread has ended
       if [ -z "$tid" ]; then
@@ -150,7 +152,7 @@ start)
           else
             tid=$best; oclamp=$(clamp_of $game $tid); own=$(there $game | tr '\n' ' '); save
             uclampset -m $clamp -p $tid; taskset -p $big $tid > /dev/null
-            rate0=$((sr / seen)); late0=$((sl / seen)); sr=0; sl=0; seen=0; low=0; old=; there_for=0; worse=0; tight=0; lost=0; every=2
+            rate0=$((sr / seen)); late0=$((sl / seen)); sr=0; sl=0; seen=0; low=0; old=; there_for=0; worse=0; tight=0; lost=0; rose=0; every=2; cap0=$(($(now_cap $midcpu) + $(now_cap $bigcpu)))
             name=$(cat /proc/$game/task/$tid/comm 2> /dev/null | tr ' ' '_'); note "moved: $n busy threads waited $waits%, frames/s $((rate0 / 10)), late $late0/1000"
             echo "holding $name $n $waits" > $P
           fi
@@ -182,6 +184,9 @@ start)
         [ $there_for -gt $TRY ] && every=$SLOW
         [ $there_for -gt 1 ] && [ $mine -gt 90 ] && tight=$((tight + 1)) || tight=0
         [ $tight -ge 2 ] && { skip="$skip $tid"; why="it needs $mine% of the core"; }
+        # What it costs and wins is known for low limits only (2.71 §1).
+        [ $(($(now_cap $midcpu) + $(now_cap $bigcpu))) -gt $((cap0 * 103 / 100)) ] && rose=$((rose + 1)) || rose=0
+        [ $rose -ge 2 ] && why="the cores may clock higher again"
         # Threads it has started since are not to stay there.
         [ $((k % 10)) = 0 ] && for t in $(there $game); do [ $t = $tid ] || case " $own " in *" $t "*) ;; *) taskset -p $omask $t > /dev/null; uclampset -m ${oclamp:-0} -p $t;; esac; done
         [ $there_for -gt 1 ] && { [ $waits -lt $WAIT_OFF ] || [ $mine -lt $((BUSY / 2)) ]; } && low=$((low + 1)) || low=0

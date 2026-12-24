@@ -296,6 +296,7 @@ public class MainActivity extends Activity {
             return s + (w.length >= 6 && parseLong(w[3]) > 0 ? "没有移动线程：每千帧迟到 " + w[5] + " 帧，" + w[3] + " 个忙线程合计 " + w[4]
                     + "% 的时间在排队" : "没有移动线程：画面没有迟到帧");
         case "waiting": return s + "等游戏启动";
+        case "noframes": return s + "读不到游戏的画面（暂停了，或系统不给），没有移动线程";
         case "away": return s + "游戏不在前台，已放开";
         default: return s + w[2];
         }
