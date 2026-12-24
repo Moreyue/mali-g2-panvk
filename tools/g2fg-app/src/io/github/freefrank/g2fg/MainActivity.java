@@ -6,8 +6,8 @@
  * /storage/emulated/0/panvk, where the mali-g2 panvk driver reads them inside the game (PANVK_SHARED_DIR in
  * panvk_physical_device.h), and shows the <package>.status the driver writes back. No root: this app needs all files
  * access to write there, and the game needs it to read there. Nothing of Lossless Scaling is in this app.
- * With root (KernelSU) only: the GPU clock and load, and a GPU clock lock for a game started from here
- * (assets/gpulock.sh, run with su).
+ * With root (KernelSU) only: the GPU clock and load, and for a game started from here a GPU clock lock (assets/gpulock.sh,
+ * run with su) and one busy thread placed on the largest cores (assets/bigcore.sh).
  */
 package io.github.freefrank.g2fg;
 
@@ -114,6 +114,8 @@ public class MainActivity extends Activity {
     /* Where the board sensor makes the lock let go, millidegrees; Xiaomi caps the frame rate from 43.5 C on. */
     private static final int HOT = 42000;
     private static final String LOCK_LOG = "/data/local/tmp/g2fg-gpulock.log";
+    private static final String BIG_LOG = "/data/local/tmp/g2fg-bigcore.log";
+    private static final String LOCK = "gpulock.sh", BIG = "bigcore.sh";
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -152,7 +154,7 @@ public class MainActivity extends Activity {
         });
         root.addView(pick);
 
-        root.addView(text("GPU 频率（要 root）", 18, true));
+        root.addView(text("GPU 频率和放大核（要 root）", 18, true));
         gpuState = text("", 14, false);
         root.addView(gpuState);
         LinearLayout gpuButtons = new LinearLayout(this);
@@ -161,11 +163,11 @@ public class MainActivity extends Activity {
         check.setOnClickListener(v -> gpuRefresh(true));
         gpuButtons.addView(check);
         Button unlock = new Button(this);
-        unlock.setText("解除锁频");
+        unlock.setText("全部放开");
         unlock.setOnClickListener(v -> new Thread(() -> {
-            String r = su("sh " + script() + " stop");
+            String r = su("sh " + script(LOCK) + " stop; sh " + script(BIG) + " stop");
             runOnUiThread(() -> {
-                toast(r == null ? "没有 root" : "已解除锁频，GPU 的上下限放回了系统的值");
+                toast(r == null ? "没有 root" : "已放开：GPU 的上下限和游戏的线程都还给系统了");
                 gpuRefresh(false);
             });
         }).start());
@@ -175,6 +177,9 @@ public class MainActivity extends Activity {
                 + "（上限不会超过锁的频率，锁低时照样省电），降到 " + (HOT - 3000) / 1000 + " °C 再锁。锁在比系统给的更高的频率上会更热，小米到 43.5 °C 会把游戏限到 60 帧。"
                 + "LOR 被系统限在 979 MHz，锁 1593 MHz 时大约 33 秒后就会被限到 60。TOTK 在系统调频下已经跑到 1593 MHz，"
                 + "锁高没有用；锁低可以省电。", 13, false));
+        root.addView(text("放大核：系统常把游戏的几个忙线程挤在 cpu4–7 上互相排队，最大的两个核（cpu8–9）却闲着。打开后，画面有迟到帧、"
+                + "忙线程又在排队时，把其中一个移到 cpu8–9，再比较前后的迟到帧：没变好就还回去，换一个试。画面本来就稳时什么都不动，"
+                + "游戏不在前台或退出时还给系统。不改系统的 CPU 频率上限。平板热、CPU 被降频时才看得出作用。也只在从这里点「启动游戏」时生效。", 13, false));
 
         root.addView(text("游戏", 18, true));
         games = new LinearLayout(this);
@@ -200,7 +205,7 @@ public class MainActivity extends Activity {
         super.onResume();
         refresh();
         if (prefs.getBoolean("root", false)) gpuRefresh(false);
-        else gpuState.setText("要 root 才能看 GPU 的频率和负载、锁频。在 KernelSU 管理器里允许「G2 补帧」使用 root，再点「检查 root」。"
+        else gpuState.setText("要 root 才能看 GPU 的频率和负载、锁频、放大核。在 KernelSU 管理器里允许「G2 补帧」使用 root，再点「检查 root」。"
                 + "补帧、浮层、限帧这些设置都不需要 root。");
     }
 
@@ -224,10 +229,10 @@ public class MainActivity extends Activity {
         }
     }
 
-    /* assets/gpulock.sh in the app's own folder, where su can run it. */
-    private String script() {
-        File f = new File(getFilesDir(), "gpulock.sh");
-        try (InputStream in = getAssets().open("gpulock.sh"); OutputStream out = new FileOutputStream(f)) {
+    /* One of the scripts in assets, copied to the app's own folder, where su can run it. */
+    private String script(String name) {
+        File f = new File(getFilesDir(), name);
+        try (InputStream in = getAssets().open(name); OutputStream out = new FileOutputStream(f)) {
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
@@ -237,11 +242,13 @@ public class MainActivity extends Activity {
         return f.getAbsolutePath();
     }
 
-    /* The GPU line, with root; first puts back limits a lock left behind (the app or the lock may have been killed). */
+    /* The GPU and big core lines, with root; first puts back what a script left behind (the app or the script may have been killed). */
     private void gpuRefresh(boolean asked) {
         new Thread(() -> {
-            String path = script();
-            String r = su("sh " + path + " check > /dev/null; sh " + path + " status");
+            String path = script(LOCK), big = script(BIG);
+            String out = su("sh " + path + " check > /dev/null; sh " + big + " check > /dev/null; sh " + path + " status; sh " + big + " status");
+            String[] lines = out == null ? new String[0] : out.split("\n");
+            String r = lines.length > 0 ? lines[0] : null, b = lines.length > 1 ? lines[1] : "";
             runOnUiThread(() -> {
                 if (r == null || !r.contains("|cur=")) {
                     prefs.edit().putBoolean("root", false).apply();
@@ -269,17 +276,40 @@ public class MainActivity extends Activity {
                 } else {
                     s.append("\n锁频：没有");
                 }
+                s.append("\n放大核：").append(bigState(b));
                 gpuState.setText(s);
                 refresh();
             });
         }).start();
     }
 
+    /* What bigcore.sh's status line says: "on <package> <phase> ...". */
+    private String bigState(String line) {
+        String[] w = line.trim().split(" ");
+        if (!w[0].equals("on") || w.length < 3) return "没有";
+        String s = label(w[1]) + "，";
+        switch (w[2]) {
+        case "holding":
+            return s + (w.length >= 6 ? "线程 " + w[3] + " 在最大的核上，" + w[4] + " 个忙线程合计还有 " + w[5] + "% 的时间在排队" : "生效中");
+        case "off":
+            return s + (w.length >= 6 && parseLong(w[3]) > 0 ? "没有移动线程：每千帧迟到 " + w[5] + " 帧，" + w[3] + " 个忙线程合计 " + w[4]
+                    + "% 的时间在排队" : "没有移动线程：画面没有迟到帧");
+        case "waiting": return s + "等游戏启动";
+        case "away": return s + "游戏不在前台，已放开";
+        default: return s + w[2];
+        }
+    }
+
+    /* Whether the big core function is on for a game: its own setting, else the one for every game. */
+    private boolean big(String pkg) {
+        return prefs.getInt("big." + pkg, prefs.getInt("big." + ALL, 0)) == 1;
+    }
+
     private static String mhz(String hz) {
         return hz == null ? "?" : String.valueOf(parseLong(hz) / 1000000);
     }
 
-    /* Starts the game, with its GPU clock lock first when one is set. */
+    /* Starts the game, with its GPU clock lock and the big core function first when they are set. */
     private void launch(String pkg) {
         Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
         if (i == null) {
@@ -287,15 +317,19 @@ public class MainActivity extends Activity {
             return;
         }
         long hz = prefs.getLong("gpu." + pkg, 0);
-        if (hz <= 0) {
+        boolean big = big(pkg);
+        if (hz <= 0 && !big) {
             startActivity(i);
             return;
         }
         new Thread(() -> {
-            String r = su("setsid sh " + script() + " start " + pkg + " " + hz + " " + HOT + " > " + LOCK_LOG
-                    + " 2>&1 < /dev/null &");
+            String cmd = "";
+            if (hz > 0) cmd += "setsid sh " + script(LOCK) + " start " + pkg + " " + hz + " " + HOT + " > " + LOCK_LOG + " 2>&1 < /dev/null & ";
+            if (big) cmd += "setsid sh " + script(BIG) + " start " + pkg + " > " + BIG_LOG + " 2>&1 < /dev/null & ";
+            String r = su(cmd);
             runOnUiThread(() -> {
-                toast(r == null ? "没有 root，这次不锁频" : "已请求把 GPU 锁在 " + hz / 1000000 + " MHz，游戏在前台时生效");
+                String what = (hz > 0 ? "GPU 锁在 " + hz / 1000000 + " MHz" : "") + (hz > 0 && big ? "，" : "") + (big ? "放大核" : "");
+                toast(r == null ? "没有 root，这次不锁频、不放大核" : "已请求：" + what + "。游戏在前台时生效");
                 startActivity(i);
             });
         }).start();
@@ -353,6 +387,9 @@ public class MainActivity extends Activity {
             box.addView(text(status(pkg), 14, false));
             long hz = prefs.getLong("gpu." + pkg, 0);
             if (hz > 0) box.addView(text("GPU 锁 " + hz / 1000000 + " MHz（从这里点「启动游戏」时，要 root）", 14, false));
+            if (big(pkg)) box.addView(text("放大核：开（从这里点「启动游戏」时，要 root）", 14, false));
+        } else if (big(ALL)) {
+            box.addView(text("放大核：开（从这里点「启动游戏」时，要 root）", 14, false));
         }
         LinearLayout buttons = new LinearLayout(this);
         Button edit = new Button(this);
@@ -517,6 +554,14 @@ public class MainActivity extends Activity {
             box.addView(gpu);
             if (gpuValues.size() == 1) box.addView(text("先在「GPU 频率」一栏点「检查 root」，这里才有频率可选。", 13, false));
         }
+        box.addView(text("放大核（要 root，从这里点「启动游戏」时生效）", 14, true));
+        Spinner bigSpinner = new Spinner(this);
+        ArrayAdapter<String> bigNames = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item,
+                all ? new String[] {"关", "开"} : new String[] {"关", "开", "跟随「所有游戏」"});
+        bigNames.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        bigSpinner.setAdapter(bigNames);
+        bigSpinner.setSelection(prefs.getInt("big." + pkg, all ? 0 : 2));
+        box.addView(bigSpinner);
         box.addView(text("刷新率只在补帧时请求，系统会按温度和省电设置决定给不给。各向异性过滤只加在三线性过滤的贴图上，"
                 + "游戏自己要得更高时不动。", 13, false));
         final Spinner gpuSpinner = gpu;
@@ -534,10 +579,13 @@ public class MainActivity extends Activity {
                     if (mode != null && mode == 5) m.put(KEY_FLOW, 25 + 5 * flow.getProgress());
                     if (gpuSpinner != null)
                         prefs.edit().putLong("gpu." + pkg, gpuValues.get(gpuSpinner.getSelectedItemPosition())).apply();
+                    int big = bigSpinner.getSelectedItemPosition();
+                    if (big == 2 || (all && big == 0)) prefs.edit().remove("big." + pkg).apply();
+                    else prefs.edit().putInt("big." + pkg, big).apply();
                     save(pkg, m);
                 })
                 .setNeutralButton("全部恢复默认", (d, w) -> {
-                    prefs.edit().remove("gpu." + pkg).apply();
+                    prefs.edit().remove("gpu." + pkg).remove("big." + pkg).apply();
                     save(pkg, new LinkedHashMap<>());
                 })
                 .setNegativeButton("取消", null).show();
