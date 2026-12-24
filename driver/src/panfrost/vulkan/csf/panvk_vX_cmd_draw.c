@@ -6277,9 +6277,9 @@ g2_pm_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *fs, uint6
    pm->bytes += bytes;
 }
 
-/* PANVK_G2_MERGE_MB: how much of the tiler heap (64 chunks of 2 MB) passes that share a fragment
- * job may fill, see g2_pm_try_hold(). 0: 256 Ki vertices or indices and 64 passes, whatever they
- * write, the rule before exp408. */
+/* PANVK_G2_MERGE_MB: how much of the tiler heap passes that share a fragment job may fill, see
+ * g2_pm_try_hold(). 0: 256 Ki vertices or indices and 64 passes, whatever they write, the rule
+ * before exp408. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_merge_mb, "PANVK_G2_MERGE_MB", 64)
 /* PANVK_G2_MERGE_PASSES: how many passes may share a fragment job. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_merge_passes, "PANVK_G2_MERGE_PASSES", 256)
@@ -8490,10 +8490,11 @@ g2_pm_try_hold(struct panvk_cmd_buffer *cmdbuf)
 
    /* While the job is held, compute work can wait for the vertex/tiler subqueue, which may be out
     * of tiler memory, and the fragment subqueue for that compute work, before it gets to where it
-    * frees tiler memory. So what a group has drawn has to fit in the tiler heap (64 chunks of
-    * 2 MB) for sure: half of that, counting a vertex for every index (g2_pm_heap_bytes()). */
+    * frees tiler memory. So what a group has drawn has to fit in the tiler heap for sure, counting
+    * a vertex for every index (g2_pm_heap_bytes()). That has 1024 chunks of 2 MB at most
+    * (PANVK_G2_TILER_MAX_CHUNKS), but what it once grew to stays allocated. */
    const uint64_t limit = debug_get_option_g2_merge_mb()
-                             ? (uint64_t)MIN2(debug_get_option_g2_merge_mb(), 96) << 20 : 256 * 1024;
+                             ? (uint64_t)MIN2(debug_get_option_g2_merge_mb(), 512) << 20 : 256 * 1024;
    const uint32_t max_passes = debug_get_option_g2_merge_mb() ? debug_get_option_g2_merge_passes() : 64;
    enum panvk_g2_pm_no no = PANVK_G2_PM_OK;
    if (!render->tiler || !render->fbds.gpu || !render->fbds.cpu)
@@ -8853,7 +8854,8 @@ panvk_per_arch(cmd_draw_fullscreen)(struct vk_command_buffer *cmd,
       depth_write_enable && !(fs && fs->info.fs.writes_depth);
 #if PAN_ARCH == 15
    if (unlikely(cmdbuf->state.g2_pm.cont))
-      g2_pm_draw(cmdbuf, fs ? cmdbuf->state.gfx.fs.shader : NULL, 4096);
+      g2_pm_draw(cmdbuf, fs ? cmdbuf->state.gfx.fs.shader : NULL,
+                 debug_get_option_g2_merge_mb() ? 4096 : 4);
    if (panvk_per_arch(g2_vt_track)() & 2) {
       const struct panvk_shader *track_fs = fs ? cmdbuf->state.gfx.fs.shader : NULL;
       struct g2_track *t = &cmdbuf->state.g2_track;

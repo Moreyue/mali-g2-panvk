@@ -4,7 +4,8 @@
  * Everything is done twice, to an image like that and to one created with VK_IMAGE_COMPRESSION_DISABLED_EXT, and what
  * is read back has to be the same: after render passes in the format of the image and in others of its size, by copies
  * and by shaders, before and after the first storage write. That comes from a compute shader outside render passes and
- * from a fragment shader inside one. As the emulator does, descriptors are written right before they are bound.
+ * from a fragment shader inside one. As the emulator does, descriptors are written right before they are bound;
+ * AFBCSTO_THREAD=1: descriptor sets by a thread that records nothing (its frame generation), which is waited for.
  * Prints one line for each format and way to bind descriptors, and AFBCSTO_RESULT bad=<n>.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -12,6 +13,7 @@
 #include <vulkan/vulkan.h>
 #include <hardware/hwvulkan.h>
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -228,6 +230,15 @@ to_general(VkImage image)
       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = image, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &ib);
 }
+typedef struct { int which; VkDescriptorSet set; const VkWriteDescriptorSet *w; const Data *data; } SetWrite;
+static void *
+write_set(void *arg)
+{
+   const SetWrite *s = arg;
+   if (bind_way == BIND_POOL) vkUpdateDescriptorSets(device, s->which ? 2 : 1, s->w, 0, NULL);
+   else vkUpdateDescriptorSetWithTemplate(device, s->set, tmpl[s->which], s->data);
+   return NULL;
+}
 static VkPipelineLayout
 descriptors(int which, VkImageView v, VkImageView second, VkPipelineBindPoint point)
 {
@@ -252,8 +263,10 @@ descriptors(int which, VkImageView v, VkImageView second, VkPipelineBindPoint po
    VkDescriptorSet set;
    CHECK(vkAllocateDescriptorSets(device, &ai, &set));
    w[0].dstSet = w[1].dstSet = set;
-   if (bind_way == BIND_POOL) vkUpdateDescriptorSets(device, which ? 2 : 1, w, 0, NULL);
-   else vkUpdateDescriptorSetWithTemplate(device, set, tmpl[which], &data);
+   SetWrite sw = {which, set, w, &data};
+   pthread_t thread;
+   if (!getenv("AFBCSTO_THREAD") || pthread_create(&thread, NULL, write_set, &sw)) write_set(&sw);
+   else pthread_join(thread, NULL);
    vkCmdBindDescriptorSets(cmd, point, layout[which], 0, 1, &set, 0, NULL);
    return layout[which];
 }

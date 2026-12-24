@@ -62,7 +62,9 @@ struct panvk_image {
     * the first storage descriptor for the image is written, the uncompressed form gets memory (bo)
     * and used is set: descriptors are for that form from then on. When the same thread next binds
     * descriptors (g2_plain_flush()), the two swap plane and modifier, which sets swapped, and the
-    * contents are copied. link: on panvk_device::g2_plain.images in between. An image that is not
+    * contents are copied. link: on panvk_device::g2_plain.images in between. thread: the one that
+    * wrote the descriptor, NULL if it never binds any (Eden's frame generation writes them on the
+    * thread that queues the work): then whoever next binds sets does it. An image that is not
     * to be compressed after all is swapped when it is bound, and needs no bo. */
    struct {
       struct panvk_image *other;
@@ -187,6 +189,7 @@ panvk_image_stencil_only_pfmt(const struct panvk_image *image)
 
 unsigned panvk_g2_afbc_storage(struct vk_physical_device *phys_dev);
 const void *panvk_g2_plain_thread(void);
+void panvk_g2_plain_binds(void);
 bool panvk_g2_plain_use(struct panvk_device *dev, struct panvk_image *image);
 void panvk_g2_plain_swap(struct panvk_device *dev, struct panvk_image *image);
 

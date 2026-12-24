@@ -403,9 +403,10 @@ cmd_clean_imported_ubos(struct panvk_cmd_buffer *cmdbuf,
 
 #if PAN_ARCH == 15
 /* PANVK_G2_AFBC_STORAGE: this thread just wrote storage descriptors for images that are compressed.
- * Copy the contents to where they are not, and use that from here on. */
+ * Copy the contents to where they are not, and use that from here on. sets: the application binds
+ * descriptor sets, which may have been written by a thread that records nothing. */
 static void
-g2_plain_convert(struct panvk_cmd_buffer *cmdbuf)
+g2_plain_convert(struct panvk_cmd_buffer *cmdbuf, bool sets)
 {
    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
    VkCommandBuffer cmd = panvk_cmd_buffer_to_handle(cmdbuf);
@@ -432,7 +433,7 @@ g2_plain_convert(struct panvk_cmd_buffer *cmdbuf)
    list_inithead(&images);
    simple_mtx_lock(&dev->g2_plain.lock);
    list_for_each_entry_safe(struct panvk_image, image, &dev->g2_plain.images, g2_plain.link) {
-      if (image->g2_plain.thread != panvk_g2_plain_thread())
+      if (image->g2_plain.thread ? image->g2_plain.thread != panvk_g2_plain_thread() : !sets)
          continue;
       list_del(&image->g2_plain.link);
       list_addtail(&image->g2_plain.link, &images);
@@ -499,14 +500,18 @@ g2_plain_convert(struct panvk_cmd_buffer *cmdbuf)
 }
 
 static inline void
-g2_plain_flush(struct panvk_cmd_buffer *cmdbuf)
+g2_plain_flush(struct panvk_cmd_buffer *cmdbuf, bool sets)
 {
+   if (unlikely(!cmdbuf->state.g2_plain_binds)) {
+      cmdbuf->state.g2_plain_binds = true;
+      panvk_g2_plain_binds();
+   }
    if (unlikely(p_atomic_read(&to_panvk_device(cmdbuf->vk.base.device)->g2_plain.count)))
-      g2_plain_convert(cmdbuf);
+      g2_plain_convert(cmdbuf, sets);
 }
 #else
 static inline void
-g2_plain_flush(struct panvk_cmd_buffer *cmdbuf)
+g2_plain_flush(struct panvk_cmd_buffer *cmdbuf, bool sets)
 {
 }
 #endif
@@ -540,7 +545,7 @@ panvk_per_arch(CmdBindDescriptorSets2KHR)(
 
       compute_state_set_dirty(cmdbuf, DESC_STATE);
    }
-   g2_plain_flush(cmdbuf);
+   g2_plain_flush(cmdbuf, true);
 }
 
 static void
@@ -607,7 +612,7 @@ panvk_per_arch(CmdPushDescriptorSet2KHR)(
 
       compute_state_set_dirty(cmdbuf, DESC_STATE);
    }
-   g2_plain_flush(cmdbuf);
+   g2_plain_flush(cmdbuf, false);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -649,5 +654,5 @@ panvk_per_arch(CmdPushDescriptorSetWithTemplate2KHR)(
       gfx_state_set_dirty(cmdbuf, DESC_STATE);
    else
       compute_state_set_dirty(cmdbuf, DESC_STATE);
-   g2_plain_flush(cmdbuf);
+   g2_plain_flush(cmdbuf, false);
 }

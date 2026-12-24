@@ -906,8 +906,12 @@ panvk_image_report_binding(struct panvk_device *dev, struct panvk_image *image,
                                       type);
       }
    } else if (image->planes[0].plane.base) {
+      /* Its own memory, not what panvk_g2_plain_use() gave the uncompressed form. */
+      const struct panvk_image *own =
+         image->g2_plain.bo && image->g2_plain.swapped ? image->g2_plain.other : image;
+
       panvk_address_binding_report(dev, &image->vk.base,
-                                   image->planes[0].plane.base,
+                                   own->planes[0].plane.base,
                                    panvk_image_get_total_size(image), type);
    }
 }
@@ -980,12 +984,20 @@ g2_plain_init(struct panvk_image *plain, const VkImageCreateInfo *info)
    return panvk_image_init(plain, info);
 }
 
+/* Whether this thread binds descriptors. */
+static __thread bool g2_plain_self;
+
 /* Something else for each thread. */
 const void *
 panvk_g2_plain_thread(void)
 {
-   static __thread char self;
-   return &self;
+   return &g2_plain_self;
+}
+
+void
+panvk_g2_plain_binds(void)
+{
+   g2_plain_self = true;
 }
 
 /* What images were stored to: an application that stores to one is likely to make more like it, and
@@ -1022,9 +1034,12 @@ g2_plain_alloc(struct panvk_device *dev, struct panvk_image *image)
 
    if (panvk_priv_bo_create(dev, panvk_image_get_total_size(plain), 0,
                             VK_SYSTEM_ALLOCATION_SCOPE_OBJECT, &image->g2_plain.bo) != VK_SUCCESS) {
+      static uint32_t logged;
+
       image->g2_plain.bo = NULL;
-      mesa_loge("panvk g2: no memory for a %ux%u image without compression, storage writes to it "
-                "are lost", image->vk.extent.width, image->vk.extent.height);
+      if (p_atomic_inc_return(&logged) <= 16)
+         mesa_loge("panvk g2: no memory for a %ux%u image without compression, storage writes to "
+                   "it are lost", image->vk.extent.width, image->vk.extent.height);
       return false;
    }
 
@@ -1055,7 +1070,7 @@ panvk_g2_plain_use(struct panvk_device *dev, struct panvk_image *image)
       }
       p_atomic_set(g2_plain_seen(dev, image), g2_plain_kind(image));
       p_atomic_set(&image->g2_plain.used, 1);
-      image->g2_plain.thread = panvk_g2_plain_thread();
+      image->g2_plain.thread = g2_plain_self ? panvk_g2_plain_thread() : NULL;
       list_addtail(&image->g2_plain.link, &dev->g2_plain.images);
       p_atomic_inc(&dev->g2_plain.count);
    }

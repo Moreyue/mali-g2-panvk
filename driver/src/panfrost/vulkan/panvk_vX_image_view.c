@@ -193,6 +193,8 @@ prepare_tex_descs(struct panvk_image_view *view)
                                 GENX(pan_texture_get_payload_alignment)(&g2_plain_pview));
       alloc_info.alignment = MAX2(alloc_info.alignment,
                                   GENX(pan_texture_get_payload_alignment)(&g2_plain_pview));
+      /* Written later than the rest: not in a cache line the GPU may have. */
+      alloc_info.alignment = MAX2(alloc_info.alignment, 64);
       view->g2_plain.offset = ALIGN_POT(alloc_info.size, alloc_info.alignment);
       view->g2_plain.size = g2_plain_size;
       view->g2_plain.pview = g2_plain_pview;

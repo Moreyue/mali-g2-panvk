@@ -962,6 +962,8 @@ struct panvk_cmd_buffer {
          /* memory of the attachments, known while cont is set */
          struct g2_ranges mem;
       } g2_pm;
+      /* PANVK_G2_AFBC_STORAGE: panvk_g2_plain_binds() was called for the thread that records. */
+      bool g2_plain_binds;
       /* PANVK_G2_AFBC_STORAGE: the render pass being recorded, for g2_plain_convert() to divide.
        * ok: it can. */
       struct {
