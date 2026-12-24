@@ -980,7 +980,7 @@ Policy marker: biblioklept
     - **exp411 的检查**（`seq570`，提交 `50454de` 加修正，后来提交成 `24f3106`；库 `78cfd0554ce9835484484b149d7f843c`）：独立审查指出，写 storage 描述符的线程如果自己从不录命令（Eden 的插帧就是这样），图像永远不会转换；exp411 改成由下一个绑定描述符的线程转换。`vulkan_afbcsto` 新增的 `AFBCSTO_THREAD=1` 专门测这个：exp411 两个种子 0 错，exp410 错 396 处。模式 2、3 各三个种子 0 错、各转换 16 张，负对照 `=1` 错 748 处，`vulkan_alias` 0 错，dmesg 0。卡比不限频两分钟，第二分钟 3715 帧全部整齐。
     - **卡比里已经没有漏掉的颜色目标**（`images570.txt`，载入到进关卡创建的图像）：不小于 128×128 的单层颜色目标全部是 AFBC，剩下不压缩的带颜色用途的图像几乎都是有整条 mip 链的 BC 纹理，本来就不会被画。
     - **重采 PGO 计数**（exp414，提交 `f58b54e`，库 `5b237798027e8806353346538d8d7794`，包 `panvk-mali-g2-exp414-f58b54e-c0c1a914.zip`）：代码和 exp411 一样，压缩和合并改过的函数原来没有计数。站立、`cpu4–7` 限在 1968 MHz（`seq523`）时 `VulkanWorker` 占一个核的比例：exp411 51%、54%，exp414 51%、50%，差别接近噪声。调用栈（`cp523s`）仍然很平：驱动占这个线程的 83%，`CmdDrawIndexed` 合计 39%，推送描述符 7%，单个函数最大的是 `prepare_push_uniforms` 3.6% 和拷贝动态状态 3.4%；抠其中任何一个每帧最多省约 0.1 ms，没有做。
-55. **录制线程放到 `cpu8–9`：有用，但应用没有权限做，驱动里不加**（2026-12-24，`kuclamp.sh`，exp409，CPU 限在 1804 / 1497 MHz，走动，每段约 25 秒，各两轮）。
+55. **录制线程放到 `cpu8–9`：有用，但应用没有权限做，驱动里不加**（2026-12-23，`kuclamp.sh`，exp409，CPU 限在 1804 / 1497 MHz，走动，每段约 25 秒，各两轮）。
     - Eden 有五个重线程（三个客体核、`GPU`、`VulkanWorker`）挤在 `cpu4–7` 四个核上，互相等，每帧各等 1.2–3.2 ms（`threadwait.py`，`d566`）；`cpu8–9` 停在最低档 1113 MHz，基本空着。
 
       | `VulkanWorker` | 偏长的帧（24 ms 以上，两轮） | `cpu8–9` 频率 |
@@ -992,7 +992,7 @@ Policy marker: biblioklept
       只绑核不加 `uclamp` 是 55.6 帧（§51，exp386），因为大核不升频。
     - **为什么做不成**：上面的 `uclamp` 是用 root 设的。写进驱动后（exp412，没有进仓库）线程留在原处（日志只写了没有挪成，没有记错误码）；seccomp 过滤器放行 `sched_setattr`（解码过平板上的过滤器），TOTKDroid 在这台平板上做同样的调用得到 `Operation not permitted`，所以推断是内核不许没有特权的进程抬自己的 `uclamp`。
     - 系统给应用的正规入口是 ADPF。打开会话（`PANVK_G2_ADPF=60`、`ADPF_THREADS=6`，日志里 7 个线程都在会话里）后没有任何线程带上 `uclamp`，`VulkanWorker` 绑到 `cpu8–9` 时那两个核仍然是 1113 MHz。HyperOS 的 ADPF 不管这件事。不要再试。用 root 做的版本在 APP 里，见 [2.71 §1](EXPERIMENTS-2.71.md)。
-56. **exp414 验收：定为推荐驱动**（2026-12-24，`seq571`，库 `5b237798027e8806353346538d8d7794`，提交 `f58b54e`，包 `panvk-mali-g2-exp414-f58b54e-c0c1a914.zip`）。
+56. **exp414 验收：定为推荐驱动**（2026-12-23，`seq571`，库 `5b237798027e8806353346538d8d7794`，提交 `f58b54e`，包 `panvk-mali-g2-exp414-f58b54e-c0c1a914.zip`）。
     - **合成测试**：`vulkan_layer` 200、`vulkan_bigtiler` 72 例、`vulkan_alias`、`vulkan_afbcsto`（默认和 `AFBCSTO_THREAD=1` 各两个种子）、`vulkan_vinput` 300 + 100、`vq.sh`、`fzn.sh`（20 种模式，每种 30–120 个程序）全部 0 错；`fzn.sh` 的负对照里 `BARRIER_SKIP=8`、`IDVS_EARLY=6` 照旧测不出错，其余都出错。`gates.sh` `wrong=0`，`skip6` 错 4178、`early6` 错 725，回归在 `IDVS_EARLY=1` 和默认下各 36 项全过。dmesg 0。
     - **别的游戏**（系统调频，Eden 最终设置，压缩开和关各两分钟，整机功率按充电器加电池）：
 
