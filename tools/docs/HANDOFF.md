@@ -15,6 +15,7 @@ XRing O3 的 Mali-G2-Ultra-NX（Valhall v15）上的 PanVK。只改驱动；伴�
 | 持续优化性能，并覆盖大部分游戏（用户 2026-12-21） | 进行中，见第 2 节第 3 项 |
 | 《星之卡比》系统调频下稳定 60 fps，看帧间隔不看平均值（2026-12-22） | **达到**：10 分钟 60.02 帧/s，紧接着热透后 20 分钟 59.97 帧/s、迟到 0.2%、最低的一分钟 59.80（exp414，2.70 §56）。更热时如果 CPU 上限降到 1804 MHz，仍会是 58–59 |
 | TOTK 达到原厂的 150%–200%（2026-12-19） | 世界里早已超过；标题场景卡在应用给剧情定的 30 fps，用户决定保持。之后只和自己的上一版比（2026-12-20） |
+| DroidDeck 里 Tiny Glade Demo 稳定 60 fps（2026-12-24） | **达到，但要抬高 DDR 和 L3 的频率**：热透后平均 60.3 帧，97% 的帧恰好隔两次刷新（exp432a，2.72 §14）。不抬约 50。用户想要的 120 做不到：分辨率减半也只有 73。只测了开场的草地 |
 | LOR 1080p 120 fps | 测试条件下能到，约 40 s 后被小米过热限帧；没有收尾，见第 2 节第 1 项 |
 
 ### 平板上的驱动
@@ -48,7 +49,7 @@ exp414 的验收见 2.70 §56；以前各包的 md5 在 2.70 各节。
 
 全部开关见 [KNOBS.md](KNOBS.md)，默认值以代码为准。
 
-- 对所有应用：`PANVK_G2_VT_TRACK=2274`（exp312 起）、`PANVK_G2_RECORD_THREAD=8`（录制线程连续占一个核 75% 以上才分出去）、`PANVK_G2_MERGE_MB=64`、`PANVK_G2_HOLD_REFRESH=1`；`PANVK_G2_PACE` 留 0，由用户按应用用 `panvk.conf` 打开。
+- 对所有应用：`PANVK_G2_VT_TRACK=2274`（exp312 起）、`PANVK_G2_RECORD_THREAD=8`（录制线程连续占一个核 75% 以上才分出去，Linux 版是 45%）、`PANVK_G2_MERGE_MB=64`、`PANVK_G2_HOLD_REFRESH=1`；`PANVK_G2_PACE` 留 0，由用户按应用用 `panvk.conf` 打开。
 - 按引擎名：`PANVK_G2_AFBC_STORAGE=3` 只对 yuzu 系模拟器生效，压缩带 storage 用途的颜色目标，卡比整机少耗约 1.2 W；生效时不建录制线程（2.70 §54）。
 - 按包名只剩 TOTKDroid 的两项：`PANVK_G2_HOST_IMPORT=3`（v15、内存不少于 7 GB，并替应用设 `LARECOMP_VK_HOST_IMPORT=1`；在应用的 Driver variables 里写 0 可关）和 `PANVK_G2_FRAMEGEN=3`（驱动补帧，其他应用是 0；应用自己能到 70 帧以上时让开；整机多耗约 1.7 W）。测 TOTK 自己的帧率要写明 `PANVK_G2_FRAMEGEN=0`。不再新增按包名的默认值。
 
@@ -87,7 +88,13 @@ exp414 的验收见 2.70 §56；以前各包的 md5 在 2.70 各节。
 4. 应用升级后重新确认内存导入仍然自动打开（日志里要有 `guest heap imported … 2144 MB`）。0.5.3-beta 上实测过，0.5.8-beta 只看过代码。
 5. **GPU 侧剩余差距**：同频下每三角形多 3.5%–4.5%（2.69 §132），主要在 tiler 迭代器和队列串行化，现在不影响实际帧率。已估价、不做的见第 4 节；逐项计数器对照见存档的交接和 2.69 §68、§74、§85。
 6. 原厂 shader 二进制在 `tools/work/vsnap290`（本地、不进 git），用 `vshader.py` 看；小用例用 `BUFBENCH_DUMP` 加 `mbs.py` 直接对比。
-7. **DroidDeck（2.72 §7–§13）**：平板上的显示驱动和运行时驱动都是 `panvk-mali-g2-droiddeck-exp423f-56aa59a-59ad9d14.zip`（同步文件夹的 `drv/`，取代 exp416–exp422），桥和 Venus 关着。`droiddeck-env` 常驻四行，让 Steam overlay 透明，备份在平板 `/data/local/tmp/mali-g2/env6`；**exp419 或更早的包不能配这个文件**，会把整机内存占满，换回旧包前先删掉它。现在文件里多了一行 `DD_HANDOFF=`，暂时得留着，没有它 DroidDeck 的会话两秒就退出，和驱动无关，原因没查。exp422 上 Steam 界面、ICEY（D3D11）、Tiny Glade Demo（Vulkan，约 20 帧/秒，瓶颈应该是 GPU）画面正常；exp423f 上只看过 Steam 主页和 Bright Memory。步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。**DX12 设备已经能建**，Bright Memory 进到标题页；它在硬件不支持光线追踪时拒绝运行，不能再拿来测。**下一步**：找一个不要求光线追踪的 DX12 游戏；用 exp423f 短跑 ICEY 和 Tiny Glade，看有没有退步；看 Tiny Glade 的 GPU 时间花在哪里；再找一个用到几何或细分着色器的 3D 游戏，出问题先用 `PANVK_G2_XFB=0`、`PANVK_G2_TESS=0`、`PANVK_G2_GS=0` 逐个对照，并先看 `graphics-report.txt` 确认没有走桥。线框、多 viewport、裁剪距离仍由 DroidDeck 的兼容层顶替。光线追踪没有。
+7. **DroidDeck（2.72 §7–§14）**：平板上的显示驱动和运行时驱动都是 `panvk-mali-g2-droiddeck-exp432a-35b5e3d-912f0340.zip`（同步文件夹的 `drv/`，取代 exp416–exp423f），桥和 Venus 关着。步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。
+   - `droiddeck-env` 常驻五行，备份在平板 `/data/local/tmp/mali-g2/env8`：四行让 Steam overlay 透明，**exp419 或更早的包不能配它**，会把整机内存占满；`DD_HANDOFF=` 没有就两秒退出，原因没查。
+   - **要抬 DDR 和 L3 的频率才有 60 帧**：开始玩之后 root 跑 [memclk.sh](../device/memclk.sh)，会话结束会自己还原。没有做成开机服务，耗电没有量。
+   - 只在 Linux 版默认打开的改动（GPU 组低一级优先级、录制线程门槛、间接绘制的 push uniform、按延迟重排、小 fill 等）见 [KNOBS.md](KNOBS.md)。
+   - exp432a 上看过 Tiny Glade Demo（Vulkan，热机 60 帧）和 ICEY 标题画面（D3D11，120 帧），都正常；用到几何、细分或 DX12 的游戏还没有。Bright Memory 不支持光线追踪就拒绝运行，不能拿来测。
+   - **下一步**：找一个不要求光线追踪的 DX12 游戏，和一个用到几何或细分着色器的 3D 游戏；出问题先用 `PANVK_G2_XFB=0`、`PANVK_G2_TESS=0`、`PANVK_G2_GS=0` 逐个对照，并先看 `graphics-report.txt` 确认没有走桥。想再快：计算不等无关的片元作业，上限约 1.6 ms，要逐个资源跟踪。
+   - 线框、多 viewport、裁剪距离仍由 DroidDeck 的兼容层顶替。光线追踪没有。
 
 ## 3. 工作约束（用户明确要求）
 
@@ -119,7 +126,8 @@ exp414 的验收见 2.70 §56；以前各包的 md5 在 2.70 各节。
 - 屏障缓存刷新的微调：`PANVK_G2_FRAG_IMPLICIT_INV`、`PANVK_G2_FLUSH_DEDUP`（2.3）。
 - HSR 对 LOR（2.23）。HSR 对 TOTK 也已变慢（2.2）。
 - 不锁频下的编译器开关 A/B。调频器会让结果跳 2–3 fps 档（2.20）。
-- 调 kbase 组优先级和调度周期（第 3 节）。
+- 在 Android 应用里调 kbase 组优先级和调度周期（第 3 节）。DroidDeck 里有用，已是 Linux 版默认（2.72 §14）。
+- Tiny Glade（2.72 §14）：抬 CPU 最低频率、主线程绑 `cpu8–9`、锁 `gpufreq_top`、`PAN_G2_LATENCY=5`、给整个会话降组优先级（合成器也被降）、`PANVK_G2_MEM_GROUP=12`（差别在噪声里）。降分辨率换 120 帧也不行，减半只有 73。
 - kbase 的电源参数 `idle_hysteresis_time`、`mcu_shader_pwroff_timeout`（2.26）：调大没有任何变化，“空闲掉电”不是原因，不用做 keep-alive。
 - `PANVK_KBASE_FLUSH_MODE=1` 进游戏（2.26）：会卡死并触发 GPU 软复位。
 - “同一构建的三种状态”（2.25、2.26）：就是 DDR 频率，不用再找驱动里的原因。

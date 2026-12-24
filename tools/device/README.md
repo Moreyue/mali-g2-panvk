@@ -24,6 +24,7 @@
 | `uijank.sh` | 游戏旁边拉通知栏并记 SystemUI 掉帧统计（`lorbench.sh` 的 `LOR_SAMPLE_HOOK`） |
 | `shaderdiag*.sh`、`fsdiag.sh`、`pstats.sh` | 开诊断跑一次 LOR，再把属性恢复原样 |
 | `lo*.sh`、`lslogs.sh`、`cplogs.sh`、`lormaps.sh` | 拷贝 LOR 日志、配置和 maps |
+| `memclk.sh` | DroidDeck 会话期间不让 DDR 和 L3 降频，会话结束或 `memclk.sh stop` 时还原 |
 | `tomb.sh`、`klog.sh`、`dm.sh` | tombstone、kmsg 和 dmesg |
 | `getcap.sh`、`findcap.sh` | 导出 LOR 帧捕获（约 1 GB） |
 | `gpudir.sh`、`procdrv.sh` | 查看 LOR 的 `files/gpu_driver` 和设置；核对进程实际加载的驱动 |
