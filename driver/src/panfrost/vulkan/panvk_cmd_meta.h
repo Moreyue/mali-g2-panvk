@@ -67,6 +67,12 @@ struct panvk_cmd_meta_graphics_save_ctx {
       const struct panvk_shader *shader;
       struct panvk_shader_desc_state desc;
    } gs;
+
+   struct {
+      const struct panvk_shader *tcs;
+      const struct panvk_shader *tes;
+   } tess;
+   const struct panvk_shader *poly_last;
 #endif
 
    struct panvk_occlusion_query_state occlusion_query;

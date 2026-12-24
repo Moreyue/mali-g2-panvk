@@ -1265,16 +1265,18 @@ panvk_per_arch(g2_vt_relay_settle)(struct panvk_cmd_buffer *cmdbuf)
 }
 #endif
 
-/* With a geometry shader the vertex shader runs on the compute subqueue, and so does what the
- * geometry shader itself writes (csf/panvk_poly_draw.h): that has to wait, and be waited for, where
- * the application names the stages of a draw. Only a device that has loaded a geometry shader pays
+/* With a geometry or tessellation shader the vertex shader runs on the compute subqueue, and so
+ * does what they write themselves (csf/panvk_poly_draw.h): that has to wait, and be waited for, where
+ * the application names the stages of a draw. Only a device that has loaded such a shader pays
  * for it, as for g2_bda_push_widen_dst(). What is not covered: a barrier recorded before the first
  * one was loaded, in a command buffer submitted again after draws with it. */
 static void
 poly_widen_scopes(const struct panvk_cmd_buffer *cmdbuf, struct panvk_sync_scope *src,
                   struct panvk_sync_scope *dst)
 {
-   const VkPipelineStageFlags2 gs = VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
+   const VkPipelineStageFlags2 gs = VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT |
+                                    VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT |
+                                    VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT;
    const VkPipelineStageFlags2 stages =
       VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT |
       VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | gs;
@@ -3196,14 +3198,14 @@ panvk_per_arch(cmd_init_poly_heap)(struct panvk_cmd_buffer *cmdbuf)
    G2_CUNK_TAG(cmdbuf, 2);
 #endif
 
+   VkResult result = panvk_per_arch(device_init_poly_heap)(dev);
+   if (result != VK_SUCCESS)
+      return result;
+
    if (cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY) {
       cmdbuf->state.uses_poly_heap = true;
       return VK_SUCCESS;
    }
-
-   VkResult result = panvk_per_arch(device_init_poly_heap)(dev);
-   if (result != VK_SUCCESS)
-      return result;
 
    /* Draws of earlier command buffers may still read what is in there, the fragment subqueue
     * among them when it shades varyings. */

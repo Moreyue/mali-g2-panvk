@@ -351,7 +351,12 @@ meta_gfx_start(struct panvk_cmd_buffer *cmdbuf,
 #if PAN_ARCH >= 10
    save_ctx->gs.shader = cmdbuf->state.gfx.gs.shader;
    save_ctx->gs.desc = cmdbuf->state.gfx.gs.desc;
+   save_ctx->tess.tcs = cmdbuf->state.gfx.tess.tcs;
+   save_ctx->tess.tes = cmdbuf->state.gfx.tess.tes;
+   save_ctx->poly_last = cmdbuf->state.gfx.poly.last;
    cmdbuf->state.gfx.gs.shader = NULL;
+   cmdbuf->state.gfx.tess.tcs = cmdbuf->state.gfx.tess.tes = NULL;
+   cmdbuf->state.gfx.poly.last = NULL;
 #endif
    save_ctx->vb0 = cmdbuf->state.gfx.vb.bufs[0];
 
@@ -423,6 +428,11 @@ meta_gfx_end(struct panvk_cmd_buffer *cmdbuf,
    cmdbuf->state.gfx.gs.shader = save_ctx->gs.shader;
    cmdbuf->state.gfx.gs.desc = save_ctx->gs.desc;
    cmdbuf->state.gfx.gs.desc.res_table = 0;
+   cmdbuf->state.gfx.tess.tcs = save_ctx->tess.tcs;
+   cmdbuf->state.gfx.tess.tes = save_ctx->tess.tes;
+   cmdbuf->state.gfx.tess.tcs_desc.res_table = 0;
+   cmdbuf->state.gfx.tess.tes_desc.res_table = 0;
+   cmdbuf->state.gfx.poly.last = save_ctx->poly_last;
    gfx_state_set_dirty(cmdbuf, GS);
 #endif
    cmdbuf->state.gfx.vb.bufs[0] = save_ctx->vb0;

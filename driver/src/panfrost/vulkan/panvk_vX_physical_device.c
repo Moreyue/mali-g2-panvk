@@ -323,6 +323,13 @@ panvk_poly_gs(void)
    return PAN_ARCH == 15 && debug_get_bool_option("PANVK_G2_GS", !DETECT_OS_ANDROID);
 }
 
+/* Tessellation shaders of the CSF architectures, in the same place. */
+static bool
+panvk_poly_tess(void)
+{
+   return PAN_ARCH == 15 && debug_get_bool_option("PANVK_G2_TESS", !DETECT_OS_ANDROID);
+}
+
 void
 panvk_per_arch(get_physical_device_features)(
    const struct panvk_instance *instance,
@@ -349,7 +356,7 @@ panvk_per_arch(get_physical_device_features)(
        * cmd_bind_shaders at all and the whole emulation is dead code. (The assert that would
        * have caught it is compiled out in a release build.) */
       .geometryShader = PAN_ARCH < 10 || panvk_poly_gs(),
-      .tessellationShader = PAN_ARCH < 9,
+      .tessellationShader = PAN_ARCH < 9 || panvk_poly_tess(),
       .sampleRateShading = true,
       .dualSrcBlend = true,
       .logicOp = true,
@@ -383,7 +390,7 @@ panvk_per_arch(get_physical_device_features)(
          (PAN_ARCH >= 13 && instance->drirc.misc.enable_vertex_pipeline_stores_atomics) ||
          instance->drirc.misc.force_enable_shader_atomics,
       .fragmentStoresAndAtomics = true,
-      .shaderTessellationAndGeometryPointSize = PAN_ARCH >= 10 && panvk_poly_gs(),
+      .shaderTessellationAndGeometryPointSize = panvk_poly_gs() || panvk_poly_tess(),
       .shaderImageGatherExtended = true,
       .shaderStorageImageExtendedFormats = true,
       .shaderStorageImageMultisample = false,
@@ -980,15 +987,15 @@ panvk_per_arch(get_physical_device_properties)(
       .maxVertexInputBindingStride = MESA_VK_MAX_VERTEX_BINDING_STRIDE,
       /* 32 vec4 varyings. */
       .maxVertexOutputComponents = 128,
-      /* v6/v7 emulate tessellation (panvk_nir_lower_gs.c); these are the spec minimums. */
-      .maxTessellationGenerationLevel = PAN_ARCH < 9 ? 64 : 0,
-      .maxTessellationPatchSize = PAN_ARCH < 9 ? 32 : 0,
-      .maxTessellationControlPerVertexInputComponents = PAN_ARCH < 9 ? 64 : 0,
-      .maxTessellationControlPerVertexOutputComponents = PAN_ARCH < 9 ? 64 : 0,
-      .maxTessellationControlPerPatchOutputComponents = PAN_ARCH < 9 ? 120 : 0,
-      .maxTessellationControlTotalOutputComponents = PAN_ARCH < 9 ? 2048 : 0,
-      .maxTessellationEvaluationInputComponents = PAN_ARCH < 9 ? 64 : 0,
-      .maxTessellationEvaluationOutputComponents = PAN_ARCH < 9 ? 64 : 0,
+      /* v6/v7 emulate tessellation (panvk_nir_lower_gs.c); their limits are the spec minimums. */
+      .maxTessellationGenerationLevel = PAN_ARCH < 9 || panvk_poly_tess() ? 64 : 0,
+      .maxTessellationPatchSize = PAN_ARCH < 9 || panvk_poly_tess() ? 32 : 0,
+      .maxTessellationControlPerVertexInputComponents = PAN_ARCH < 9 ? 64 : panvk_poly_tess() ? 128 : 0,
+      .maxTessellationControlPerVertexOutputComponents = PAN_ARCH < 9 ? 64 : panvk_poly_tess() ? 128 : 0,
+      .maxTessellationControlPerPatchOutputComponents = PAN_ARCH < 9 || panvk_poly_tess() ? 120 : 0,
+      .maxTessellationControlTotalOutputComponents = PAN_ARCH < 9 ? 2048 : panvk_poly_tess() ? 4096 : 0,
+      .maxTessellationEvaluationInputComponents = PAN_ARCH < 9 ? 64 : panvk_poly_tess() ? 128 : 0,
+      .maxTessellationEvaluationOutputComponents = PAN_ARCH < 9 ? 64 : panvk_poly_tess() ? 128 : 0,
       /* Matching what the vendor driver reports on the same chip, except invocations: the
        * emulation runs a geometry shader once per input primitive, not N times. */
       /* One emulation invocation per (primitive, gl_InvocationID); 32 is the spec minimum. */

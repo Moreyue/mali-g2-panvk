@@ -167,10 +167,11 @@ struct panvk_graphics_sysvals {
    } vs;
 
 #if PAN_ARCH >= 10
-   /* Geometry shaders, run as compute by src/poly (csf/panvk_poly_draw.h) */
+   /* Geometry and tessellation shaders, run by src/poly (csf/panvk_poly_draw.h) */
    struct {
       aligned_u64 vertex_params;   /* struct poly_vertex_params */
       aligned_u64 geometry_params; /* struct poly_geometry_params */
+      aligned_u64 tess_params;     /* struct poly_tess_params */
       uint32_t rasterization_stream;
       /* 0, 1 or 2. 1 only for triangle fans. */
       uint32_t provoking_vertex;
@@ -638,7 +639,7 @@ enum panvk_vs_variant {
    PANVK_VS_VARIANT_HW,
 
 #if PAN_ARCH >= 10
-   /* Compute shader that stores its outputs for a geometry shader (src/poly) */
+   /* Compute shader that stores its outputs for a tess control or a geometry shader (src/poly) */
    PANVK_VS_VARIANT_SW,
 #endif
 
@@ -646,6 +647,16 @@ enum panvk_vs_variant {
 };
 
 #if PAN_ARCH >= 10
+enum panvk_tes_variant {
+   /* Vertex shader that takes its vertices from the tessellator */
+   PANVK_TES_VARIANT_HW,
+
+   /* The same as a compute shader that stores its outputs for a geometry shader */
+   PANVK_TES_VARIANT_SW,
+
+   PANVK_TES_VARIANTS,
+};
+
 enum panvk_gs_variant {
    /* Vertex shader that hands the output vertices to the tiler */
    PANVK_GS_VARIANT_RAST,
@@ -683,6 +694,8 @@ panvk_shader_num_variants(mesa_shader_stage stage)
       return PANVK_VS_VARIANTS;
 
 #if PAN_ARCH >= 10
+   if (stage == MESA_SHADER_TESS_EVAL)
+      return PANVK_TES_VARIANTS;
    if (stage == MESA_SHADER_GEOMETRY)
       return PANVK_GS_VARIANTS;
 #endif
@@ -705,6 +718,11 @@ static const char *panvk_vs_shader_variant_name[] = {
 };
 
 #if PAN_ARCH >= 10
+static const char *panvk_tes_variant_name[] = {
+   [PANVK_TES_VARIANT_HW] = NULL,
+   [PANVK_TES_VARIANT_SW] = "Software",
+};
+
 static const char *panvk_gs_variant_name[] = {
    [PANVK_GS_VARIANT_RAST] = "Rasterization",
    [PANVK_GS_VARIANT_MAIN] = "Main",
@@ -726,6 +744,8 @@ panvk_shader_variant_name(const struct panvk_shader *shader,
    }
 
 #if PAN_ARCH >= 10
+   if (shader->vk.stage == MESA_SHADER_TESS_EVAL)
+      return panvk_tes_variant_name[i];
    if (shader->vk.stage == MESA_SHADER_GEOMETRY)
       return panvk_gs_variant_name[i];
 #endif
@@ -752,8 +772,8 @@ panvk_shader_gs_rast_variant(const struct panvk_shader *shader)
 }
 #endif
 
-/* The variant the tiler runs: of a vertex shader, or of a geometry shader (its rasterization
- * variant comes first as well). */
+/* The variant the tiler runs: of a vertex shader, or of a tess eval or geometry shader (theirs
+ * comes first as well). */
 static const struct panvk_shader_variant *
 panvk_shader_hw_variant(const struct panvk_shader *shader)
 {
@@ -764,12 +784,15 @@ panvk_shader_hw_variant(const struct panvk_shader *shader)
 }
 
 #if PAN_ARCH >= 10
-static_assert(PANVK_VS_VARIANT_HW == 0 && PANVK_GS_VARIANT_RAST == 0,
+static_assert(PANVK_VS_VARIANT_HW == 0 && PANVK_TES_VARIANT_HW == 0 && PANVK_GS_VARIANT_RAST == 0,
               "panvk_shader_hw_variant() returns the first variant");
+static_assert((unsigned)PANVK_VS_VARIANT_SW == (unsigned)PANVK_TES_VARIANT_SW,
+              "panvk_shader_sw_variant() is for both");
 
-/* NULL when the vertex shader was compiled for a pipeline without a geometry shader. */
+/* The variant of a vertex or tess eval shader that stores its outputs. NULL when no stage follows
+ * in its pipeline that reads them. */
 static inline const struct panvk_shader_variant *
-panvk_shader_sw_vs_variant(const struct panvk_shader *shader)
+panvk_shader_sw_variant(const struct panvk_shader *shader)
 {
    return shader && shader->num_variants > PANVK_VS_VARIANT_SW
              ? &shader->variants[PANVK_VS_VARIANT_SW] : NULL;

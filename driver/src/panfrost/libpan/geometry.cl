@@ -5,16 +5,9 @@
 
 #include "poly/cl/restart.h"
 #include "poly/geometry.h"
+#include "libpan_poly.h"
 
 #if PAN_ARCH >= 10
-/* Whether size more bytes fit. poly_heap_alloc_offs() takes a full heap for a fatal error; a draw
- * too large for it is left out instead. */
-static inline bool
-heap_has_room(global struct poly_heap *heap, ulong size)
-{
-   return (ulong)heap->bottom + size + 64 <= heap->size;
-}
-
 /* The command of a draw of vkCmdDraw*IndirectCount, without instances if it is not counted. */
 KERNEL(1)
 panlib_gs_draw_if_counted(global uint32_t *out_draw,

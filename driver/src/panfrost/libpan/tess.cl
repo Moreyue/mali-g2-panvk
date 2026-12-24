@@ -4,9 +4,9 @@
  */
 
 /*
- * Tessellation on the job manager, which has no tessellation stage: the fixed-function
+ * Tessellation, which the hardware has no stage for: the fixed-function
  * tessellator from src/poly runs here as three precompiled kernels between the tess control
- * compute job and the tess eval compute job (see panvk_vX_cmd_draw.c).
+ * shader and the tess eval shader (see jm/panvk_vX_cmd_draw.c and csf/panvk_poly_draw.h).
  *
  *   panlib_tess_*       (COUNT)        one thread per patch: how many indices it produces
  *   panlib_tess_prefix_sum             one thread: prefix sum, index buffer allocation
@@ -21,8 +21,9 @@
 #include "genxml/gen_macros.h"
 #include "lib/pan_encoder.h"
 #include "poly/cl/tessellator.h"
+#include "libpan_poly.h"
 
-#if PAN_ARCH >= 6 && PAN_ARCH <= 7
+#if (PAN_ARCH >= 6 && PAN_ARCH <= 7) || PAN_ARCH >= 10
 
 KERNEL(1)
 panlib_tess_isoline(constant struct poly_tess_params *p, uint32_t mode)
@@ -44,7 +45,9 @@ panlib_tess_quad(constant struct poly_tess_params *p, uint32_t mode)
    for (uint patch = cl_global_id.x; patch < p->nr_patches; patch += cl_global_size.x)
       poly_tess_quad_process(p, patch, (enum poly_tess_mode)mode);
 }
+#endif
 
+#if PAN_ARCH >= 6 && PAN_ARCH <= 7
 /*
  * An indirect tessellated draw: the vertex and instance counts are in the argument buffer, so
  * this sizes on the GPU what emit_tess_jobs sizes on the CPU for a direct draw. The patch counts
@@ -149,4 +152,102 @@ panlib_tess_prefix_sum(global struct poly_tess_params *p, uint32_t reset_heap,
    out[2] = total / (p->points_mode ? 1 : p->isolines ? 2 : 3);
 }
 
+#endif
+
+#if PAN_ARCH >= 10
+/*
+ * An indirect draw: sizes here what poly_run_tess() sizes on the CPU for a direct one. Nothing
+ * runs after this, and nothing is drawn, when there is no patch or no room in the heap.
+ */
+KERNEL(1)
+panlib_tess_setup(global struct poly_vertex_params *vp /* vertex shader outputs */,
+                  global struct poly_tess_params *p,
+                  global struct panlib_tess_draw *out,
+                  constant uint *cmd,
+                  uint64_t index_buffer,
+                  uint32_t index_size_B /* 0 if no index buffer */,
+                  uint32_t index_buffer_range_el)
+{
+   global struct poly_heap *heap = p->heap;
+   const uint ppi = cmd[0] / p->input_patch_size;
+   const uint instances = cmd[1];
+   const uint vertices = ppi * p->input_patch_size;
+   const ulong patches = (ulong)ppi * instances;
+   const ulong vb_size = (ulong)vertices * instances * poly_tcs_in_size(1, vp->outputs);
+   const ulong tcs_size = patches * p->tcs_stride_el * 4;
+
+   if (patches == 0 || patches > PANLIB_TESS_MAX_PATCHES ||
+       !heap_has_room(heap, vb_size + tcs_size + patches * 8 + 4 * 16)) {
+      for (uint i = 0; i < 3; i++)
+         out->tcs_grid[i] = out->tess_grid[i] = 0;
+      vp->grid[0] = vp->grid[1] = 0;
+      p->nr_patches = 0;
+      return;
+   }
+
+   /* Vertices that make no whole patch are left out: a patch is found by its number. */
+   poly_vertex_params_set_draw(vp, vertices, instances);
+   if (index_size_B) {
+      vp->index_buffer = poly_index_buffer(index_buffer, index_buffer_range_el, cmd[2],
+                                           index_size_B, nir_load_ro_sink_address_poly());
+      vp->index_buffer_range_el = poly_index_buffer_range_el(index_buffer_range_el, cmd[2]);
+   }
+   vp->output_buffer = (uintptr_t)poly_heap_alloc(heap, vb_size, 16);
+
+   p->tcs_buffer = poly_heap_alloc(heap, tcs_size, 16);
+   p->coord_allocs = poly_heap_alloc(heap, patches * 4, 16);
+   p->counts = poly_heap_alloc(heap, patches * 4, 16);
+   p->patches_per_instance = ppi;
+   p->nr_patches = patches;
+
+   out->tcs_grid[0] = ppi;
+   out->tcs_grid[1] = instances;
+   out->tess_grid[0] = patches;
+   out->tcs_grid[2] = out->tess_grid[1] = out->tess_grid[2] = 1;
+}
+
+/*
+ * Sums up the counts of the patches and allocates the index buffer. One subgroup, that takes as
+ * many patches at a time as it has threads.
+ *
+ * The domain points are allocated patch by patch when they are written. No patch has more of them
+ * than indices, so that room for all of them can be made sure of here: without it the draw is
+ * dropped, as nothing may run into the end of the heap. For that nothing else can allocate in
+ * between, which is why the draw after this one waits for the tessellator.
+ */
+KERNEL(16)
+panlib_tess_alloc_indices(global struct poly_tess_params *p,
+                          global struct panlib_tess_draw *out)
+{
+   const uint nr = p->nr_patches;
+   const uint id = cl_local_id.x;
+   ulong total = 0;
+
+   for (uint first = 0; first < nr; first += 16) {
+      const uint i = first + id;
+      const uint sum = sub_group_scan_inclusive_add(i < nr ? p->counts[i] : 0);
+
+      if (i < nr)
+         p->counts[i] = (uint)total + sum;
+      total += sub_group_broadcast(sum, 15);
+   }
+
+   if (id != 0)
+      return;
+
+   out->draw = (struct poly_indirect_draw){.instance_count = 1};
+   if (total == 0 ||
+       !heap_has_room(p->heap, total * (4 + sizeof(struct poly_tess_point)) + nr * 16ul + 16)) {
+      p->nr_patches = 0;
+      for (uint i = 0; i < 3; i++)
+         out->tess_grid[i] = 0;
+      return;
+   }
+
+   const uint offset = poly_heap_alloc_offs(p->heap, total * 4, 16);
+
+   p->index_buffer = (global uint32_t *)(p->heap->base + offset);
+   out->draw.index_count = total;
+   out->draw.first_index = offset / 4;
+}
 #endif

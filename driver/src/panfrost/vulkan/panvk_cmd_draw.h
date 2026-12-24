@@ -216,22 +216,34 @@ struct panvk_cmd_graphics_state {
    } idvs;
 
 #if PAN_ARCH >= 10
-   /* The geometry shader bound, and what the stages src/poly makes of it read for the draw being
-    * recorded (csf/panvk_poly_draw.h). */
+   /* The geometry and tessellation shaders bound, and what the stages src/poly makes of them read
+    * for the draw being recorded (csf/panvk_poly_draw.h). */
    struct {
       const struct panvk_shader *shader;
       struct panvk_shader_desc_state desc;
    } gs;
 
    struct {
+      const struct panvk_shader *tcs;
+      const struct panvk_shader *tes;
+      struct panvk_shader_desc_state tcs_desc;
+      struct panvk_shader_desc_state tes_desc;
+   } tess;
+
+   struct {
+      /* The one of them the tiler gets its vertices from, NULL when that is the vertex shader. */
+      const struct panvk_shader *last;
       struct poly_vertex_params vp;
       uint64_t vp_addr;
       struct poly_geometry_params gp;
       uint64_t gp_addr;
+      uint64_t tp_addr; /* struct poly_tess_params */
       uint32_t draw_id;
       uint32_t provoking_vertex;
       /* The vertex attributes were moved to the first instance of an indirect draw. */
       bool vs_patched;
+      /* The tessellator's triangles are clockwise, and these should not be. */
+      bool flip_front;
    } poly;
 #endif
 
@@ -520,8 +532,8 @@ cached_fs_required(ASSERTED const struct panvk_cmd_graphics_state *state,
 /* The shader variant the tiler runs. */
 #if PAN_ARCH >= 10
 #define get_hw_vs(__cmdbuf)                                                    \
-   panvk_shader_hw_variant((__cmdbuf)->state.gfx.gs.shader                     \
-                              ? (__cmdbuf)->state.gfx.gs.shader                \
+   panvk_shader_hw_variant((__cmdbuf)->state.gfx.poly.last                     \
+                              ? (__cmdbuf)->state.gfx.poly.last                \
                               : (__cmdbuf)->state.gfx.vs.shader)
 #else
 #define get_hw_vs(__cmdbuf)                                                    \

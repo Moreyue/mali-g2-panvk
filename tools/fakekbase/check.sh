@@ -13,8 +13,8 @@ xml=$(find "$SYSROOT/usr/share/wayland-protocols" -name 'linux-dmabuf-v1.xml' -o
 "$CLANG" --target=aarch64-linux-gnu --sysroot="$SYSROOT" -fuse-ld=lld --rtlib=libgcc -O1 -g -Wall -I"$BUILD" \
    -I"$here/../../driver/include" -o "$BUILD/present" "$here/present.c" "$BUILD/linux-dmabuf.c" -lwayland-client \
    -lwayland-server -lpthread "$ROOT/usr/lib/aarch64-linux-gnu/libvulkan.so.1"
-for d in VS FS GS_STRIP GS_DYNAMIC GS_STORE GS_ADJ; do
-   case $d in VS) s=vert ;; FS) s=frag ;; *) s=geom ;; esac
+for d in VS FS GS_STRIP GS_DYNAMIC GS_STORE GS_ADJ TCS_TRI TCS_QUAD TCS_ONE TES_TRI TES_QUAD TES_LINE TES_POINT; do
+   case $d in VS) s=vert ;; FS) s=frag ;; TCS*) s=tesc ;; TES*) s=tese ;; *) s=geom ;; esac
    n=$(echo $d | tr A-Z a-z)
    glslangValidator -V --target-env vulkan1.3 -S $s -D$d --vn ${n}_code -o "$BUILD/$n.h" "$here/geometry.glsl" > "$BUILD/$n.log" ||
       { cat "$BUILD/$n.log"; exit 1; }
@@ -33,6 +33,8 @@ start present X=0
 start present FAKEKBASE_NO_SYNC_FILE=1
 start present "PANVK_G2_WSI_AFBC=1 EXPECT_AFBC=1"
 start geometry X=0
+start geometry "PANVK_G2_GS=0 PANVK_G2_TESS=0 EXPECT_NO_GS=1 EXPECT_NO_TESS=1"
+start geometry "PANVK_G2_TESS=0 EXPECT_NO_TESS=1"
 start geometry "PANVK_G2_GS=0 EXPECT_NO_GS=1"
 rm -rf "$BUILD/dump"; mkdir "$BUILD/dump"
 start geometry "PANVK_G2_DIAGNOSTICS=1 PANVK_DEBUG=trace PANDECODE_DUMP_KEEP=64 PANDECODE_DUMP_FILE=$BUILD/dump/cs"

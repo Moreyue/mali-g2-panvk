@@ -243,6 +243,9 @@ panvk_lower_sysvals(nir_builder *b, nir_instr *instr, void *data)
    case nir_intrinsic_load_geometry_param_buffer_poly:
       val = load_sysval(b, graphics, bit_size, poly.geometry_params);
       break;
+   case nir_intrinsic_load_tess_param_buffer_poly:
+      val = load_sysval(b, graphics, bit_size, poly.tess_params);
+      break;
    case nir_intrinsic_load_rasterization_stream:
       val = load_sysval(b, graphics, bit_size, poly.rasterization_stream);
       break;
@@ -3210,6 +3213,13 @@ panvk_nir_lower_clip_cull_fs(nir_shader *nir, unsigned clip_count, unsigned cull
  *  - and the tiler runs a vertex shader made out of the geometry shader (PANVK_GS_VARIANT_RAST),
  *    which works out the output vertex it is asked for from the stored vertex shader outputs.
  *
+ * Tessellation is made out of the same parts. The vertex shader runs as above, and then
+ *
+ *  - the tess control shader as compute, one workgroup per patch, which stores its outputs too,
+ *  - the tessellator (libpan/tess.cl), which writes the domain points and an index buffer,
+ *  - and the tess eval shader: as the vertex shader the tiler runs (PANVK_TES_VARIANT_HW), or
+ *    before a geometry shader once more as compute (PANVK_TES_VARIANT_SW).
+ *
  * csf/panvk_poly_draw.h records such a draw.
  */
 static void
@@ -3312,6 +3322,159 @@ panvk_compile_sw_vs(struct panvk_device *dev, nir_shader *nir,
    return result;
 }
 
+/* nir: a vertex shader poly made, with its outputs lowered. The tiler runs it. */
+static VkResult
+panvk_compile_poly_vs(struct panvk_device *dev, nir_shader *nir,
+                      const struct vk_shader_compile_info *info,
+                      const struct pan_compile_inputs *inputs,
+                      const struct vk_graphics_pipeline_state *state,
+                      const uint32_t *noperspective_varyings,
+                      struct panvk_shader_desc_info *desc_info,
+                      struct panvk_shader_variant *variant)
+{
+   struct pan_compile_inputs vs_inputs = *inputs;
+   struct pan_varying_layout varying_layout;
+
+   pan_nir_lower_mediump_io(nir);
+   NIR_PASS(_, nir, nir_recompute_io_bases, nir_var_shader_out);
+   NIR_PASS(_, nir, poly_nir_lower_sysvals);
+   NIR_PASS(_, nir, nir_lower_global_vars_to_local);
+   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+   pan_varying_collect_formats(&varying_layout, nir, PAN_ARCH);
+   pan_build_varying_layout_compact(&varying_layout, nir, PAN_ARCH);
+   vs_inputs.varying_layout = &varying_layout;
+   variant->own_bin = true;
+   variant->gs.poly = true;
+   return panvk_compile_nir(dev, nir, info->flags, &vs_inputs, state, noperspective_varyings,
+                            desc_info, variant);
+}
+
+/* The arrays of vertices are read and written in memory, where any index is as good as a constant
+ * one. */
+static void
+panvk_poly_lower_tess_io(nir_shader *nir)
+{
+   NIR_PASS(_, nir, nir_lower_var_copies);
+   NIR_PASS(_, nir, nir_lower_tess_level_array_vars_to_vec);
+   /* Compact arrays always, and what the tiler gets. */
+   NIR_PASS(_, nir, nir_lower_indirect_derefs_to_if_else_trees,
+            nir->info.stage == MESA_SHADER_TESS_EVAL ? nir_var_shader_out : 0, UINT32_MAX);
+   nir_assign_io_var_locations(nir, nir_var_shader_in);
+   nir_assign_io_var_locations(nir, nir_var_shader_out);
+   NIR_PASS(_, nir, nir_lower_io, nir_var_shader_in | nir_var_shader_out, glsl_type_size, 0);
+   NIR_PASS(_, nir, nir_opt_copy_prop);
+   NIR_PASS(_, nir, nir_opt_constant_folding);
+   NIR_PASS(_, nir, nir_opt_dce);
+   nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+}
+
+/* Either stage may say these. The runtime has given both what the pipeline as a whole says. */
+static void
+panvk_poly_tess_info(const nir_shader *nir, struct panvk_shader_variant *variant)
+{
+   variant->gs.tess_prim = nir->info.tess._primitive_mode;
+   variant->gs.tess_spacing = nir->info.tess.spacing;
+   variant->gs.tess_ccw = nir->info.tess.ccw;
+   variant->gs.tess_point_mode = nir->info.tess.point_mode;
+}
+
+/* The outputs are in global memory, and a patch need not fit into a warp: poly_nir_lower_tcs()
+ * would make subgroup barriers of these. */
+static bool
+panvk_poly_lower_tcs_barrier(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_barrier ||
+       !(nir_intrinsic_memory_modes(intr) & nir_var_shader_out))
+      return false;
+
+   nir_intrinsic_set_memory_modes(
+      intr, (nir_intrinsic_memory_modes(intr) & ~nir_var_shader_out) | nir_var_mem_global);
+   return true;
+}
+
+static VkResult
+panvk_compile_tcs(struct panvk_device *dev, struct vk_shader_compile_info *info,
+                  const struct pan_compile_inputs *inputs,
+                  const struct vk_graphics_pipeline_state *state, struct panvk_shader *shader)
+{
+   struct panvk_shader_variant *variant = &shader->variants[0];
+   nir_shader *nir = info->nir;
+
+   p_atomic_set(&dev->poly_seen, 1);
+
+   panvk_poly_tess_info(nir, variant);
+   variant->gs.tcs_vertices_out = MAX2(nir->info.tess.tcs_vertices_out, 1);
+
+   panvk_lower_nir(dev, nir, info->set_layout_count, info->set_layouts, info->robustness, state,
+                   &shader->desc_info, false);
+   panvk_poly_lower_tess_io(nir);
+
+   variant->gs.tcs_per_vertex_outputs = poly_tcs_per_vertex_outputs(nir);
+   variant->gs.tcs_nr_patch_outputs = util_last_bit(nir->info.patch_outputs_written);
+   variant->gs.tcs_output_stride = poly_tcs_output_stride(nir);
+
+   NIR_PASS(_, nir, nir_shader_intrinsics_pass, panvk_poly_lower_tcs_barrier, nir_metadata_all,
+            NULL);
+   NIR_PASS(_, nir, poly_nir_lower_tcs, false);
+
+   panvk_poly_make_compute(nir);
+   nir->info.workgroup_size[0] = variant->gs.tcs_vertices_out;
+   return panvk_compile_poly_cs(dev, nir, info, inputs, state, &shader->desc_info, 0, variant);
+}
+
+/* fs_primitive_id: the fragment shader reads gl_PrimitiveID, or may. */
+static VkResult
+panvk_compile_tes(struct panvk_device *dev, struct vk_shader_compile_info *info,
+                  const struct pan_compile_inputs *inputs,
+                  const struct vk_graphics_pipeline_state *state,
+                  const uint32_t *noperspective_varyings, bool fs_primitive_id,
+                  struct panvk_shader *shader)
+{
+   nir_shader *nir = info->nir;
+   VkResult result;
+
+   p_atomic_set(&dev->poly_seen, 1);
+
+   /* Transform feedback is not there yet. */
+   nir->xfb_info = NULL;
+   nir->info.has_transform_feedback_varyings = false;
+
+   panvk_shader_foreach_variant(shader, variant)
+      panvk_poly_tess_info(nir, variant);
+
+   panvk_lower_nir(dev, nir, info->set_layout_count, info->set_layouts, info->robustness, state,
+                   &shader->desc_info, false);
+   panvk_poly_lower_tess_io(nir);
+
+   if (shader->num_variants > PANVK_TES_VARIANT_SW) {
+      nir_shader *sw = nir_shader_clone(NULL, nir);
+
+      sw->info.next_stage = MESA_SHADER_GEOMETRY;
+      NIR_PASS(_, sw, poly_nir_lower_tes, false);
+      const uint64_t outputs_written = sw->info.outputs_written;
+      NIR_PASS(_, sw, poly_nir_lower_vs_before_gs);
+      panvk_poly_make_compute(sw);
+      result = panvk_compile_poly_cs(dev, sw, info, inputs, state, &shader->desc_info,
+                                     outputs_written, &shader->variants[PANVK_TES_VARIANT_SW]);
+      ralloc_free(sw);
+      if (result != VK_SUCCESS)
+         return result;
+   }
+
+   /* The tiler would count triangles, not patches. */
+   if (fs_primitive_id) {
+      nir_builder b = nir_builder_at(nir_after_impl(nir_shader_get_entrypoint(nir)));
+
+      nir_store_output(&b, nir_load_primitive_id(&b), nir_imm_int(&b, 0),
+                       .src_type = nir_type_uint32,
+                       .io_semantics.location = VARYING_SLOT_PRIMITIVE_ID,
+                       .io_semantics.num_slots = 1);
+   }
+   NIR_PASS(_, nir, poly_nir_lower_tes, true);
+   return panvk_compile_poly_vs(dev, nir, info, inputs, state, noperspective_varyings,
+                                &shader->desc_info, &shader->variants[PANVK_TES_VARIANT_HW]);
+}
+
 static VkResult
 panvk_compile_gs(struct panvk_device *dev, struct vk_shader_compile_info *info,
                  const struct pan_compile_inputs *inputs,
@@ -3343,22 +3506,8 @@ panvk_compile_gs(struct panvk_device *dev, struct vk_shader_compile_info *info,
 
    panvk_poly_make_compute(main);
 
-   struct panvk_shader_variant *variant = &shader->variants[PANVK_GS_VARIANT_RAST];
-   struct pan_compile_inputs rast_inputs = *inputs;
-   struct pan_varying_layout varying_layout;
-
-   pan_nir_lower_mediump_io(rast);
-   NIR_PASS(_, rast, nir_recompute_io_bases, nir_var_shader_out);
-   NIR_PASS(_, rast, poly_nir_lower_sysvals);
-   NIR_PASS(_, rast, nir_lower_global_vars_to_local);
-   nir_shader_gather_info(rast, nir_shader_get_entrypoint(rast));
-   pan_varying_collect_formats(&varying_layout, rast, PAN_ARCH);
-   pan_build_varying_layout_compact(&varying_layout, rast, PAN_ARCH);
-   rast_inputs.varying_layout = &varying_layout;
-   variant->own_bin = true;
-   variant->gs.poly = true;
-   result = panvk_compile_nir(dev, rast, info->flags, &rast_inputs, state,
-                              noperspective_varyings, &shader->desc_info, variant);
+   result = panvk_compile_poly_vs(dev, rast, info, inputs, state, noperspective_varyings,
+                                  &shader->desc_info, &shader->variants[PANVK_GS_VARIANT_RAST]);
 
    if (result == VK_SUCCESS)
       result = panvk_compile_poly_cs(dev, main, info, inputs, state, &shader->desc_info, 0,
@@ -3378,7 +3527,7 @@ panvk_compile_shader(struct panvk_device *dev,
                      const struct vk_graphics_pipeline_state *state,
                      const struct pan_varying_layout *vs_varying_layout,
                      int prev_clip_count, int prev_cull_count, bool prev_gs_viewport,
-                     const uint32_t *noperspective_varyings,
+                     const uint32_t *noperspective_varyings, UNUSED bool fs_primitive_id,
                      const VkAllocationCallbacks *pAllocator,
                      struct vk_shader **shader_out)
 {
@@ -3391,10 +3540,15 @@ panvk_compile_shader(struct panvk_device *dev,
    uint32_t num_variants = panvk_shader_num_variants(info->stage);
 #if PAN_ARCH >= 10
    /* The runtime compiles every pre-rasterization stage of a pipeline together. */
-   const bool needs_sw_vs = info->stage == MESA_SHADER_VERTEX &&
-                            (info->next_stage_mask & VK_SHADER_STAGE_GEOMETRY_BIT);
+   const bool needs_sw_vs =
+      info->stage == MESA_SHADER_VERTEX &&
+      (info->next_stage_mask &
+       (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT | VK_SHADER_STAGE_GEOMETRY_BIT));
    if (info->stage == MESA_SHADER_VERTEX && !needs_sw_vs)
       num_variants = PANVK_VS_VARIANT_HW + 1;
+   if (info->stage == MESA_SHADER_TESS_EVAL &&
+       !(info->next_stage_mask & VK_SHADER_STAGE_GEOMETRY_BIT))
+      num_variants = PANVK_TES_VARIANT_HW + 1;
 #endif
    size_t size =
       sizeof(struct panvk_shader) + sizeof(struct panvk_shader_variant) * num_variants;
@@ -3940,16 +4094,25 @@ panvk_compile_shader(struct panvk_device *dev,
    }
 #else
 #if PAN_ARCH >= 10
+   case MESA_SHADER_TESS_CTRL:
+   case MESA_SHADER_TESS_EVAL:
    case MESA_SHADER_GEOMETRY:
-      result = panvk_compile_gs(dev, info, &inputs, state, noperspective_varyings, shader);
+      if (info->stage == MESA_SHADER_TESS_CTRL)
+         result = panvk_compile_tcs(dev, info, &inputs, state, shader);
+      else if (info->stage == MESA_SHADER_TESS_EVAL)
+         result = panvk_compile_tes(dev, info, &inputs, state, noperspective_varyings,
+                                    fs_primitive_id, shader);
+      else
+         result = panvk_compile_gs(dev, info, &inputs, state, noperspective_varyings, shader);
       if (result != VK_SUCCESS) {
          panvk_shader_destroy(&dev->vk, &shader->vk, pAllocator);
          return result;
       }
       break;
-#endif
+#else
    case MESA_SHADER_TESS_CTRL:
    case MESA_SHADER_TESS_EVAL:
+#endif
 #endif
       /* Bifrost and Valhall have no geometry or tessellation stage: the job manager runs
        * vertex -> tiler -> fragment and nothing else, which is why gallium panfrost caps at
@@ -4134,11 +4297,24 @@ compile_shaders(struct vk_device *vk_dev, uint32_t shader_count,
     * qualifiers from the FS in the VS.  Vulkan runtime passes us shaders in
     * stage order, so the FS will always be last if it exists.
     */
+   bool fs_primitive_id = true;
    if (infos[shader_count - 1].nir->info.stage == MESA_SHADER_FRAGMENT) {
       nir_shader *nir = infos[shader_count - 1].nir;
       noperspective_varyings = pan_nir_collect_noperspective_varyings_fs(nir);
       use_static_noperspective = true;
+
+      fs_primitive_id = false;
+      nir_foreach_variable_with_modes(var, nir, nir_var_shader_in | nir_var_system_value)
+         fs_primitive_id |= var->data.location == (var->data.mode == nir_var_shader_in
+                                                      ? (int)VARYING_SLOT_PRIMITIVE_ID
+                                                      : (int)SYSTEM_VALUE_PRIMITIVE_ID);
    }
+#if PAN_ARCH >= 10
+   for (i = 1; i < shader_count; i++) {
+      if (infos[i].stage == MESA_SHADER_GEOMETRY && infos[i - 1].stage == MESA_SHADER_TESS_EVAL)
+         infos[i].nir->info.prev_stage = MESA_SHADER_TESS_EVAL;
+   }
+#endif
 
    /* Vulkan runtime passes us shaders in stage order */
    for (i = 0; i < shader_count; i++) {
@@ -4180,7 +4356,7 @@ compile_shaders(struct vk_device *vk_dev, uint32_t shader_count,
 
       result = panvk_compile_shader(dev, &infos[i], state, vs_varying_layout,
                                     prev_clip_count, prev_cull_count, prev_gs_viewport,
-                                    noperspective_varyings_ptr, pAllocator,
+                                    noperspective_varyings_ptr, fs_primitive_id, pAllocator,
                                     &shaders_out[i]);
 
       if (result != VK_SUCCESS)
@@ -4429,10 +4605,10 @@ panvk_deserialize_shader(struct vk_device *vk_dev, struct blob_reader *blob,
       return panvk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
    shader->num_variants = num_variants;
 #if PAN_ARCH >= 10
-   if (stage == MESA_SHADER_GEOMETRY) {
+   if (stage == MESA_SHADER_GEOMETRY)
       blob_copy_bytes(blob, &shader->gs_info, sizeof(shader->gs_info));
+   if (stage == MESA_SHADER_TESS_CTRL || stage == MESA_SHADER_GEOMETRY)
       p_atomic_set(&device->poly_seen, 1);
-   }
 #endif
 
    result = shader_desc_info_deserialize(device, blob, shader);
@@ -5093,9 +5269,16 @@ panvk_cmd_bind_shader(struct panvk_cmd_buffer *cmd, const mesa_shader_stage stag
       cmd->state.gfx.tess.tes = shader;
       break;
 #else
-   case MESA_SHADER_GEOMETRY:
-      if (cmd->state.gfx.gs.shader != shader) {
-         cmd->state.gfx.gs.shader = shader;
+   case MESA_SHADER_TESS_CTRL:
+   case MESA_SHADER_TESS_EVAL:
+   case MESA_SHADER_GEOMETRY: {
+      const struct panvk_shader **bound = stage == MESA_SHADER_TESS_CTRL ? &cmd->state.gfx.tess.tcs
+                                          : stage == MESA_SHADER_TESS_EVAL ? &cmd->state.gfx.tess.tes
+                                                                           : &cmd->state.gfx.gs.shader;
+      if (*bound != shader) {
+         *bound = shader;
+         cmd->state.gfx.poly.last = cmd->state.gfx.gs.shader ? cmd->state.gfx.gs.shader
+                                                             : cmd->state.gfx.tess.tes;
          /* What the tiler runs, and what it reads, changes with it. */
          gfx_state_set_dirty(cmd, GS);
          gfx_state_set_dirty(cmd, VS);
@@ -5103,6 +5286,7 @@ panvk_cmd_bind_shader(struct panvk_cmd_buffer *cmd, const mesa_shader_stage stag
          gfx_state_set_dirty(cmd, VS_PUSH_UNIFORMS);
       }
       break;
+   }
 #endif
    default:
       assert(!"Unsupported stage");
@@ -5227,7 +5411,7 @@ VkResult panvk_per_arch(create_shader)(
    panvk_preprocess_nir(dev->vk.physical, nir, &rs);
 
    struct vk_shader *vk_shader;
-   VkResult result = panvk_compile_shader(dev, &info, NULL, NULL, -1, -1, false, NULL, NULL,
+   VkResult result = panvk_compile_shader(dev, &info, NULL, NULL, -1, -1, false, NULL, false, NULL,
                                           &vk_shader);
    if (result != VK_SUCCESS)
       return result;

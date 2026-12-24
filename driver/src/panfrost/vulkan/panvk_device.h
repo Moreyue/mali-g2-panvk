@@ -209,7 +209,7 @@ struct panvk_device {
       uint64_t size;
    } g2_import_map[4];
    uint32_t g2_promo_seen;
-   /* v10+: set once a geometry shader was loaded, see poly_widen_scopes(). */
+   /* v10+: set once a geometry or tess control shader was loaded, see poly_widen_scopes(). */
    uint32_t poly_seen;
    /* PANVK_G2_BDA_WIDEN_TRACK: set once a buffer was created that can be bound both as a
     * uniform buffer and as a storage (texel) buffer. Until then a shader cannot write what a

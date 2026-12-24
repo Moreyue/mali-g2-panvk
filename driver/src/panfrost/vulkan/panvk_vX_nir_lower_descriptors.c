@@ -1223,6 +1223,8 @@ create_copy_table(nir_shader *nir, struct lower_desc_ctx *ctx)
       /* Dummy sampler comes after the vertex attributes. */
       dummy_sampler_idx = MAX_VS_ATTRIBS;
       break;
+   case MESA_SHADER_TESS_CTRL:
+   case MESA_SHADER_TESS_EVAL:
    case MESA_SHADER_GEOMETRY:
       /* Dummy sampler comes first. */
       dummy_sampler_idx = 0;
