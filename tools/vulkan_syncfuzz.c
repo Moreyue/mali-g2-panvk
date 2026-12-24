@@ -14,6 +14,7 @@
  * first seed that program runs <programs> times (and is printed) instead.
  * SYNCFUZZ_INITWAIT=1: the commands that put the first values in place are done before the program starts.
  * SYNCFUZZ_PUSH=1: vkCmdPushDescriptorSetKHR in place of descriptor sets.
+ * SYNCFUZZ_SMALLFILL=1: vkCmdFillBuffer writes only the cell itself, 32 bytes at a time.
  * SYNCFUZZ_SECONDARY=<bits>, 1: every other stretch between two command buffer cuts that are no submits goes into a
  * secondary command buffer; 2: so do the draws of every render pass a primary one begins.
  * SYNCFUZZ_RESET=1: events are reset by the GPU once they have been waited for, and used again after a barrier.
@@ -800,7 +801,7 @@ static VkEvent events[EVENTS];
 static VkQueryPool queries;
 static VkDescriptorSet sets[MAX_ITEMS * MAX_DRAWS];
 static VkSampler sampler;
-static bool push, init_wait;
+static bool push, init_wait, small_fill;
 static PFN_vkCmdPushDescriptorSetKHR push_set;
 static VkBuffer cellbuf[2], idle, logs, readback;
 static VkDeviceAddress celladdr[2];
@@ -1143,7 +1144,12 @@ record_copy(VkCommandBuffer cmd, const Item *it)
       VkImageCopy r = {sub, from, sub, to, one};
       vkCmdCopyImage(cmd, images[it->src - CELLS], ly, images[it->dst - CELLS], ly, 1, &r);
       break; }
-   case C_FILL: vkCmdFillBuffer(cmd, cellbuf[it->dst & 1], cell_base(it->dst), CELL, it->value); break;
+   case C_FILL:
+      if (small_fill)
+         for (int i = 0; i < PLACE; i += 32) vkCmdFillBuffer(cmd, cellbuf[it->dst & 1], cell_at(it->dst) + i, 32, it->value);
+      else
+         vkCmdFillBuffer(cmd, cellbuf[it->dst & 1], cell_base(it->dst), CELL, it->value);
+      break;
    case C_UPDATE: make_cell(w, it->value); vkCmdUpdateBuffer(cmd, cellbuf[it->dst & 1], cell_at(it->dst), 64, w); break;
    case C_CLEAR: {
       const VkClearColorValue c = {.uint32 = {it->value}};
@@ -1462,6 +1468,8 @@ main(int argc, char **argv)
    secondary = env ? atoi(env) : 0;
    env = getenv("SYNCFUZZ_PUSH");
    push = env && atoi(env);
+   env = getenv("SYNCFUZZ_SMALLFILL");
+   small_fill = env && atoi(env);
 
    if (!strcmp(argv[1], "-")) { /* no driver: only the generator */
       for (uint32_t s = first; s < first + count; s++) {
