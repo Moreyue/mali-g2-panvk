@@ -58,3 +58,20 @@ Policy marker: biblioklept
    - **从 APP 启动走通了**（`big590`，用户在 KernelSU 里允许以后）：“检查 root”能读到频率和板温；在 Eden 的设置里打开放大核、点“启动游戏”，小米先弹“G2 补帧 想要打开 Eden”，允许后 Eden 打开。脚本以 root 跑，在根 cgroup 里，凉的时候不动，限到热机频率后移了 `VulkanWorker`，强停游戏后自己退出，状态文件删掉。
    - **判断太早**：`big590` 里移动后每千帧迟到 138 → 125，被当成没变好还了回去。同一局里再跑（`big591`）：300 是 159 → 80，1024 是 168 → 96、114 → 66，都有效，所以不是 300 不够。迟到帧随走到哪里变（同一段路里 57–196），移动前只看 3 次、移动后只看一轮太少，改成上面的 5 次和最多两轮。“连续 5 次”又太严：排队的比例在 10% 上下晃，断一次就从头数，`big592` 第二次启动后约 70 秒才移，所以改成断一次只退一步，门槛降到 8%。改完两次启动（`big593`）都及时移了并留下：161 → 57、135 → 114。之后又加了一处“没有合适的线程就不移”的判断，装到平板的就是这一版，再跑一次（`big594`）：启动后十几秒移动，179 → 58，留下；移动着时强停游戏，状态文件和脚本都没有残留。效果每次差别不小，看走到哪里。
    - **没有测的**：热机时长时间开着，多出来的约 0.5 W 会不会让系统更早降频，抵掉好处；卡比以外的游戏；中间温度（1968 / 2044 MHz）下的收益。
+
+### 2.72 2026-12-23 DroidDeck 能不能用我们的驱动（只看源码和试编，没有上平板）
+
+1. **结论：机制能用，现在的包不能直接用。** DroidDeck 在 Android 上跑 ARM64 Linux 版 Steam，源码和提交号见 [SOURCES.md](../../references/SOURCES.md)。
+   - **它怎么用 Turnip**：一个驱动包里有两个库。`android/` 是 bionic 版，负责把画面送上屏幕；`linux/` 是 glibc 版，Steam、gamescope、Xwayland 和游戏都用它。在 Mali 上选整包时，屏幕那半自动用系统驱动（`gpu/DriverBundle.kt`），所以我们只需要给出 Linux 那半。
+   - **我们的包为什么不行**：现有的 `libvulkan_panfrost.so` 是 bionic 版，放进 `linux/` 会因为没有 `libc.so.6` 被拒（`gpu/LinuxVulkanDriverManager.java`）。
+   - **不用改它的 APK**：主线已经接受 `libvulkan_panfrost*.so`。`manifest.json` 的 `tag` 要能匹配 `PanVK-[A-Za-z0-9]+(-[A-Za-z0-9]+)*`，例如 `PanVK-Mali-G2`，否则不会打开非 Adreno 的那套设置（`gpu/DriverPairs.kt`）。自动选择不认识 G2-Ultra（`gpu/GpuInfo.kt`），要手动选包，并关掉 Venus 和 Mali 桥。
+   - **试编通过**：exp414 的源码（`f58b54e`）用 NDK r29 的 clang 加 Ubuntu noble arm64 sysroot，`-Dplatforms=wayland,x11`，编出 20 MB 的 glibc 版库。有三个 ICD 入口和 Wayland、XCB、Xlib surface，最低要 glibc 2.38，17 个依赖库都在 DroidDeck 的 `tools/gamescope/runtime-sonames.txt` 里。驱动代码本身没有改就能编；**没有加载过，更没有跑过**。
+   - **试编时补的东西**：树里删掉了桌面用的 `src/loader`、`src/x11`、`include/pci_ids` 和几个 Vulkan 头文件，从上游 `afe44173` 拿。它比我们的树新，要退两处：`linux-dmabuf` 协议改回 `unstable`，`presented_callback` 去掉 `flags` 参数。正式做应该取和我们树同一时期的版本。`wayland-scanner` 用的是 1.24，套了一层报 1.22 的脚本。目录在 WSL 的 `/root/ddeck`。
+2. **还差什么**
+   - **DRM 主节点，小改**：kbase 路径只报 render 节点，gamescope 要主节点。`get_drm_device_ids()` 里把 `primary_rdev` 设成同一个 `/dev/mali0`，在试编目录里编过，没有进驱动。DroidDeck 会把这个节点绑到 `/dev/dri`。
+   - **DXVK（D3D9–11），大改**：它硬性要求的特性里我们缺 `geometryShader`、`fillModeNonSolid`、`multiViewport`、`shaderClipDistance`、`shaderCullDistance`。后四项 DroidDeck 的兼容层会对 Wine 游戏顶替（线框画成实心、只留第一个 viewport，画面可能不对），**`geometryShader` 没人补**。我们的几何着色器模拟只接了 v6–v9。
+   - **可参考的实现**：zenithblue 在 v11 的 `patches/csf-v11/` 里做了，相关补丁约 4800 行，它自己说 v15 没有完全支持；`patches/mesa-27/` 有移到 27.0-devel 的一份，和我们同一个大版本。我们的 `csf/` 改过很多，不能直接套。
+   - **vkd3d-proton（D3D12），更后面**：还缺 `transformFeedbackQueries` 和 `robustImageAccess2`。
+   - **没有验证的风险**：gamescope 和系统驱动之间共享 dma-buf 的格式和 modifier、Xwayland 重绘；别人的 PanVK 在 G925 上有过 Steam 黑屏和花屏。补帧和显示节奏的代码只在 Android 版里编，Linux 版没有。
+3. **值不值得做**：同芯片在 DroidDeck 上现在走 Mali 桥，报告差别很大。issue #3973 里是 6–10 fps，Venus 约 8 秒后 Steam 退出；MaliBridge 的 README 里 Portal 2 是 40–50 fps，Titanfall 2 是 57–83 fps。都是别人的数字，我们没有测。
+   - **建议的顺序**：先补主节点、加 Linux 构建和打包，在平板上只看 Steam 界面和一个原生 Vulkan 程序能不能出画面。出得来，再决定做不做 v15 的几何着色器。

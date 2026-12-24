@@ -1,5 +1,6 @@
 /toolchain/
 /references/malibridge/
+/references/droiddeck/
 /tools/legacy/
 /references/eden-upstream/
 /driver/subprojects/.wraplock
