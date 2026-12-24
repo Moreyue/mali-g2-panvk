@@ -48,6 +48,17 @@ sh tools/wsl-build.sh <标签> --droiddeck
 - 单独跑一个计算着色器（只用缓冲区的）并和原厂比：`wsl -d Ubuntu-26.04 -u root -- sh tools/csrun-build.sh` 编出 `tools/build/bin/vulkan_csrun`，放到平板 `/data/local/tmp/mali-g2/csrun/`，`./vulkan_csrun <驱动 .so> <工作组数> <随机数上限> <次数> <SPIR-V>...`，打印每个缓冲区的哈希和有几次结果不同。`CSRUN_LOAD=<目录>` 用 `<绑定号>.bin` 当输入，`CSRUN_DUMP=<目录>` 存结果。原厂库是 `/vendor/lib64/hw/vulkan.mali.so`，要 `LD_LIBRARY_PATH=/vendor/lib64/egl:/vendor/lib64/hw:/vendor/lib64`。**工作组数要给到 100 以上**：只给几个时，工作组互相影响的错误出不来。
 - 给 DroidDeck 会话加环境变量：写 `/sdcard/Android/data/com.droiddeck.launcher/files/droiddeck-env`，每行一个 `KEY=VALUE`，属主和同目录的 `driver-setup.txt` 一样，权限 660。它在会话启动时读一次，对会话里所有进程有效，包括游戏；删掉文件再重启会话就还原。让 Steam overlay 透明的那几行见 2.72 第 10、11 条，**只能配 exp420 或更新的包**：配 exp419 会把内存占满。
 
+### DroidDeck 里量游戏性能
+
+- **换驱动不用重新导入**：把 Linux 版的 `.so` 和一个 `icd.json` 放进会话的 `linuxfs/tmp/exp/`，在 `droiddeck-env` 里写 `DD_VK_DRIVER=<icd.json 的路径>`，重启会话生效。量完删掉这一行和目录。
+- **抬内存频率**：root 跑 [memclk.sh](../device/memclk.sh) `[DDR] [L3]`，会话在时不让 DDR 和 L3 降频，会话结束或 `memclk.sh stop` 后还原。`gpufreq_top` 显示的 238 MHz 只是标称值，不用管。
+- **帧率只看上屏时刻**：`dumpsys SurfaceFlinger --latency` 取 `droiddeck_wayland_game` 那一层。每 2.6 秒取一次、只用前 2 秒的历史；取得更勤会把停顿盖住（59 帧量成 55 帧，或者反过来）。比较前记下 `scaling_max_freq` 和板温，热机约 40 秒后 CPU 上限就到 1.5 GHz。
+- **谁在等 GPU**：ftrace 开 `dma_fence_init` 和 `dma_fence_signaled`，时钟选 `mono`，和上屏时刻对起来看。游戏的作业按时完成、合成器的却要等几十毫秒，就是组优先级的问题（2.72 §14）。
+- **逐 pass 时间**：`PANVK_G2_DIAGNOSTICS=1`、`PANVK_G2_PASS_PROF=1`、`PANVK_G2_TRACE_FILE=<文件>`，用 `pprofcs.py` 汇总。它要多花时间，量帧率时关掉。
+- **逐 pass 计数器**：`counter_timeline <微秒> <毫秒> > out.bin`（[源码](../counter_timeline.c)，不用 root）和逐 pass 日志同时采，`python tools/analysis/cnttl.py out.bin <日志>` 对齐两个时钟，列出每个 pass 的读写量和核心占用。日志里计算 pass 可能只有一半的帧，按次数归一。
+- **单个计算着色器计时**：`sh tools/csbench-build.sh` 编出 `vulkan_csbench`，用 **Android 版**的库，锁 GPU 频率，和原厂或另一个开关比。要读上一次结果的着色器（前缀和、剔除、散布）用造的输入会跑死，不要放进去。
+- **原子和子组的正确性**：`tools/shaders/atomic_slots.comp` 加 `tools/analysis/atomic_slots.py`，`tools/shaders/subgroup.comp`，都用 `vulkan_csrun` 跑，和原厂比。
+
 ## 伴侣 APP（G2 补帧）
 
 ```sh
