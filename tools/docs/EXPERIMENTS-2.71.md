@@ -147,3 +147,14 @@ Policy marker: biblioklept
    - **Bright Memory: Infinite Ray Tracing Benchmark 跑不了**：默认启动弹出“您的系统不支持 DX12”。vkd3d-proton 建设备时至少要求 `transformFeedbackQueries` 和 `robustImageAccess2`（`libs/vkd3d/device.c`），我们在 v15 上没有 `VK_EXT_transform_feedback`，`robustImageAccess2` 也报告为不支持，和第 1 条里列的一致，所以**任何 DX12 游戏都一样**。这是对照源码得出的，vkd3d 的日志没能打出来；装着的 v3.2 和主线在这一段相同；同一段里其他硬性要求我们都报告了支持，扩展表全是可选的，后面的步骤会不会再失败没有查。
    - **它的 DX11 模式**：加 `-dx11` 能建好设备和交换链，约 21 秒后自己退出，两次都这样，没有崩溃记录和 GPU 错误，屏幕上没看到它的窗口。原因没有查。这个测试本身要光线追踪，我们的驱动没有。
    - **没有验证的**：多留空位对性能的影响；越界超过一倍、或共享内存大于 4 KiB 的着色器不受保护；Android 版打开这个开关后的游戏表现。
+13. **DX12 设备能建起来了，Bright Memory 以 DX12 进到标题页；顺带修好两个和 DX12 无关的老毛病（exp423f，`192b3ca`、`56aa59a`、`8408913`，2026-12-24）**。整包 `panvk-mali-g2-droiddeck-exp423f-56aa59a-59ad9d14.zip`，SHA256 `b7909a3b37595dcb3059420837328d6e8b117171749a6e2fde4ac5fa4b916e4f`，取代 exp422。它编自提交前的工作树，驱动源码和 `8408913` 相同。第 1、5、6、12 条里“没有 transform feedback”“没有 `robustImageAccess2`”的说法以本条为准。
+   - **补了什么**：`VK_EXT_transform_feedback`（用计算着色器做，顶点、细分、几何三种最后阶段都行）和 `robustImageAccess2`。开关 `PANVK_G2_XFB`、`PANVK_G2_ROBUST_IMAGE2`，Linux 版默认开，Android 版默认关。
+   - **和原厂比**（Android 库打开这两个开关）：`vulkan_xfb` 220 组里 12 组不同。11 组是原厂在条带里奇数三角形的顶点次序不合规范，1 组是原厂把 `vkCmdDrawIndirectByteCount` 向上取整。另有 62 组内容相同、只是图元次序不同。`vulkan_imgrobust` 224 组全过，`vulkan_gstess` 和 exp422 逐字节相同，GPU 报错 0 次。
+   - **逐采样着色一直是错的**：v15 不再把采样号和 centroid 号交给片元着色器，我们读到的恒为 0，所以 `gl_SampleID`、`gl_SamplePosition`、`sample`/`centroid` 插值全都当成采样 0。现在从 coverage 算出来。所有开多重采样并用到这些功能的程序都受影响，不限于 DX12，Android 版也一样。新工具 `vulkan_sampleid`：原厂 24/24 对，exp423f 24/24 对，修之前的 exp423c 在当时的 16 组里错 12 组。
+   - **没有绘制的渲染过程会漏掉 resolve**：源图不保存、只做 resolve 时，驱动没有发片元作业，目标图保持原样。现在会发。
+   - **vkd3d-proton 自带的测试**（v3.2 编成原生 arm64，在平板上直接跑）：`create_device`、stream output、查询、几何和细分、`multisample_rendering`（以前 4 处失败）、`multisample_resolve`（以前 346 处失败）现在都是 0 失败。exp423c 上跑了 29 个，后来的两版只重跑了和多重采样、建设备有关的 5 个。
+   - **还不过的两类**：`pipeline_statistics` 6 处，因为没有 `pipelineStatisticsQuery`；`viewport_index_robustness` DXBC、DXIL 各 25 处，因为 v15 只报告一个视口。
+   - **Bright Memory**：默认启动不再弹“不支持 DX12”，画面正常，DroidDeck 的浮层写 API 是 VKD3D，约 119 帧/秒，停在“正在检测您的电脑是否满足 RTX 运行要求”。不久后它自己退出，没有崩溃转储，内核里没有 GPU 报错。我们没有光线追踪，可能是检测没通过，没有证实。
+   - **平板断线**：第二次启动它之后，平板的 adb 断开，网络也不通。原因待查。
+   - **DroidDeck 会话两秒就退出**：和驱动无关，换回 exp422 也一样。gamescope 刚启动就认为它的子进程已经结束。在 `droiddeck-env` 里加一行 `DD_HANDOFF=`（关掉它把客户程序交给预开进程的机制）就能正常启动，为什么会坏还没查。
+   - **已知没有处理的**：条件渲染期间，准备 transform feedback 的计算不受条件控制；multiview 里不捕获；着色器有 `Xfb` 模式却没有任何输出时查询给 0。

@@ -135,6 +135,10 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 合并通道后几何数据特别多的情况：`vulkan_bigtiler <驱动.so> [轮数] [MB]`（`tools/bigtiler-build.sh`），108 个用例，结尾 `BIGTILER_RESULT bad=0`。改了通道合并、tiler heap 或顶点提前着色之后跑。
 - 顶点输入和绘制之间的状态变化：`vulkan_vinput <驱动.so> [程序数=200] [种子=1] [每个程序的绘制数=400]`（`tools/vinput-build.sh`），随机程序，顶点着色器把读到的属性（location 0–31）、push 常量、push 描述符、动态偏移的缓冲算成一个散列画成一个像素，CPU 算出应有的值来比；每次绘制前只改一部分状态，偶尔插入驱动自己的清屏和拷贝。结尾 `VINPUT_RESULT programs=<n> bad=0`。改了描述符表、顶点缓冲、push 常量或 meta 的保存还原之后跑。
 - 几何着色器和细分着色器：`vulkan_gstess <驱动.so> <输出文件> [用例]`（`tools/gstess-build.sh`），我们的 Android 库要带 `PANVK_G2_GS=1 PANVK_G2_TESS=1`；再对原厂跑一次，`vulkan_gstess cmp <a> <b>` 逐像素比。预期只有 `count` 用例不同，那是原厂和它自己的 `multi` 不一致（2.72 §7）。
+- Transform feedback：`vulkan_xfb <驱动.so> <输出文件>`（`tools/xfb-build.sh`），我们的 Android 库再加 `PANVK_G2_XFB=1 PANVK_G2_ROBUST_IMAGE2=1`；对原厂也跑一次，`vulkan_xfb cmp <原厂> <我们的>`。预期 `bad=12/220`，都是原厂不合规范（2.72 第 13 条）。
+- 图像越界：`vulkan_imgrobust <驱动.so>`（`tools/imgrobust-build.sh`），开关同上，预期 224 组全过。
+- 逐采样着色：`vulkan_sampleid <驱动.so> [输出文件]`（`tools/sampleid-build.sh`），预期 `SID_RESULT bad=0/24`，不用和原厂比。
+- 平板的 toybox：`gunzip -f` 覆盖旧文件时不截断，旧文件更大就会留下尾巴，md5 对不上，先 `rm` 再解压；`grep` 里的 `\|` 不可靠，用 `grep -E`。
 - 图层渲染（`gl_Layer`、`gl_ViewportIndex`）：`vulkan_layer <驱动.so> [用例数=50] [种子=1]`（`tools/vulkan_layer-build.sh`），实例化绘制各进一层，2D 数组和 3D 图像都有，CPU 算出每层每个像素；原厂 0 错，exp303 到 exp397 几乎全错（2.70 §52）。
 - 新构建进游戏之前：[seq526.sh](../device/chains/seq526.sh) `<标签>`（约 25 分钟），依次跑 `vulkan_vinput`、`vq.sh`、`fzn.sh`，`BAD=<已知会错的标签>` 先证明 `vulkan_vinput` 抓得到。`fzn.sh` 的对照里 `BARRIER_SKIP=8` 和 `IDVS_EARLY=6` 用这批种子几乎从来不出错，不代表漏检。
 - 换推荐驱动前的一次验收：[seq571.sh](../device/chains/seq571.sh) `<标签> <Eden 里的包名>`。合成测试约 15 分钟（`SYN=0` 跳过），`gates.sh` 约 30 分钟（`GATES=0` 跳过），再装进 Eden，《宝可梦》、LIVE A LIVE、Metal Dogs 压缩开和关各两分钟（`GAMES` 选），最后卡比 `KMIN`（默认 10）分钟；结果在 `sgtotk/seq571.txt`。
