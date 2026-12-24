@@ -105,7 +105,7 @@ Policy marker: biblioklept
    - **和原厂逐像素比**（`tools/vulkan_gstess.c`，几何和细分的管线乘各种绘制，161 例，Android 库）：第一次有 130 例不一致，修完剩 11 例。这 11 例全是 `vkCmdDrawIndirectCount`：原厂的结果和它自己画同样内容的 `vkCmdDrawIndirect` 不同，我们和后者差 0 个像素。着色器写内存的次数全部一致。间接绘制的 9 种用例各单独跑 4 次，像素数每次相同；内核没有 GPU 错误。
    - **修了五处**：几何堆的描述由 CPU 写完没有刷缓存，间接绘制大多画出 0 个像素；片元阶段的 `gl_PrimitiveID` 在 v15 上预载在 r6，编译器按旧位置读；片元着色器读不读 `gl_PrimitiveID` 判断错；几何着色器的计数版和光栅版重复写应用的内存；带 restart 的三角扇顶点次序不对。
    - **Linux 库在真内核上**：`present`（创建设备、dma-buf 导出再导入、Wayland 交换链 FIFO 和 MAILBOX 各 60 帧）和 `geometry` 全部通过。第 5、6 条担心的卡死没有出现。
-   - **DroidDeck 0.8.0085**：上屏用我们的 Android 库，gamescope、两个 Xwayland、Steam、steamwebhelper 用我们的 Linux 库（看进程加载的库确认）。约 13 秒出第一帧，登录界面的文字、二维码、半透明和模糊背景都正常，看了约两分半钟，每 10 秒显示 200–250 帧，没有设备丢失和 GPU 错误。
-   - **第一次看到的画面不算数**：Mali 桥接是开着的，画面由原厂驱动画。驱动方式还是 Auto、又没有它认识的组合时，DroidDeck 会自己把桥打开（`DriverMenus.kt` 的 `useMaliFallback`）。先导入并选好驱动，最后关桥，设置才留得住。会话日志 `graphics-report.txt` 的 `path:` 要是 `open driver pair (PanVK / RADV)`。
-   - **DroidDeck Proton 没有装上**：它查 GitHub 发布页时得到 HTTP 403，界面显示 “Will retry”，和驱动无关。
-   - **没有验证的**：DXVK 游戏（要先登录 Steam）、桌面模式、性能、长时间运行。Zink 提示缺 `shaderClipDistance`，登录界面上看不出影响；Wine 程序由 DroidDeck 的兼容层顶替。
+   - **DroidDeck 0.8.0085**：上屏用我们的 Android 库（合成线程的日志里是 panvk 建的 3408×2272 交换链），gamescope、两个 Xwayland、Steam、steamwebhelper 用我们的 Linux 库（看进程加载的库）。约 9 秒出第一帧。登录界面的文字、二维码、半透明、模糊背景和移动焦点时的白底高亮都和原厂驱动那次一样（看截图比的，没有逐像素比）。看了约两分半钟，每 10 秒显示 150–260 帧，没有设备丢失和 GPU 错误。关掉 APP 重开再进一次，结果相同。
+   - **第一次看到的画面不算数**：Mali 桥接是开着的，画面由原厂驱动画。驱动方式还是 Auto、又没有它认识的组合时，DroidDeck 会自己把桥打开（`DriverMenus.kt` 的 `useMaliFallback`）。这次先关桥、后导入，桥就被重新打开了；导入以后再关，关掉 APP 重开也还是关的。会话日志 `graphics-report.txt` 的 `path:` 要是 `open driver pair (PanVK / RADV)`。
+   - **DroidDeck Proton 没有装上**：它查 GitHub 发布页时得到 HTTP 403，界面显示 “Will retry”，和驱动无关。`compatibilitytools.d/droiddeck-proton-arm64` 里只有 32 KB 的启动脚本。它装上之前，Windows 游戏多半跑不了。
+   - **没有验证的**：DXVK 游戏（要先登录 Steam）、桌面模式、性能、长时间运行。Zink 提示缺 `shaderClipDistance`，登录界面上看不出影响；按源码，兼容层在有 `WINEPREFIX` 的进程里自动打开，会顶替这一项，没有实际看到它工作。

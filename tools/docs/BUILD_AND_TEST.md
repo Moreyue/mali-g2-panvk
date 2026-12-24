@@ -39,9 +39,9 @@ sh tools/wsl-build.sh <标签> --droiddeck
 - 先编 Android 版，再用 [driver/build-linux.sh](../../driver/build-linux.sh) 编 glibc 版，产物里多出 `panvk-mali-g2-droiddeck-*.zip`（整包）和 `panvk-mali-g2-linux-*.zip`。只有整包能用：DroidDeck 要求两半都在，才打开非 Adreno 的那套设置。
 - 第一次用之前在 WSL 里跑一次 `driver/linux/sysroot.sh`，它下载 Ubuntu 24.04 的 arm64 开发包。编出来的库要 glibc 2.38。
 - 电脑上的检查：`tools/fakekbase/check.sh <libvulkan_panfrost.so>`，在 WSL 里跑，要 `qemu-user`、`glslangValidator` 和一份 arm64 的运行库。它能查出创建设备、编管线、录制、呈现的错误，也查几何着色器和细分着色器的各种绘制和三个队列之间的等待（死锁、剩下的令牌）；查不出像素错误，也查不出真内核会拒绝的请求。
-- 在 DroidDeck 里（0.8.0085 上走通过），**顺序不能换**：更多 → 组件 → 驱动方式选「配对组合」→ 导入 `.zip` 并选中；最后到「配置」页关掉 Mali 桥接，Venus 也要关。先关桥的话，驱动方式还是 Auto 时它会自己再打开，画面就变成原厂驱动画的。它的文件选择器读同步文件夹需要「所有文件访问权限」；不想给的话，用 root 把包放进它的 `files/linuxfs/tmp/`，从「Linux 系统」里选。
+- 在 DroidDeck 里（0.8.0085 上按这个顺序走通）：更多 → 组件 → 驱动方式选「配对组合」→ 导入 `.zip` 并选中；最后到「配置」页关掉 Mali 桥接，Venus 也要关。**桥要最后关**：驱动方式还是 Auto 时它会自己再打开，画面就变成原厂驱动画的，看不出区别。它的文件选择器读同步文件夹需要「所有文件访问权限」；不想给的话，用 root 把包放进它的 `files/linuxfs/tmp/`，从「Linux 系统」里选。
 - 确认用的是我们的驱动：会话目录 `files/logs/<会话>/graphics-report.txt` 里 `path:` 是 `open driver pair (PanVK / RADV)`，`mali bridge setting` 是 `false`。屏幕不对时，把显示驱动改回 Auto 对照。
-- 不装 DroidDeck 也能在真 GPU 上跑 Linux 库：平板的 `/data/local/tmp/mali-g2/lrt/` 里有一份 glibc 运行库和 `present`、`geometry` 两个检查程序，`su -c sh lrt/lx.sh <Linux 版 .so 的绝对路径> present`（脚本是 [lx.sh](../device/lx.sh)）。
+- 不装 DroidDeck 也能在真 GPU 上跑 Linux 库：平板的 `/data/local/tmp/mali-g2/lrt/` 里有一份 glibc 运行库和 `present`、`geometry` 两个检查程序，root 的 adb shell 里跑 `sh lrt/lx.sh <Linux 版 .so 的绝对路径> present`（脚本是 [lx.sh](../device/lx.sh)）。要重建的话：两个程序是 `check.sh` 编出来的（它的 `$BUILD`），`lib/` 是 `$ROOT` 里的 `ld-linux-aarch64.so.1` 和这两个程序、驱动依赖的库。
 
 ## 伴侣 APP（G2 补帧）
 
