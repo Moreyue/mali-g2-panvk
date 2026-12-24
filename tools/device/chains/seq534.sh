@@ -7,7 +7,7 @@ while ps -A -o ARGS | grep -qE "^sh (seqrep|lfix|ltry|seq532|seq533).sh"; do sle
 D=drv/$t/libvulkan_panfrost.so
 if [ "$SYN" != 0 ]; then
   timeout 20 am force-stop $P; sleep 3; T0=$(date '+%m-%d %H:%M:%S.000')
-  echo "layer $(LD_LIBRARY_PATH=$LV timeout 300 bin/vulkan_layerd $D 500 1000 2>&1 | tail -1)" >> $O
+  echo "layer $(LD_LIBRARY_PATH=$LV timeout 300 bin/vulkan_layer $D 500 1000 2>&1 | tail -1)" >> $O
   echo "bigtiler $(LD_LIBRARY_PATH=$LV timeout 900 bin/vulkan_bigtiler $D 2 2>&1 | tail -1)" >> $O
   echo "alias $(LD_LIBRARY_PATH=$LV timeout 100 bin/vulkan_alias $D 2>&1 | tail -1)" >> $O
   for a in 0 1 2 3; do for s in 1 2; do echo "afbcsto $a seed $s: $(LD_LIBRARY_PATH=$LV PANVK_G2_AFBC_STORAGE=$a PANVK_G2_RECORD_THREAD=$((a ? 0 : 8)) timeout 300 bin/vulkan_afbcsto $D $s 2>&1 | tail -1)" >> $O; done; done
