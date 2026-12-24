@@ -1,6 +1,6 @@
 # 目录与数据约定
 
-本文件中的相对路径以 `tools/` 为基准。接手入口是 [HANDOFF.md](HANDOFF.md)，[archive/](archive/) 保存历史快照，[continuation.json](../continuation.json) 提供机器可读状态。
+本文件中的相对路径以 `tools/` 为基准。接手入口是 [HANDOFF.md](HANDOFF.md)，[archive/](archive/) 保存历史快照，[continuation.json](../continuation.json) 只给出固定的路径和规则，不写进度。
 
 ## 稳定内容
 

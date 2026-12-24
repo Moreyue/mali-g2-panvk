@@ -12,7 +12,7 @@ Policy marker: biblioklept
 | 构建用 clone | WSL2 `Ubuntu-26.04` 的 `/root/mali-g2-project`（`wsl-build.sh` 自动同步到工作树的提交再打补丁） |
 | NDK | `/opt/android-ndk-r29`（WSL） |
 | 编译依赖 | apt：`llvm-17-dev libclang-17-dev clang-17 libclc-17-dev libllvmspirvlib-17-dev spirv-tools-dev`、meson、ninja、glslang-tools、python3-mako / packaging / yaml / pycparser。构建时 PATH 只留 Linux 路径并把 `/usr/lib/llvm-17/bin` 放最前 |
-| 平板 | XRing O3，Mali-G2-Ultra-NX（v15），adb `100.126.137.8:<端口>`（2026-12-15 起 39027；无线调试端口在平板重启或断网后会变，在 30000–49999 里扫，再 `adb connect`） |
+| 平板 | XRing O3，Mali-G2-Ultra-NX（v15），adb `100.126.137.8:<端口>`（现在是 5555；无线调试端口在平板重启或断网后会变，在 30000–49999 里扫，再 `adb connect`） |
 | 平板工作目录 | `/data/local/tmp/mali-g2/`：`drv/<名字>/` 驱动，`bin/` 测试程序，`sgtotk/cN/` 链结果，`lor-orig.so` LOR 驱动槽的备份 |
 | 大文件传输 | Resilio Sync 文件夹 `mali-g2-sync`（PC 本地目录 ↔ 平板 `/storage/emulated/0/mali-g2-sync`，平板和 PC 是同一个身份）。QNAP 和两台 VPS 上也有节点，VPS 用只读密钥，只负责转发；中转节点都只走 TCP 并打开 BBR，平板多数时候从它们取，2026-12-23 从 QNAP 取测到 0.5–3.9 MB/s。平板上的“选择性同步”每次重新连接文件夹都会自己打开，要再关掉，不然只有占位文件；应用设成常驻（省电白名单、自启动、后台无限制）。这个文件夹会到 VPS 上，只放驱动包和自己的测试文件，着色器、ROM 和厂商二进制用完就移走。adb 直传只有约 40–300 KB/s，只用来传几 KB 的脚本 |
 
@@ -196,6 +196,6 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - **TOTK 的场景。** 2.2 和 2.4 对基准场景的描述不一致（见 0.5）。比较时要写清楚用的是哪个画面。
 - **TOTK 显存。** 必须用 `tools/device/totkbench.sh`，它带显存看门狗（2.1）。
 - **工具的坑。** toybox grep 不认 `\|`，过滤要用 `grep -E` 或分两条管道（2.20）。`.gitattributes` 让 `*.sh` 和 `*.py` 保持 LF。Windows 端不要用会把换行改成 CRLF 的编辑器保存设备脚本（[旧环境说明](archive/BUILD_AND_TEST-PROOT.md#63-待适配迁移后先做)）。
-- **设备连接。** 平板的无线调试端口断网后会变。用端口扫描（30000–49999）找（2.1）。2.20 时端口为 34275，2026-12-11 起为 34765，2026-12-13 平板重启后为 34779，2026-12-15 为 39027。`st-send.sh` 自动用 `adb devices` 里已连上的平板（`ADB_SERIAL` 可覆盖），换端口后只需 `adb connect`。
+- **设备连接。** 平板的无线调试端口断网后会变。用端口扫描（30000–49999）找（2.1）。2.20 时端口为 34275，2026-12-11 起为 34765，2026-12-13 平板重启后为 34779，2026-12-15 为 39027，现在是 5555。`st-send.sh` 自动用 `adb devices` 里已连上的平板（`ADB_SERIAL` 可覆盖），换端口后只需 `adb connect`。
 - **内存。** 2.14 的 CPU 采样时整机可用内存只有约 470 MB，swap 用了 5.3 GB。这种状态下的数字要注意。
 

@@ -252,5 +252,5 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_DUMP_FS_MIN`、`PANVK_G2_DUMP_FS_COUNT` | 14000、96 | 诊断模式下导出二进制不小于 MIN 字节的片元 shader NIR，最多 COUNT 个（2.42） |
 | `BDAWRITE_PILOT` | — | `vulkan_bdawrite` 的环境变量，不是驱动属性。1 时片元 shader 做 13 种整数测试，和 `BDAWRITE_OUTSIDE` 互斥（2.42 E） |
 
-代码中存在、文档没有记录用途的诊断开关（未核实，这里只列名字，不说明含义；`FLAGS0_XOR`、`RT_XOR0/1/2` 不要在平板上用）：`PANVK_G2_AFBC_DROP`、`PANVK_G2_FLAGS0_XOR`、`PANVK_G2_RT_XOR0/1/2`、`PANVK_G2_LOG_ALLOC`、`PANVK_G2_LOG_MODS`（2.43 B 用它打印图像 modifier）、`PANVK_G2_LOG_RT`、`PANVK_G2_LOG_SHADERS`、`PANVK_G2_TRACE`、`PAN_G2_TD_DEBUG`。
+代码中存在、文档没有记录用途的诊断开关（未核实，这里只列名字，不说明含义；`FLAGS0_XOR`、`RT_XOR0/1/2` 不要在平板上用）：`PANVK_G2_AFBC_DROP`、`PANVK_G2_FLAGS0_XOR`、`PANVK_G2_RT_XOR0/1/2`、`PANVK_G2_LOG_ALLOC`、`PANVK_G2_LSFG_BLANK`（LSFG 的测试用）、`PANVK_G2_LOG_MODS`（2.43 B 用它打印图像 modifier）、`PANVK_G2_LOG_RT`、`PANVK_G2_LOG_SHADERS`、`PANVK_G2_TRACE`、`PAN_G2_TD_DEBUG`。
 

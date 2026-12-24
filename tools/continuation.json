@@ -1,54 +1,22 @@
 {
-  "objective": "Match the vendor driver in game performance on Mali-G2-Ultra-NX (Valhall v15, XRing O3); driver-only changes. TOTK title scene first, LOR second.",
+  "objective": "PanVK on Mali-G2-Ultra-NX (Valhall v15, XRing O3): keep improving performance for most games; driver-only changes. Current status, targets and next steps: tools/docs/HANDOFF.md (this file holds no progress).",
   "project_root": "repository root; Windows working tree, builds in the WSL2 clone /root/mali-g2-project (tools/wsl-build.sh)",
   "driver_repo": "driver/",
   "backend_tools": "tools/",
   "eden_reference": "references/eden",
-  "driver_head": "385e19a (PAN_G2_ISEL bit 19: FLOG/FEXPF/FSQRT.f32, default off)",
-  "latest_package": "tools/work/builds/exp190 (local, not in Git; exp189 = current defaults, exp190 = exp189 + bit 19 without FSQRT). Early release packages test45-74 in tools/artifacts.",
-  "current_status": "TOTK under the system governor: 23.47 vs vendor 23.11 fps (parity). GPU pinned at 238.74 MHz: ~17.7-18.0 vs 20.66 fps, per-frame GPU_ACTIVE 9.8-10.2M vs 8.73M (1.16x). Gap: ~30M more issue slots (CVT 22.9M vs 13.2M, SFU, divergence, LD_PKA/ATTR) worth ~0.8M cycles, plus queue serialisation (upper bound +19%, deferred). LOR: 60 fps cap, per-frame 1.016x vendor. Details: tools/docs/HANDOFF.md.",
-  "build_note": "WSL2 Ubuntu-26.04 + NDK r29 via tools/wsl-build.sh <label> --pkg; send with tools/st-send.sh over Syncthing; device test chains in tools/device/chains. See tools/docs/BUILD_AND_TEST.md.",
+  "docs": {
+    "handoff": "tools/docs/HANDOFF.md",
+    "experiments": "tools/docs/EXPERIMENTS-*.md (newest file takes new entries)",
+    "knobs": "tools/docs/KNOBS.md",
+    "build_and_test": "tools/docs/BUILD_AND_TEST.md"
+  },
+  "build_note": "WSL2 Ubuntu-26.04 + NDK r29 via tools/wsl-build.sh <label> --pkg; send with tools/st-send.sh over Resilio Sync; device scripts in tools/device.",
   "git_policy": "Commit and push each milestone to origin/main; user explicitly requested frequent commit/push. Generated-by: LLM and biblioklept markers required. Do not post upstream or rewrite pushed history.",
-  "remaining_capabilities": [
-    "fillModeNonSolid",
-    "shaderClipDistance",
-    "shaderCullDistance",
-    "geometryShader",
-    "tessellationShader",
-    "multiViewport",
-    "geometry streams and transform feedback on CSF"
-  ],
-  "policy_marker": "biblioklept",
-  "next_step": "Build with FSQRT (385e19a), check tools/fixtures/fsrun_logexp on the tablet, rerun chain250 at 238.74 MHz; then compiler work on CVT/MOV, divergence, TEX_DUAL and UBO reads outside FAU.",
-  "remaining_capabilities_note": "Historical test10-era capability checklist, not revalidated during test46 and not the current task priority. Do not assume those feature bits alone identify the present crash or performance issue.",
-  "android_access": "adb 100.126.137.8:<port> (39027 since 2026-12-15; changes after reboot or network loss, scan 30000-49999; st-send.sh and tablet-st-scan.sh pick the connected one), su via KernelSU granted to com.android.shell; large files via Syncthing folder mali-g2-sync.",
+  "android_access": "adb over the network, address and port in BUILD_AND_TEST.md; su via KernelSU; large files via the Resilio Sync folder mali-g2-sync.",
   "constraints": {
     "scope": "driver only; user explicitly said 只修驱动 after declining application work",
     "eden_changes": "Do not edit, patch, rebuild or replace Eden APK/native code.",
     "diagnostics": "Keep default off; restore properties after every test chain."
   },
-  "handoff_document": "tools/docs/HANDOFF.md",
-  "read_first": [
-    "AGENTS.md",
-    "driver/AGENTS.md",
-    "tools/docs/HANDOFF.md",
-    "tools/docs/BUILD_AND_TEST.md",
-    "tools/docs/KNOBS.md"
-  ],
-  "historical_document": "tools/docs/archive/",
-  "known_limitations": [
-    "29 candidate regression cases plus 1 expected-failure test45 control do not prove stable gameplay or 60 FPS.",
-    "Latest null swapchain and Android loader null read are directly observed; zero maxImageExtent is source-supported but was not captured as the input value.",
-    "The retirement guard waits per-group submitted sequence completion; queued work not yet in kbase and concurrent lifecycle edges need separate review.",
-    "The early test46 success was superseded by subsequent native crashes.",
-    "ADB serial and process IDs are historical; inspect native state and /proc/current_PID/root mount view."
-  ],
-  "optimization_target": "com.totkrecompandroid (TOTK title scene) and io.github.freefrank.lostodyssey (LOR)",
-  "next_driver_tag": "exp191 (experiment builds); test75 for the next user release",
-  "updated": "2026-12-14",
-  "experiment_logs": [
-    "tools/docs/EXPERIMENTS-2.01-2.51.md",
-    "tools/docs/EXPERIMENTS-2.52-2.68.md",
-    "tools/docs/EXPERIMENTS-2.69.md"
-  ]
+  "policy_marker": "biblioklept"
 }
