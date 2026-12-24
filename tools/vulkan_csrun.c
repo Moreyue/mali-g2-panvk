@@ -6,6 +6,7 @@
  *   push constants are 1, 2, 3 and so on.
  *   The shaders run one after the other on their own buffers. With repeats > 1, runs that differ from
  *   the first are counted. CSRUN_DUMP=<directory> writes the buffers there.
+ *   CSRUN_LOAD=<directory> fills binding b from <b>.bin, the rest of the buffer with zero.
  */
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -32,6 +33,22 @@ word(uint32_t binding, uint32_t i, uint32_t max)
    uint32_t x = (binding + 1) * 0x9e3779b9u ^ i * 0x85ebca6bu;
    x ^= x >> 15; x *= 0x2c1b3c6du; x ^= x >> 12; x *= 0x297a2d39u; x ^= x >> 15;
    return max ? x % max : 0;
+}
+
+/* The start of a buffer from a file; false if there is no file for this binding. */
+static bool
+load(uint32_t binding, uint32_t *out)
+{
+   const char *dir = getenv("CSRUN_LOAD");
+   char path[512];
+   snprintf(path, sizeof(path), "%s/%u.bin", dir ? dir : "", binding);
+   FILE *f = dir ? fopen(path, "rb") : NULL;
+   if (!f)
+      return false;
+   const size_t n = fread(out, 4, WORDS, f);
+   memset(out + n, 0, (WORDS - n) * 4);
+   fclose(f);
+   return true;
 }
 
 /* Storage or uniform buffer of each binding of set 0; -1 for a shader with anything else. */
@@ -186,7 +203,7 @@ main(int argc, char **argv)
       uint32_t differ = 0;
       for (uint32_t r = 0; r < repeats; r++) {
          for (int b = 0; b < count; b++)
-            for (uint32_t i = 0; i < WORDS; i++)
+            for (uint32_t i = load(lb[b].binding, &map[b * WORDS]) ? WORDS : 0; i < WORDS; i++)
                map[b * WORDS + i] = word(lb[b].binding, i, max);
          CHECK(F(vkBeginCommandBuffer)(cmd, &(VkCommandBufferBeginInfo){
             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}));

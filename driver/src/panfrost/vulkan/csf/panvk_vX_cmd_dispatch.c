@@ -420,6 +420,26 @@ alloc_wls(struct panvk_cmd_buffer *cmdbuf, uint32_t size)
    return gpu;
 }
 
+#if PAN_ARCH == 15
+DEBUG_GET_ONCE_BOOL_OPTION(g2_wls_pad, "PANVK_G2_WLS_PAD", !DETECT_OS_ANDROID)
+#endif
+
+/* The size of the shared memory of one workgroup. The instances lie back to back, so a shader that
+ * goes past the end of its shared variables writes into another workgroup that is running. The usual
+ * parallel prefix sum does that when it has one invocation per element: half of them would do, and
+ * the rest reaches up to twice the array. Other GPUs hand out shared memory in steps of 512 bytes or
+ * more, or check the bounds, and games ship with such shaders. Leave as much room again behind the
+ * small sizes. */
+static unsigned
+g2_wls_size(unsigned size)
+{
+#if PAN_ARCH == 15
+   if (size && size <= 4096 && debug_get_option_g2_wls_pad())
+      return pan_wls_adjust_size(size) * 2;
+#endif
+   return size;
+}
+
 uint64_t
 panvk_per_arch(cmd_dispatch_prepare_tls)(
    struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader_variant *cs,
@@ -434,7 +454,7 @@ panvk_per_arch(cmd_dispatch_prepare_tls)(
 
    struct pan_tls_info tlsinfo = {
       .tls.size = cs->info.tls_size,
-      .wls.size = cs->info.wls_size,
+      .wls.size = g2_wls_size(cs->info.wls_size),
    };
 
    if (tlsinfo.wls.size) {

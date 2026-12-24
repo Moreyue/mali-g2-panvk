@@ -1,4 +1,4 @@
-# WSL: vulkan_csrun for the tablet.
+# vulkan_csrun for the tablet: wsl -d Ubuntu-26.04 -u root -- sh tools/csrun-build.sh
 set -e
 cd /mnt/c/Users/freefrank/ownCloud/Git/mali-g2-project/tools
 CC=/opt/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang
