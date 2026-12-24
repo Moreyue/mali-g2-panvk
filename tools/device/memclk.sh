@@ -7,7 +7,7 @@ F=/data/local/tmp/memclk.pid
 D=/sys/class/devfreq
 [ -f $F ] && { kill "$(cat $F)" 2>/dev/null; sleep 1; }
 [ "$1" = stop ] && exit 0
-ddr=${1:-9600000000}; l3=${2:-1593600000}
+ddr=${1:-9600000000}; l3=${2:-2140800000}
 # the stock minimums, written down rather than read: an interrupted run would leave its own values there
 restore() { echo 836000000 > $D/ddr_devfreq/min_freq; echo 417792000 > $D/l3_devfreq/min_freq; rm -f $F; }
 trap 'restore; exit 0' EXIT INT TERM HUP

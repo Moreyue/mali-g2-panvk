@@ -25,6 +25,7 @@
 | `shaderdiag*.sh`、`fsdiag.sh`、`pstats.sh` | 开诊断跑一次 LOR，再把属性恢复原样 |
 | `lo*.sh`、`lslogs.sh`、`cplogs.sh`、`lormaps.sh` | 拷贝 LOR 日志、配置和 maps |
 | `memclk.sh` | DroidDeck 会话期间不让 DDR 和 L3 降频，会话结束或 `memclk.sh stop` 时还原 |
+| `linuxdef-sync.sh`、`fslat.sh` | 给 Android 库打开 Linux 版的默认值，跑同步随机测试；比较片元着色器按延迟重排前后的画面（2.72 §14） |
 | `tomb.sh`、`klog.sh`、`dm.sh` | tombstone、kmsg 和 dmesg |
 | `getcap.sh`、`findcap.sh` | 导出 LOR 帧捕获（约 1 GB） |
 | `gpudir.sh`、`procdrv.sh` | 查看 LOR 的 `files/gpu_driver` 和设置；核对进程实际加载的驱动 |
