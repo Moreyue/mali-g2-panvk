@@ -43,6 +43,8 @@ sh tools/wsl-build.sh <标签> --droiddeck
 - 确认用的是我们的驱动：会话目录 `files/logs/<会话>/graphics-report.txt` 里 `path:` 是 `open driver pair (PanVK / RADV)`，`mali bridge setting` 是 `false`。屏幕不对时，把显示驱动改回 Auto 对照。
 - 不装 DroidDeck 也能在真 GPU 上跑 Linux 库：平板的 `/data/local/tmp/mali-g2/lrt/` 里有一份 glibc 运行库和 `present`、`geometry` 两个检查程序，root 的 adb shell 里跑 `sh lrt/lx.sh <Linux 版 .so 的绝对路径> present`（脚本是 [lx.sh](../device/lx.sh)）。要重建的话：两个程序是 `check.sh` 编出来的（它的 `$BUILD`），`lib/` 是 `$ROOT` 里的 `ld-linux-aarch64.so.1` 和这两个程序、驱动依赖的库。
 - 查 Steam 窗口的透明度：`wsl -d Ubuntu-26.04 -u root -- sh tools/xalpha-build.sh` 编出 `tools/build/bin/xalpha`，放进 `lrt/`，会话开着时在那里跑 `lib/ld-linux-aarch64.so.1 --library-path lib ./xalpha :0`（`:1` 是游戏）。它只读，只打印比例；depth 24 的窗口没有 alpha，显示 255 是正常的。
+- 查 Guest 里的 GL：`wsl -d Ubuntu-26.04 -u root -- sh tools/glxalpha-build.sh` 编出 `tools/build/bin/glxalpha`，同样放进 `lrt/` 跑。`versions` 列出能建的 GL 版本，`loop <帧数> <宽> <高> [位掩码]` 反复分配并打印 `RssFile`，超过 1 GB 自己退出。
+- 给 DroidDeck 会话加环境变量：写 `/sdcard/Android/data/com.droiddeck.launcher/files/droiddeck-env`，每行一个 `KEY=VALUE`，属主和同目录的 `driver-setup.txt` 一样，权限 660。它在会话启动时读一次，对会话里所有进程有效，包括游戏；删掉文件再重启会话就还原。让 Steam overlay 透明的那几行见 2.72 第 10、11 条，**只能配 exp420 或更新的包**：配 exp419 会把内存占满。
 
 ## 伴侣 APP（G2 补帧）
 

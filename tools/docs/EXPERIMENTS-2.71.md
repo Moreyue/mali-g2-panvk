@@ -124,6 +124,15 @@ Policy marker: biblioklept
 10. **试了打开 Steam 网页的 GPU 合成：没有重启，但 overlay 没变透明，还把内存占满，已还原（exp419，2026-12-24，用户同意后试的）**。
    - **做法**：不用改启动脚本。DroidDeck 会读 `Android/data/com.droiddeck.launcher/files/droiddeck-env`，写 `DD_STEAM_SOFT_COMPOSITING=0` 和 `DD_WEBHELPER_ARGS=--no-zygote --in-process-gpu -AudioServiceOutOfProcess --use-gl=angle --use-angle=gl`。它只在会话启动时读一次，读完就删掉，重启会话即还原。
    - **没变透明**：GPU 合成确实开了，但 Steam 自己的合成线程报 `CreateOutputWindow: failed to acquire a gl context`，退回 `System` 模式，仍然写“不支持透明背景”。为什么拿不到 GL 上下文还没有查；走 Mali 桥的那次会话（同一天 16:59）是 `OpenGL` 模式，没有这个报错。
-   - **内存**：约两分半钟后内核报整机内存不足，杀掉 steamwebhelper，当时它的 `file-rss` 是 6.8 GB；自动重开的那个 35 秒后是 4.4 GB。用原来的设置重开，同一个进程是 0.6–0.7 GB。匿名内存只有 70 MB 左右，多出来的都记在 `file-rss` 里，像是映射到 CPU 的 GPU 内存，没有查到是谁分配的。
+   - **内存**：约两分半钟后内核报整机内存不足，杀掉 steamwebhelper，当时它的 `file-rss` 是 6.8 GB；自动重开的那个 35 秒后是 4.4 GB。用原来的设置重开，同一个进程是 0.6–0.7 GB。匿名内存只有 70 MB 左右，多出来的都记在 `file-rss` 里，没有查到是谁分配的（后来查清了，见第 11 条）。
    - **帧率**：用户看到 Steam 界面在 80–110 之间跳。那段时间合成器每 10 秒平均 95–103 帧，系统因内存压力在杀后台应用，之后掉到 45–58。原来的设置下界面多数时候只有 15–36 帧，本来也不到 120；同一天 ICEY 在原来的设置下大多是 119–120。
    - **影响**：试的这几分钟里，系统杀掉了包括 QQ 在内的一些后台应用。
+11. **内存占满的原因查清并修好，overlay 变透明了（exp420，`01f3528`，2026-12-24）**。整包 `panvk-mali-g2-droiddeck-exp420-01f3528-cd594dd6.zip`，SHA256 `5964296e4818640ca42ebcd131a2c5e68112dc14340ddeed5a6d1a94fc396887`，取代 exp419。
+   - **谁分配的**：我们的驱动。带 `VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT` 的图像，驱动会多留 2×、4×、8×、16× 四份，合起来是 31 倍；驱动一报告支持这个扩展，zink 就给几乎所有贴图加这个标志。分配日志里，256×256 的贴图占 7.75 MB，1280×720 的渲染目标占 109.28 MB。
+   - **修法**：Linux 版默认不报告 `VK_EXT_multisampled_render_to_single_sampled`，Android 版不变。开关是 `PANVK_G2_MSRTSS`。
+   - **对比**（`tools/glxalpha.c` 的 `loop`，300 帧，进程的 `RssFile`）：只用贴图 447 → 93 MB，只用渲染目标 497 → 74 MB，五种操作全开 476 → 88 MB。
+   - **更正第 10 条**：多出来的内存不是映射到 CPU 的。进程只映射了 287 MB，`RssFile` 却有 646 MB，所以没映射的 GPU 内存也算在里面（按这两个数推断，没有查内核源码）。
+   - **为什么拿不到 GL 上下文**：Steam 的合成线程要 OpenGL 4.3，zink 在我们的驱动上只报 2.1，因为缺 `VK_EXT_transform_feedback`、`multiViewport`、`shaderClipDistance`、`shaderFloat64` 等。现在用 `MESA_GL_VERSION_OVERRIDE=4.3` 和 `MESA_GLSL_VERSION_OVERRIDE=430` 让它照报 4.3。这只是改了版本号，缺的功能还是缺；会话里所有用 GL 的程序都会受影响。
+   - **真会话**：Steam 日志是 `Loaded GL 4.3`、`mode: OpenGL`，不再写“不支持透明背景”。ICEY 里打开 QAM，左边能看到游戏画面；`xalpha` 读到 overlay 窗口 63.9% 是全透明的像素（之前 0%）。steamwebhelper 稳定在 550–730 MB，可用内存 4.2–5.2 GB，平板没有重启。
+   - **帧率**：Steam 首页约 117 帧/秒（第 10 条里原来的设置多数时候 15–36），QAM 打开时 102–108，ICEY 标题 120。
+   - **没有验证的**：音量 HUD 和通知没有单独看（和 QAM 是同一种窗口）。启动时 `webhelper.txt` 有 22 条 `X Error`（`failed to create glx pixmap for window`），画面上没看出影响，没有细查。
