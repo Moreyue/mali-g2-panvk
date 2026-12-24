@@ -246,7 +246,20 @@ struct panvk_cmd_graphics_state {
       bool vs_patched;
       /* The tessellator's triangles are clockwise, and these should not be. */
       bool flip_front;
+      /* The draw is recorded for what its vertex shader captures, and again for the tiler. */
+      bool capture;
    } poly;
+
+   /* VK_EXT_transform_feedback. The offsets into the buffers advance on the GPU: offsets is
+    * where, four words. */
+   struct {
+      bool active;
+      uint64_t offsets;
+      uint64_t addr[4];
+      uint32_t size[4];
+      /* The result of the query of each stream that is active, two 64-bit words */
+      uint64_t query[4];
+   } xfb;
 #endif
 
 #if PAN_ARCH < 10

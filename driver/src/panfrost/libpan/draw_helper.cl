@@ -952,6 +952,9 @@ panlib_xfb_copy(global struct libpan_xfb_draw *d)
    }
 }
 
+#endif
+
+#if PAN_ARCH >= 6
 /* vkCmdBegin/EndTransformFeedback with counter buffers: load the write offsets from them
  * (load != 0, a missing counter starts at 0) or store the offsets into them. */
 KERNEL(1)

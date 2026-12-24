@@ -1266,10 +1266,11 @@ panvk_per_arch(g2_vt_relay_settle)(struct panvk_cmd_buffer *cmdbuf)
 #endif
 
 /* With a geometry or tessellation shader the vertex shader runs on the compute subqueue, and so
- * does what they write themselves (csf/panvk_poly_draw.h): that has to wait, and be waited for, where
- * the application names the stages of a draw. Only a device that has loaded such a shader pays
- * for it, as for g2_bda_push_widen_dst(). What is not covered: a barrier recorded before the first
- * one was loaded, in a command buffer submitted again after draws with it. */
+ * does what they write themselves, and all of transform feedback (csf/panvk_poly_draw.h): that has
+ * to wait, and be waited for, where the application names the stages of a draw. Only a device that
+ * has loaded such a shader pays for it, as for g2_bda_push_widen_dst(). What is not covered: a
+ * barrier recorded before the first one was loaded, in a command buffer submitted again after draws
+ * with it. */
 static void
 poly_widen_scopes(const struct panvk_cmd_buffer *cmdbuf, struct panvk_sync_scope *src,
                   struct panvk_sync_scope *dst)
@@ -1279,7 +1280,7 @@ poly_widen_scopes(const struct panvk_cmd_buffer *cmdbuf, struct panvk_sync_scope
                                     VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT;
    const VkPipelineStageFlags2 stages =
       VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT |
-      VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | gs;
+      VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT | gs;
    struct panvk_sync_scope *scopes[] = {src, dst};
 
    if (likely(!p_atomic_read(&to_panvk_device(cmdbuf->vk.base.device)->poly_seen)))
@@ -1290,6 +1291,11 @@ poly_widen_scopes(const struct panvk_cmd_buffer *cmdbuf, struct panvk_sync_scope
       if (scopes[i]->stages & gs)
          scopes[i]->stages |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
       scopes[i]->stages |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+      if (scopes[i]->access & (VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT |
+                               VK_ACCESS_2_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT))
+         scopes[i]->access |= VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+      if (scopes[i]->access & VK_ACCESS_2_TRANSFORM_FEEDBACK_COUNTER_READ_BIT_EXT)
+         scopes[i]->access |= VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
    }
 }
 

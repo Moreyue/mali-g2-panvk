@@ -48,9 +48,54 @@ struct poly_gs_info {
    uint8_t topology[64];
 };
 
+/* What transform feedback of a shader has to know before it can write */
+struct poly_xfb_key {
+   /* Streams with vertices, and buffers with outputs */
+   uint8_t streams;
+   uint8_t buffers_written;
+   uint8_t buffer_to_stream[NIR_MAX_XFB_BUFFERS];
+
+   /* Which word of the count buffer has the primitives of a stream, or -1 */
+   int8_t count_index[4];
+   uint16_t stride[NIR_MAX_XFB_BUFFERS];
+
+   /* Bytes of the last vertex that are written */
+   uint16_t output_end[NIR_MAX_XFB_BUFFERS];
+
+   /* Primitives per input primitive, or -1 if they have to be counted */
+   int16_t static_count[POLY_MAX_VERTEX_STREAMS];
+   uint16_t invocations;
+   uint16_t vertices_per_prim;
+};
+
+/* gs_xfb: if not NULL, transform feedback is left out of gs_copy and gets a
+ * compute shader of its own, invoked like the geometry shader. That is NULL if
+ * the shader has no transform feedback.
+ */
 bool poly_nir_lower_gs(struct nir_shader *gs, struct nir_shader **gs_count,
                        struct nir_shader **gs_copy, struct nir_shader **pre_gs,
+                       struct nir_shader **gs_xfb, struct poly_xfb_key *xfb_key,
                        struct poly_gs_info *info);
+
+bool poly_nir_lower_vertex_xfb(struct nir_shader *s, struct poly_xfb_key *key);
+
+void poly_nir_strip_side_effects(struct nir_shader *s);
+
+nir_def *poly_nir_load_geometry_param(struct nir_builder *b, uint32_t offset,
+                                      uint8_t bytes);
+
+void poly_nir_xfb_create_outputs(struct nir_builder *b,
+                                 const nir_xfb_info *xfb, nir_variable **vars);
+
+void poly_nir_xfb_store_output(struct nir_builder *b,
+                               nir_intrinsic_instr *intr, nir_variable **vars);
+
+void poly_nir_xfb_write_vertex(struct nir_builder *b, const nir_xfb_info *xfb,
+                               unsigned stream, nir_variable *const *vars,
+                               nir_def *index);
+
+void poly_nir_xfb_key_buffers(struct poly_xfb_key *key,
+                              const nir_xfb_info *xfb);
 
 bool poly_nir_lower_tcs(struct nir_shader *tcs,
                         bool can_ignore_shader_out_barriers);

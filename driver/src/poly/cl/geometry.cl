@@ -125,6 +125,50 @@ poly_vertex_id_for_tri_adj_class(enum mesa_prim mode, uint prim, uint vert,
    }
 }
 
+/*
+ * The vertex of a draw that is the id'th one to be captured of an instance, all
+ * of whose primitives have nr vertices. Without a geometry shader, adjacent
+ * vertices are not part of the primitive.
+ */
+uint
+poly_xfb_vertex_id(enum mesa_prim mode, uint id, uint nr, bool flatshade_first)
+{
+   switch (mode) {
+   case MESA_PRIM_LINES:
+   case MESA_PRIM_LINE_LOOP:
+   case MESA_PRIM_LINE_STRIP:
+      return poly_vertex_id_for_line_class(mode, id / 2, id % 2, nr / 2);
+
+   case MESA_PRIM_TRIANGLES:
+   case MESA_PRIM_TRIANGLE_STRIP:
+   case MESA_PRIM_TRIANGLE_FAN:
+      return poly_vertex_id_for_tri_class(mode, id / 3, id % 3,
+                                          flatshade_first);
+
+   case MESA_PRIM_LINES_ADJACENCY:
+   case MESA_PRIM_LINE_STRIP_ADJACENCY:
+      return poly_vertex_id_for_line_adj_class(mode, id / 2, 1 + (id % 2));
+
+   case MESA_PRIM_TRIANGLES_ADJACENCY:
+   case MESA_PRIM_TRIANGLE_STRIP_ADJACENCY:
+      return poly_vertex_id_for_tri_adj_class(mode, id / 3, 2 * (id % 3),
+                                              nr / 3, flatshade_first);
+
+   default:
+      return id;
+   }
+}
+
+/* A primitive's vertices are captured in this order: that of a strip's odd
+ * triangles is not the one they were emitted in.
+ */
+uint
+poly_xfb_vertex_in_strip(uint n, uint prim, uint vert, bool flatshade_first)
+{
+   return n == 3 ? poly_map_vertex_in_tri_strip(prim, vert, flatshade_first)
+                 : vert;
+}
+
 uint
 poly_map_to_line_adj(uint id)
 {

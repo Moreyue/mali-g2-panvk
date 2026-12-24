@@ -641,6 +641,9 @@ enum panvk_vs_variant {
 #if PAN_ARCH >= 10
    /* Compute shader that stores its outputs for a tess control or a geometry shader (src/poly) */
    PANVK_VS_VARIANT_SW,
+
+   /* Compute shader that writes its transform feedback, when no such stage follows */
+   PANVK_VS_VARIANT_XFB,
 #endif
 
    PANVK_VS_VARIANTS,
@@ -654,6 +657,9 @@ enum panvk_tes_variant {
    /* The same as a compute shader that stores its outputs for a geometry shader */
    PANVK_TES_VARIANT_SW,
 
+   /* Compute shader that writes its transform feedback, when no geometry shader follows */
+   PANVK_TES_VARIANT_XFB,
+
    PANVK_TES_VARIANTS,
 };
 
@@ -664,9 +670,10 @@ enum panvk_gs_variant {
    /* Main compute shader */
    PANVK_GS_VARIANT_MAIN,
 
-   /* Compute shaders that only transform feedback and queries need */
+   /* Compute shaders of transform feedback: one counts the primitives of every invocation, when
+    * that is not known beforehand, and one writes them. */
    PANVK_GS_VARIANT_COUNT,
-   PANVK_GS_VARIANT_PRE,
+   PANVK_GS_VARIANT_XFB,
 
    PANVK_GS_VARIANTS,
 };
@@ -679,6 +686,8 @@ struct panvk_shader {
 
 #if PAN_ARCH >= 10
    struct poly_gs_info gs_info;
+   /* For panvk_shader_xfb_variant() */
+   struct poly_xfb_key xfb;
 #endif
 
    /* How many of the stage's variants were allocated: the ones past it are not there. */
@@ -714,6 +723,7 @@ static const char *panvk_vs_shader_variant_name[] = {
    [PANVK_VS_VARIANT_HW] = NULL,
 #if PAN_ARCH >= 10
    [PANVK_VS_VARIANT_SW] = "Software",
+   [PANVK_VS_VARIANT_XFB] = "Transform feedback",
 #endif
 };
 
@@ -721,13 +731,14 @@ static const char *panvk_vs_shader_variant_name[] = {
 static const char *panvk_tes_variant_name[] = {
    [PANVK_TES_VARIANT_HW] = NULL,
    [PANVK_TES_VARIANT_SW] = "Software",
+   [PANVK_TES_VARIANT_XFB] = "Transform feedback",
 };
 
 static const char *panvk_gs_variant_name[] = {
    [PANVK_GS_VARIANT_RAST] = "Rasterization",
    [PANVK_GS_VARIANT_MAIN] = "Main",
    [PANVK_GS_VARIANT_COUNT] = "Count",
-   [PANVK_GS_VARIANT_PRE] = "Pre-GS",
+   [PANVK_GS_VARIANT_XFB] = "Transform feedback",
 };
 #endif
 
@@ -789,13 +800,34 @@ static_assert(PANVK_VS_VARIANT_HW == 0 && PANVK_TES_VARIANT_HW == 0 && PANVK_GS_
 static_assert((unsigned)PANVK_VS_VARIANT_SW == (unsigned)PANVK_TES_VARIANT_SW,
               "panvk_shader_sw_variant() is for both");
 
+static_assert((unsigned)PANVK_VS_VARIANT_XFB == (unsigned)PANVK_TES_VARIANT_XFB,
+              "panvk_shader_xfb_variant() is for both");
+
+/* A variant, or NULL when the shader was compiled without it. */
+static inline const struct panvk_shader_variant *
+panvk_shader_opt_variant(const struct panvk_shader *shader, unsigned variant)
+{
+   return shader && shader->num_variants > variant &&
+                panvk_priv_mem_check_alloc(shader->variants[variant].spd)
+             ? &shader->variants[variant] : NULL;
+}
+
 /* The variant of a vertex or tess eval shader that stores its outputs. NULL when no stage follows
  * in its pipeline that reads them. */
 static inline const struct panvk_shader_variant *
 panvk_shader_sw_variant(const struct panvk_shader *shader)
 {
-   return shader && shader->num_variants > PANVK_VS_VARIANT_SW
-             ? &shader->variants[PANVK_VS_VARIANT_SW] : NULL;
+   return panvk_shader_opt_variant(shader, PANVK_VS_VARIANT_SW);
+}
+
+/* The variant of the last stage before the rasterizer that captures its outputs. NULL when there
+ * are none to capture. */
+static inline const struct panvk_shader_variant *
+panvk_shader_xfb_variant(const struct panvk_shader *shader)
+{
+   return panvk_shader_opt_variant(shader, shader && shader->vk.stage == MESA_SHADER_GEOMETRY
+                                              ? (unsigned)PANVK_GS_VARIANT_XFB
+                                              : (unsigned)PANVK_VS_VARIANT_XFB);
 }
 #endif
 

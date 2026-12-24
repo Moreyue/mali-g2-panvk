@@ -6653,10 +6653,14 @@ panvk_cmd_draw_one(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
 static void
 panvk_cmd_draw(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
 {
-   if (unlikely(cmdbuf->state.gfx.poly.last))
+   if (unlikely(cmdbuf->state.gfx.poly.last)) {
       panvk_poly_cmd_draw(cmdbuf, draw);
-   else
-      panvk_cmd_draw_one(cmdbuf, draw);
+      return;
+   }
+
+   if (unlikely(cmdbuf->state.gfx.xfb.active))
+      panvk_poly_capture_draw(cmdbuf, draw);
+   panvk_cmd_draw_one(cmdbuf, draw);
 }
 
 VkResult
@@ -6829,6 +6833,126 @@ panvk_per_arch(CmdDrawIndexedIndirectCount)(VkCommandBuffer commandBuffer,
          panvk_buffer_gpu_ptr(count_buffer, countBufferOffset),
       .indirect.draw_count = maxDrawCount,
       .indirect.stride = stride,
+      .prim = panvk_get_client_prim(cmdbuf),
+   };
+
+   panvk_cmd_draw(cmdbuf, draw);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+panvk_per_arch(CmdBindTransformFeedbackBuffers2EXT)(
+   VkCommandBuffer commandBuffer, uint32_t firstBinding, uint32_t bindingCount,
+   const VkBindTransformFeedbackBuffer2InfoEXT *pBindingInfos)
+{
+   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+
+   for (uint32_t i = 0; i < bindingCount && firstBinding + i < 4; i++) {
+      cmdbuf->state.gfx.xfb.addr[firstBinding + i] = pBindingInfos[i].addressRange.address;
+      cmdbuf->state.gfx.xfb.size[firstBinding + i] =
+         MIN2(pBindingInfos[i].addressRange.size, UINT32_MAX);
+   }
+}
+
+/* The compute subqueue is where transform feedback happens. Before something else of it there: */
+static void
+xfb_before_compute(struct panvk_cmd_buffer *cmdbuf)
+{
+#if PAN_ARCH == 15
+   g2_merge_note(cmdbuf, PANVK_G2_MERGE_QUERY);
+   g2_pm_break(cmdbuf, PANVK_G2_PM_CMD);
+   panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
+#endif
+}
+
+/* Take the offsets from the counter buffers, 0 where there is none, or store them there. */
+static void
+xfb_counters(struct panvk_cmd_buffer *cmdbuf, uint32_t first, uint32_t count,
+             const VkBindTransformFeedbackBuffer2InfoEXT *infos, bool load)
+{
+   uint64_t c[4] = {0};
+
+   for (uint32_t i = 0; infos && i < count && first + i < 4; i++)
+      c[first + i] = infos[i].addressRange.address;
+   if (!load && !(c[0] || c[1] || c[2] || c[3]))
+      return;
+
+   xfb_before_compute(cmdbuf);
+
+   struct panvk_precomp_ctx ctx = panvk_per_arch(precomp_cs)(cmdbuf);
+   const struct panlib_xfb_counters_args args = {
+      .offsets = cmdbuf->state.gfx.xfb.offsets,
+      .c0 = c[0],
+      .c1 = c[1],
+      .c2 = c[2],
+      .c3 = c[3],
+      .load = load,
+   };
+   panlib_xfb_counters_struct(&ctx, panlib_1d(1), PANLIB_BARRIER_CSF_WAIT, args);
+}
+
+VKAPI_ATTR void VKAPI_CALL
+panvk_per_arch(CmdBeginTransformFeedback2EXT)(
+   VkCommandBuffer commandBuffer, uint32_t firstCounterRange, uint32_t counterRangeCount,
+   const VkBindTransformFeedbackBuffer2InfoEXT *pCounterInfos)
+{
+   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+
+   /* Not cleared here: the command buffer may be submitted more than once. */
+   cmdbuf->state.gfx.xfb.offsets = panvk_cmd_alloc_dev_mem(cmdbuf, desc, 16, 16).gpu;
+   if (!cmdbuf->state.gfx.xfb.offsets)
+      return;
+
+   xfb_counters(cmdbuf, firstCounterRange, counterRangeCount, pCounterInfos, true);
+   cmdbuf->state.gfx.xfb.active = true;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+panvk_per_arch(CmdEndTransformFeedback2EXT)(
+   VkCommandBuffer commandBuffer, uint32_t firstCounterRange, uint32_t counterRangeCount,
+   const VkBindTransformFeedbackBuffer2InfoEXT *pCounterInfos)
+{
+   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+
+   if (!cmdbuf->state.gfx.xfb.active)
+      return;
+   xfb_counters(cmdbuf, firstCounterRange, counterRangeCount, pCounterInfos, false);
+   cmdbuf->state.gfx.xfb.active = false;
+}
+
+VKAPI_ATTR void VKAPI_CALL
+panvk_per_arch(CmdDrawIndirectByteCount2EXT)(
+   VkCommandBuffer commandBuffer, uint32_t instanceCount, uint32_t firstInstance,
+   const VkBindTransformFeedbackBuffer2InfoEXT *pCounterInfo, uint32_t counterOffset,
+   uint32_t vertexStride)
+{
+   VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
+
+   if (!instanceCount || !vertexStride)
+      return;
+
+   const uint64_t cmd =
+      panvk_cmd_alloc_dev_mem(cmdbuf, desc, sizeof(VkDrawIndirectCommand), 8).gpu;
+   if (!cmd)
+      return;
+
+   xfb_before_compute(cmdbuf);
+
+   struct panvk_precomp_ctx ctx = panvk_per_arch(precomp_cs)(cmdbuf);
+   const struct panlib_xfb_draw_byte_count_args args = {
+      .out_draw = cmd,
+      .counter = pCounterInfo->addressRange.address,
+      .counter_offset = counterOffset,
+      .stride = vertexStride,
+      .instance_count = instanceCount,
+      .first_instance = firstInstance,
+   };
+   panlib_xfb_draw_byte_count_struct(&ctx, panlib_1d(1), PANLIB_BARRIER_CSF_WAIT, args);
+   poly_compute_to_tiler(cmdbuf);
+
+   struct panvk_draw_info draw = {
+      .indirect.buffer_dev_addr = cmd,
+      .indirect.draw_count = 1,
+      .indirect.stride = sizeof(VkDrawIndirectCommand),
       .prim = panvk_get_client_prim(cmdbuf),
    };
 

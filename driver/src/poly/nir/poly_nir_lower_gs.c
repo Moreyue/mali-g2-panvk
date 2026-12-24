@@ -540,8 +540,8 @@ strip_side_effect(nir_builder *b, nir_intrinsic_instr *intr, void *data)
  * the application's memory. Its clones run any number of times. Call this before
  * they get stores of our own.
  */
-static void
-strip_side_effects(nir_shader *clone)
+void
+poly_nir_strip_side_effects(nir_shader *clone)
 {
    bool progress;
 
@@ -575,7 +575,7 @@ create_geometry_count_shader(nir_shader *gs, struct lower_gs_state *state)
       shader->info.name = "count";
    }
 
-   strip_side_effects(shader);
+   poly_nir_strip_side_effects(shader);
 
    NIR_PASS(_, shader, nir_shader_intrinsics_pass, lower_gs_count_instr,
             nir_metadata_control_flow, state);
@@ -584,6 +584,147 @@ create_geometry_count_shader(nir_shader *gs, struct lower_gs_state *state)
             nir_metadata_control_flow, NULL);
 
    return shader;
+}
+
+struct lower_gs_xfb_state {
+   const nir_xfb_info *xfb;
+
+   /* The outputs as they are now, and as they were at the last two vertices */
+   nir_variable *outputs[3][NUM_TOTAL_VARYING_SLOTS];
+
+   /* Vertices in the strip, and primitives of this invocation, both per stream */
+   nir_variable *id_in_strip[NIR_MAX_XFB_STREAMS];
+   nir_variable *prims[NIR_MAX_XFB_STREAMS];
+
+   /* Primitives of all invocations before this one */
+   nir_def *base[NIR_MAX_XFB_STREAMS];
+};
+
+static void
+emit_xfb_vertex(nir_builder *b, struct lower_gs_xfb_state *state,
+                unsigned stream)
+{
+   const unsigned n = nir_verts_in_output_prim(b->shader);
+   nir_def *id = nir_load_var(b, state->id_in_strip[stream]);
+
+   nir_push_if(b, nir_uge_imm(b, id, n - 1));
+   {
+      nir_def *prims = nir_load_var(b, state->prims[stream]);
+      nir_def *first =
+         nir_imul_imm(b, nir_iadd(b, state->base[stream], prims), n);
+      nir_def *limit =
+         load_geometry_param_offset(b,
+                                    offsetof(struct poly_geometry_params,
+                                             xfb_verts) + (4 * stream), 4);
+
+      nir_push_if(b, nir_ult(b, first, limit));
+      for (unsigned v = 0; v < n; ++v) {
+         nir_def *in_prim = poly_xfb_vertex_in_strip(
+            b, nir_imm_int(b, n), nir_iadd_imm(b, id, -(int)(n - 1)),
+            nir_imm_int(b, v), nir_ine_imm(b, nir_load_provoking_last(b), 2));
+
+         poly_nir_xfb_write_vertex(b, state->xfb, stream,
+                                   state->outputs[n - 1 - v],
+                                   nir_iadd(b, first, in_prim));
+      }
+      nir_pop_if(b, NULL);
+
+      nir_store_var(b, state->prims[stream], nir_iadd_imm(b, prims, 1), 0x1);
+   }
+   nir_pop_if(b, NULL);
+
+   /* Several streams only come with points, so one history does for all. */
+   for (unsigned i = n - 1; i > 0; --i) {
+      for (unsigned slot = 0; slot < NUM_TOTAL_VARYING_SLOTS; ++slot) {
+         if (state->outputs[0][slot])
+            nir_copy_var(b, state->outputs[i][slot], state->outputs[i - 1][slot]);
+      }
+   }
+
+   nir_store_var(b, state->id_in_strip[stream], nir_iadd_imm(b, id, 1), 0x1);
+}
+
+static bool
+lower_gs_xfb_instr(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   struct lower_gs_xfb_state *state = data;
+
+   switch (intr->intrinsic) {
+   case nir_intrinsic_store_output:
+      poly_nir_xfb_store_output(b, intr, state->outputs[0]);
+      return true;
+
+   case nir_intrinsic_emit_vertex: {
+      unsigned stream = nir_intrinsic_stream_id(intr);
+
+      b->cursor = nir_instr_remove(&intr->instr);
+      if (state->base[stream])
+         emit_xfb_vertex(b, state, stream);
+      return true;
+   }
+
+   case nir_intrinsic_end_primitive: {
+      unsigned stream = nir_intrinsic_stream_id(intr);
+
+      b->cursor = nir_instr_remove(&intr->instr);
+      if (state->base[stream] && nir_verts_in_output_prim(b->shader) > 1)
+         nir_store_var(b, state->id_in_strip[stream], nir_imm_int(b, 0), 0x1);
+      return true;
+   }
+
+   default:
+      return false;
+   }
+}
+
+/*
+ * Turn a clone of the geometry shader, taken before its vertices were lowered,
+ * into one that writes each primitive to the transform feedback buffers once its
+ * last vertex is there.
+ */
+static void
+lower_gs_xfb(nir_shader *shader, const struct lower_gs_state *gs_state)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(shader);
+   struct lower_gs_xfb_state state = {.xfb = shader->xfb_info};
+   const glsl_type *T = glsl_uint_type();
+
+   if (shader->info.name)
+      shader->info.name = ralloc_asprintf(shader, "%s_xfb", shader->info.name);
+   else
+      shader->info.name = "xfb";
+
+   poly_nir_strip_side_effects(shader);
+
+   nir_builder b_ = nir_builder_at(nir_before_impl(impl)), *b = &b_;
+   nir_def *unrolled = calc_unrolled_id(b);
+
+   for (unsigned i = 0; i < nir_verts_in_output_prim(shader); ++i)
+      poly_nir_xfb_create_outputs(b, state.xfb, state.outputs[i]);
+
+   u_foreach_bit(buffer, state.xfb->buffers_written) {
+      unsigned stream = state.xfb->buffer_to_stream[buffer];
+
+      if (state.base[stream])
+         continue;
+
+      state.id_in_strip[stream] = nir_local_variable_create(impl, T, NULL);
+      state.prims[stream] = nir_local_variable_create(impl, T, NULL);
+      nir_store_var(b, state.id_in_strip[stream], nir_imm_int(b, 0), 0x1);
+      nir_store_var(b, state.prims[stream], nir_imm_int(b, 0), 0x1);
+      state.base[stream] = poly_previous_xfb_primitives(
+         b, nir_load_geometry_param_buffer_poly(b),
+         nir_imm_int(b, gs_state->static_count[stream]),
+         nir_imm_int(b, gs_state->count_index[stream]),
+         nir_imm_int(b, gs_state->info->count_words),
+         nir_imm_bool(b, gs_state->info->prefix_sum), unrolled);
+   }
+
+   nir_shader_intrinsics_pass(shader, lower_gs_xfb_instr, nir_metadata_none,
+                              &state);
+   NIR_PASS(_, shader, nir_shader_intrinsics_pass, lower_id,
+            nir_metadata_control_flow, NULL);
+   nir_progress(true, impl, nir_metadata_none);
 }
 
 struct lower_gs_rast_state {
@@ -704,7 +845,8 @@ stream_multiplier(const nir_shader *gs)
  * shades each rasterized output vertex in parallel.
  */
 static nir_shader *
-create_gs_rast_shader(const nir_shader *gs, const struct lower_gs_state *state)
+create_gs_rast_shader(const nir_shader *gs, const struct lower_gs_state *state,
+                      bool separate_xfb)
 {
    /* Don't muck up the original shader */
    nir_shader *shader = nir_shader_clone(NULL, gs);
@@ -723,7 +865,7 @@ create_gs_rast_shader(const nir_shader *gs, const struct lower_gs_state *state)
       shader->info.name = "gs rast";
    }
 
-   strip_side_effects(shader);
+   poly_nir_strip_side_effects(shader);
 
    /* Optimize out pointless gl_PointSize outputs. Bizarrely, these occur. */
    if (shader->info.gs.output_primitive != MESA_PRIM_POINTS)
@@ -808,7 +950,7 @@ create_gs_rast_shader(const nir_shader *gs, const struct lower_gs_state *state)
                               nir_metadata_control_flow, &rs);
 
    b->cursor = nir_after_impl(b->impl);
-   if (gs->xfb_info) {
+   if (gs->xfb_info && !separate_xfb) {
       unsigned n_ = mesa_vertices_per_prim(gs->info.gs.output_primitive);
       nir_def *zero = nir_imm_int(b, 0);
       nir_def *strip_length =
@@ -993,18 +1135,6 @@ collect_components(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    *total_count = MAX2(*total_count, count);
    return true;
 }
-
-struct poly_xfb_key {
-   uint8_t streams;
-   uint8_t buffers_written;
-   uint8_t buffer_to_stream[NIR_MAX_XFB_BUFFERS];
-   int8_t count_index[4];
-   uint16_t stride[NIR_MAX_XFB_BUFFERS];
-   uint16_t output_end[NIR_MAX_XFB_BUFFERS];
-   int16_t static_count[POLY_MAX_VERTEX_STREAMS];
-   uint16_t invocations;
-   uint16_t vertices_per_prim;
-};
 
 /*
  * Create the pre-GS shader. This is a small compute 1x1x1 kernel that produces
@@ -1266,7 +1396,8 @@ optimize_static_topology(struct poly_gs_info *info, nir_shader *gs)
 
 bool
 poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
-                  nir_shader **pre_gs, struct poly_gs_info *info)
+                  nir_shader **pre_gs, nir_shader **gs_xfb,
+                  struct poly_xfb_key *xfb_key, struct poly_gs_info *info)
 {
    /* Lower I/O as assumed by the rest of GS lowering */
    if (gs->xfb_info != NULL) {
@@ -1305,6 +1436,10 @@ poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
 
    NIR_PASS(_, gs, nir_shader_intrinsics_pass, lower_gs_inputs,
             nir_metadata_control_flow, NULL);
+
+   nir_shader *xfb_shader = NULL;
+   if (gs_xfb && gs->xfb_info && gs->xfb_info->buffers_written)
+      xfb_shader = nir_shader_clone(NULL, gs);
 
    /* Lower geometry shader writes to contain all of the required counts, so we
     * know where in the various buffers we should write vertices.
@@ -1378,7 +1513,13 @@ poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
    /* Ensure that outputs_written is still accurate after DCE. */
    nir_shader_gather_info(gs, nir_shader_get_entrypoint(gs));
 
-   *gs_copy = create_gs_rast_shader(gs, &gs_state);
+   if (gs_xfb) {
+      if (xfb_shader)
+         lower_gs_xfb(xfb_shader, &gs_state);
+      *gs_xfb = xfb_shader;
+   }
+
+   *gs_copy = create_gs_rast_shader(gs, &gs_state, gs_xfb != NULL);
 
    NIR_PASS(_, gs, nir_shader_intrinsics_pass, lower_id,
             nir_metadata_control_flow, NULL);
@@ -1438,31 +1579,10 @@ poly_nir_lower_gs(nir_shader *gs, nir_shader **gs_count, nir_shader **gs_copy,
       key.static_count[i] = gs_state.static_count[i];
    }
 
-   if (xfb) {
-      key.buffers_written = xfb->buffers_written;
-      for (unsigned i = 0; i < ARRAY_SIZE(key.buffer_to_stream); ++i) {
-         key.buffer_to_stream[i] = xfb->buffer_to_stream[i];
-         key.stride[i] = xfb->buffers[i].stride;
-      }
-
-      /* Any buffer that is written is treated as writing at least 1 byte. If
-       * nothing is actually written, this ensures correctness with XFB queries.
-       * See dEQP-VK.transform_feedback.simple.multiquery_omit_write_3.
-       */
-      u_foreach_bit(b, xfb->buffers_written) {
-         key.output_end[b] = 1;
-      }
-
-      for (unsigned i = 0; i < xfb->output_count; ++i) {
-         nir_xfb_output_info output = xfb->outputs[i];
-         unsigned buffer = xfb->outputs[i].buffer;
-
-         unsigned words_written = util_bitcount(output.component_mask);
-         unsigned bytes_written = words_written * 4;
-         unsigned output_end = output.offset + bytes_written;
-         key.output_end[buffer] = MAX2(key.output_end[buffer], output_end);
-      }
-   }
+   if (xfb)
+      poly_nir_xfb_key_buffers(&key, xfb);
+   if (xfb_key)
+      *xfb_key = key;
 
    /* Create auxiliary programs */
    *pre_gs = create_pre_gs(&key, gs->options);

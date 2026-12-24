@@ -50,6 +50,13 @@ panvk_g2_msrtss(void)
    return PAN_ARCH != 15 || debug_get_bool_option("PANVK_G2_MSRTSS", DETECT_OS_ANDROID);
 }
 
+/* Transform feedback of the CSF architectures (csf/panvk_poly_draw.h), on v15 and not on Android. */
+static bool
+panvk_poly_xfb(void)
+{
+   return PAN_ARCH == 15 && debug_get_bool_option("PANVK_G2_XFB", !DETECT_OS_ANDROID);
+}
+
 void
 panvk_per_arch(get_physical_device_extensions)(
    const struct panvk_physical_device *device,
@@ -251,8 +258,8 @@ panvk_per_arch(get_physical_device_extensions)(
       .EXT_astc_decode_mode = PAN_ARCH >= 7,
       .EXT_texture_compression_astc_hdr = true,
       .EXT_tooling_info = true,
-      /* Captured from the geometry shader emulation (panvk_nir_lower_gs.c), job manager only. */
-      .EXT_transform_feedback = PAN_ARCH < 10,
+      /* Job manager: captured from the geometry shader emulation (panvk_nir_lower_gs.c). */
+      .EXT_transform_feedback = PAN_ARCH < 10 || panvk_poly_xfb(),
       .EXT_vertex_attribute_divisor = true,
       .EXT_vertex_input_dynamic_state = true,
       .EXT_ycbcr_2plane_444_formats = PAN_ARCH >= 10,
@@ -677,9 +684,9 @@ panvk_per_arch(get_physical_device_features)(
       /* VK_EXT_image_view_min_lod */
       .minLod = true,
 
-      /* VK_EXT_transform_feedback: from geometry shaders, stream 0. */
-      .transformFeedback = PAN_ARCH < 10,
-      .geometryStreams = PAN_ARCH < 9,
+      /* VK_EXT_transform_feedback */
+      .transformFeedback = PAN_ARCH < 10 || panvk_poly_xfb(),
+      .geometryStreams = PAN_ARCH < 9 || panvk_poly_xfb(),
 
       /* VK_EXT_primitive_topology_list_restart */
       .primitiveTopologyListRestart = true,
@@ -704,7 +711,9 @@ panvk_per_arch(get_physical_device_features)(
 
       /* VK_KHR_robustness2 */
       .robustBufferAccess2 = PAN_ARCH <= 7 || PAN_ARCH >= 11,
-      .robustImageAccess2 = false,
+      /* Android keeps the features its applications were tested with. */
+      .robustImageAccess2 =
+         PAN_ARCH == 15 && debug_get_bool_option("PANVK_G2_ROBUST_IMAGE2", !DETECT_OS_ANDROID),
       .nullDescriptor = PAN_ARCH <= 7 || PAN_ARCH >= 9,
 
       /* VK_EXT_shader_tile_image */
@@ -1387,16 +1396,16 @@ panvk_per_arch(get_physical_device_properties)(
 
       /* VK_EXT_transform_feedback. The data sizes are the staging record,
        * PANVK_XFB_MAX_RECORD_DWORDS dwords per vertex. */
-      .maxTransformFeedbackStreams = PAN_ARCH < 9 ? 4 : 1,
+      .maxTransformFeedbackStreams = PAN_ARCH < 9 || panvk_poly_xfb() ? 4 : 1,
       .maxTransformFeedbackBuffers = 4,
       .maxTransformFeedbackBufferSize = UINT32_MAX,
       .maxTransformFeedbackStreamDataSize = PANVK_XFB_MAX_RECORD_DWORDS * 4,
       .maxTransformFeedbackBufferDataSize = PANVK_XFB_MAX_RECORD_DWORDS * 4,
       .maxTransformFeedbackBufferDataStride = 2048,
-      .transformFeedbackQueries = false,
+      .transformFeedbackQueries = panvk_poly_xfb(),
       .transformFeedbackStreamsLinesTriangles = false,
       .transformFeedbackRasterizationStreamSelect = false,
-      .transformFeedbackDraw = false,
+      .transformFeedbackDraw = panvk_poly_xfb(),
 
       /* VK_EXT_shader_tile_image */
       .shaderTileImageCoherentReadAccelerated = PAN_ARCH >= 9,

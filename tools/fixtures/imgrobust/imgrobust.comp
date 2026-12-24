@@ -1,0 +1,82 @@
+#version 460
+/* Image accesses in and out of bounds, one coordinate of the table an invocation.
+ * OP 0 load, 1 store, 2 atomic add, 3 texelFetch, 4 size. */
+#extension GL_EXT_shader_image_load_formatted : require
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 1) in;
+layout(constant_id = 0) const uint VAL = 3;
+
+#ifdef UINT
+#define G(x) u##x
+#define V uvec4
+#define RAW(v) (v)
+#else
+#define G(x) x
+#define V vec4
+#define RAW(v) floatBitsToUint(v)
+#endif
+
+#if DIM == 1
+#define T(p) G(p##1D)
+#define C(c) (c).x
+#elif DIM == 2
+#define T(p) G(p##2D)
+#define C(c) (c).xy
+#elif DIM == 3
+#define T(p) G(p##3D)
+#define C(c) (c).xyz
+#elif DIM == 4
+#define T(p) G(p##2DArray)
+#define C(c) (c).xyz
+#elif DIM == 5
+#define T(p) G(p##Buffer)
+#define C(c) (c).x
+#elif DIM == 6
+#define T(p) G(p##2DMS)
+#define C(c) (c).xy
+#elif DIM == 7
+#define T(p) G(p##Cube)
+#define C(c) (c).xyz
+#endif
+
+#if OP == 2
+layout(binding = 0, r32ui) uniform T(image) img;
+#elif OP == 3
+layout(binding = 0) uniform T(texture) img;
+#else
+layout(binding = 0) uniform T(image) img;
+#endif
+layout(binding = 1, std430) writeonly buffer Out { uvec4 o[]; };
+layout(binding = 2, std430) readonly buffer Coords { ivec4 co[]; };
+
+void main()
+{
+   uint i = gl_GlobalInvocationID.x;
+   ivec4 c = co[i];
+#if OP == 0
+   o[i] = RAW(imageLoad(img, C(c)));
+#elif OP == 1
+#ifdef UINT
+   imageStore(img, C(c), uvec4(VAL));
+#else
+   imageStore(img, C(c), vec4(0.0));
+#endif
+   o[i] = uvec4(0);
+#elif OP == 2
+   o[i] = uvec4(imageAtomicAdd(img, C(c), VAL), 0, 0, 0);
+#elif OP == 3
+#if DIM == 5
+   o[i] = RAW(texelFetch(img, C(c)));
+#else
+   o[i] = RAW(texelFetch(img, C(c), c.w));
+#endif
+#else
+#if DIM == 3 || DIM == 4
+   o[i] = uvec4(imageSize(img), 0);
+#elif DIM == 1 || DIM == 5
+   o[i] = uvec4(imageSize(img), 0, 0, 0);
+#else
+   o[i] = uvec4(imageSize(img), 0, 0);
+#endif
+#endif
+}
