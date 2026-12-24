@@ -9,7 +9,7 @@
 # when nothing waits any more, when the system lets the cores clock higher again (then it is decided anew), while the game is not in front, when it exits, on stop, or on the next check after this process
 # was killed. No thread is chosen by its name; a thread the game has placed itself is left alone; the system's clock limits stay
 # as they are.
-# usage: sh bigcore.sh start <package> [clamp, 1-1024, default 1024]
+# usage: sh bigcore.sh start <package> [clamp, 1-1024, default 300: as good as 1024 on Kirby]
 #          waits up to 90 s for the game to start; run it detached (setsid) before starting the game
 #        sh bigcore.sh stop      stop now and give the thread back
 #        sh bigcore.sh check     give back a thread left on the largest cores when this script's process is gone
@@ -115,7 +115,7 @@ watch)
     [ -z "$n" ] || frames; [ -z "$n" ] || echo "frames/s*10 $rate late $late/1000 busy $n wait $waits% there $mine% of core $(now_cap $midcpu)/$(now_cap $bigcpu) best $best $(cat /proc/$game/task/$best/comm 2> /dev/null) |$(for x in $list; do echo " $(cat /proc/$game/task/${x%%:*}/comm 2> /dev/null):${x#*:}"; done | tr '\n' ' ')"
     sleep $EVERY; done ;;
 start)
-  want_pkg=${2:?package}; want_clamp=${3:-1024}
+  want_pkg=${2:?package}; want_clamp=${3:-300}
   # Out of the app's cgroup first, as gpulock.sh does: Android freezes a cached app's cgroup and kills what is in it when the
   # app is stopped.
   echo $$ > /sys/fs/cgroup/cgroup.procs 2> /dev/null
