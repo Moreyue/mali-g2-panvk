@@ -154,7 +154,7 @@ Policy marker: biblioklept
    - **没有绘制的渲染过程会漏掉 resolve**：源图不保存、只做 resolve 时，驱动没有发片元作业，目标图保持原样。现在会发。
    - **vkd3d-proton 自带的测试**（v3.2 编成原生 arm64，在平板上直接跑）：`create_device`、stream output、查询、几何和细分、`multisample_rendering`（以前 4 处失败）、`multisample_resolve`（以前 346 处失败）现在都是 0 失败。exp423c 上跑了 29 个，后来的两版只重跑了和多重采样、建设备有关的 5 个。
    - **还不过的两类**：`pipeline_statistics` 6 处，因为没有 `pipelineStatisticsQuery`；`viewport_index_robustness` DXBC、DXIL 各 25 处，因为 v15 只报告一个视口。
-   - **Bright Memory**：默认启动不再弹“不支持 DX12”，画面正常，DroidDeck 的浮层写 API 是 VKD3D，约 119 帧/秒，停在“正在检测您的电脑是否满足 RTX 运行要求”。不久后它自己退出，没有崩溃转储，内核里没有 GPU 报错。我们没有光线追踪，可能是检测没通过，没有证实。
-   - **平板断线**：第二次启动它之后，平板的 adb 断开，网络也不通。原因待查。
+   - **Bright Memory**：默认启动不再弹“不支持 DX12”，画面正常，DroidDeck 的浮层写 API 是 VKD3D，约 119 帧/秒，停在“正在检测您的电脑是否满足 RTX 运行要求”。不久后它自己退出，没有崩溃转储，内核里没有 GPU 报错。用户查明：这个测试在硬件不支持光线追踪时拒绝运行，所以不是驱动出错，也不能再拿它测 DX12。
+   - **平板断线**：第二次启动它之后，平板的网络断了约两分钟，自己恢复。平板没有重启，内核里没有 GPU 报错，没有查网络为什么断。
    - **DroidDeck 会话两秒就退出**：和驱动无关，换回 exp422 也一样。gamescope 刚启动就认为它的子进程已经结束。在 `droiddeck-env` 里加一行 `DD_HANDOFF=`（关掉它把客户程序交给预开进程的机制）就能正常启动，为什么会坏还没查。
    - **已知没有处理的**：条件渲染期间，准备 transform feedback 的计算不受条件控制；multiview 里不捕获；着色器有 `Xfb` 模式却没有任何输出时查询给 0。
