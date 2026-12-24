@@ -4,7 +4,7 @@
 
 Policy marker: biblioklept
 
-## 1. 现状（2026-12-23）
+## 1. 现状（2026-12-24）
 
 XRing O3 的 Mali-G2-Ultra-NX（Valhall v15）上的 PanVK。只改驱动；伴侣 APP「G2 补帧」是用户同意的例外。
 
@@ -87,7 +87,7 @@ exp414 的验收见 2.70 §56；以前各包的 md5 在 2.70 各节。
 4. 应用升级后重新确认内存导入仍然自动打开（日志里要有 `guest heap imported … 2144 MB`）。0.5.3-beta 上实测过，0.5.8-beta 只看过代码。
 5. **GPU 侧剩余差距**：同频下每三角形多 3.5%–4.5%（2.69 §132），主要在 tiler 迭代器和队列串行化，现在不影响实际帧率。已估价、不做的见第 4 节；逐项计数器对照见存档的交接和 2.69 §68、§74、§85。
 6. 原厂 shader 二进制在 `tools/work/vsnap290`（本地、不进 git），用 `vshader.py` 看；小用例用 `BUFBENCH_DUMP` 加 `mbs.py` 直接对比。
-7. **DroidDeck（2.72）**：显示要用的部分做完了，只在电脑上用假内核验证过，**没有上过平板**。只看显示用 `panvk-mali-g2-droiddeck-exp416-0d38cbb-8fec8f21.zip`；`panvk-mali-g2-droiddeck-exp418-6239dc4-ca56ab3f.zip` 多了 v15 的几何着色器和细分着色器，给 DXVK 游戏用（取代 exp417，那一版的几何着色器有两个已修的错误）。都在同步文件夹的 `drv/`，DroidDeck 的 APK 在 `apk/`。等平板能用时，先看 Steam 界面和一个原生 Vulkan 程序能不能出画面，步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。再看 DXVK 游戏；出问题时先用 `PANVK_G2_TESS=0`、再用 `PANVK_G2_GS=0` 对照。线框、多 viewport、裁剪距离仍由 DroidDeck 的兼容层顶替。
+7. **DroidDeck（2.72 §7）**：已上平板。用 `panvk-mali-g2-droiddeck-exp419-f697cf7-16758b0c.zip`（同步文件夹的 `drv/`，取代 exp416–exp418），Steam 登录界面由我们的两个驱动画出来，显示正常；几何着色器和细分着色器与原厂逐像素对过。平板上的 DroidDeck 已经选好这个包、关掉 Mali 桥。**下一步**：等用户登录 Steam 后试一个 DXVK 游戏，出问题先用 `PANVK_G2_TESS=0`、再用 `PANVK_G2_GS=0` 对照，并先看 `graphics-report.txt` 确认没有走桥。步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。线框、多 viewport、裁剪距离仍由 DroidDeck 的兼容层顶替。
 
 ## 3. 工作约束（用户明确要求）
 

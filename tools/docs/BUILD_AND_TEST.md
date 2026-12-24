@@ -39,7 +39,9 @@ sh tools/wsl-build.sh <标签> --droiddeck
 - 先编 Android 版，再用 [driver/build-linux.sh](../../driver/build-linux.sh) 编 glibc 版，产物里多出 `panvk-mali-g2-droiddeck-*.zip`（整包）和 `panvk-mali-g2-linux-*.zip`。只有整包能用：DroidDeck 要求两半都在，才打开非 Adreno 的那套设置。
 - 第一次用之前在 WSL 里跑一次 `driver/linux/sysroot.sh`，它下载 Ubuntu 24.04 的 arm64 开发包。编出来的库要 glibc 2.38。
 - 电脑上的检查：`tools/fakekbase/check.sh <libvulkan_panfrost.so>`，在 WSL 里跑，要 `qemu-user`、`glslangValidator` 和一份 arm64 的运行库。它能查出创建设备、编管线、录制、呈现的错误，也查几何着色器和细分着色器的各种绘制和三个队列之间的等待（死锁、剩下的令牌）；查不出像素错误，也查不出真内核会拒绝的请求。
-- 在 DroidDeck 里（按它的源码写的，没有实际操作过）：导入整包，在驱动里手动选它，关掉 Venus 和 Mali 桥。0.8.0085 会把 `android/` 那半也用来上屏。屏幕不对时，把显示驱动改回 Auto，再到运行时驱动里单独选回我们的 Linux 驱动。
+- 在 DroidDeck 里（0.8.0085 上走通过），**顺序不能换**：更多 → 组件 → 驱动方式选「配对组合」→ 导入 `.zip` 并选中；最后到「配置」页关掉 Mali 桥接，Venus 也要关。先关桥的话，驱动方式还是 Auto 时它会自己再打开，画面就变成原厂驱动画的。它的文件选择器读同步文件夹需要「所有文件访问权限」；不想给的话，用 root 把包放进它的 `files/linuxfs/tmp/`，从「Linux 系统」里选。
+- 确认用的是我们的驱动：会话目录 `files/logs/<会话>/graphics-report.txt` 里 `path:` 是 `open driver pair (PanVK / RADV)`，`mali bridge setting` 是 `false`。屏幕不对时，把显示驱动改回 Auto 对照。
+- 不装 DroidDeck 也能在真 GPU 上跑 Linux 库：平板的 `/data/local/tmp/mali-g2/lrt/` 里有一份 glibc 运行库和 `present`、`geometry` 两个检查程序，`su -c sh lrt/lx.sh <Linux 版 .so 的绝对路径> present`（脚本是 [lx.sh](../device/lx.sh)）。
 
 ## 伴侣 APP（G2 补帧）
 
@@ -94,6 +96,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 脚本在 [../device/eden/](../device/eden/)，链的写法见 [chain424.sh](../device/chains/chain424.sh)。Eden 没有「所有文件访问」，驱动开关只能用属性。
 - 换驱动：`edeninst.sh <包> <名字>` 只改现用配置里的 `driver_path` 一行；第一次运行时把用户当前的配置和驱动槽备份到 `eden-before`，所以旧备份要先挪走。链开头另存一份现用的 `config.ini`，结束时整份写回，再用 `edenback.sh` 还原驱动槽，核对库的 md5。不要用旧备份覆盖用户的配置。
 - 限速开关是 `config.ini` 的 `use_speed_limit` 和 `use_speed_limit\default` 两行。Eden 的按键只认用户 GameSir 手柄的 vid/pid，用 `edenpad.sh start` 建同样的虚拟手柄。`edenplay.sh`、链里的 `touched.sh` 发现 60 秒内有人碰过屏幕就停。
+- 2026-12-24 用户要求清空间，平板 `SwitchDroid/rom/` 里的四个测试游戏（卡比、LIVE A LIVE、Metal Dogs、《宝可梦》）已删，存档还在；电脑 `D:\Switch\Roms` 有原件，要跑游戏测试先重新传。
 - ROM 只用 Resilio Sync 传：复制进 PC 的 `mali-g2-sync/rom/`，等平板上出现完整文件（不再是 `*.!sync`）并核对 md5，再在平板上移到 `/storage/emulated/0/SwitchDroid/rom/`。VPS 节点的 IgnoreList 排除了 `rom/`，ROM 只经过 PC、QNAP 和平板。平板不在家里的局域网时走 Tailscale，约 0.5–1 MB/s，连接会断，会自己续传。
 - 金手指放 `Android/data/com.miHoYo.Yuanshen.nightly/files/load/<TitleID>/<名字>/cheats/<build ID 前 16 位>.txt`，同一文件里的段会一起加载（按目录开关，没有逐段开关），只放要用的那段。build ID 和版本的对应查 switch-cheats-db 的 `versions/<TitleID>.json`。
 - 《星之卡比 探索发现》（60 帧金手指）：[krun.sh](../device/eden/krun.sh) `<标签> [属性=值...]` 用现装的驱动跑一轮：启动后 45 s 按“继续”，25 s 后站 12 s、四个方向各走 3 s，打印 `averageFPS` 和 GPU 频率，截图放 `sgtotk/krun/`。[kdiag2.sh](../device/eden/kdiag2.sh) 同样进场，开诊断站 30 s，统计行（`recstat`、`irdstat`、`bufwstat`）写进 Eden 外部目录下的文件，再复制到 `sgtotk/krun/<标签>-ev.log`；不设 `trace.file` 时统计走 UDP，收不到。几个驱动比较时同一次里 ABCCBA 轮流跑，每次换驱动用 `edeninst.sh`。[kprof.sh](../device/eden/kprof.sh) `<标签> [线程数] [属性=值...]` 同样进场，量 4 s 内每个线程的 CPU 占比（`<标签>-threads.txt`），再对最忙的几个线程同时跑 6 s `simpleperf`，按库和符号的报告与样本放 `sgtotk/krun/`。
@@ -126,6 +129,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 只改了跨队列等待时，先跑 [vq.sh](../device/chains/vq.sh) `<标签> [属性=值]...`，约 8 分钟：`vulkan_vtdep` 的四种事件方式（0 / 2 / 5 / 6）、合并开和关、push 绑定、Eden 在拷贝前后用的屏障（`VTDEP_COPYBAR=1`）、强制提前着色、8 个进程同时跑。最后是五组负对照（见脚本末尾），指定的用例必须出错，没出错也算进 `bad`。看到 `bad=0 dmesg 0` 再上游戏，收尾仍要跑 `gates.sh`。
 - 合并通道后几何数据特别多的情况：`vulkan_bigtiler <驱动.so> [轮数] [MB]`（`tools/bigtiler-build.sh`），108 个用例，结尾 `BIGTILER_RESULT bad=0`。改了通道合并、tiler heap 或顶点提前着色之后跑。
 - 顶点输入和绘制之间的状态变化：`vulkan_vinput <驱动.so> [程序数=200] [种子=1] [每个程序的绘制数=400]`（`tools/vinput-build.sh`），随机程序，顶点着色器把读到的属性（location 0–31）、push 常量、push 描述符、动态偏移的缓冲算成一个散列画成一个像素，CPU 算出应有的值来比；每次绘制前只改一部分状态，偶尔插入驱动自己的清屏和拷贝。结尾 `VINPUT_RESULT programs=<n> bad=0`。改了描述符表、顶点缓冲、push 常量或 meta 的保存还原之后跑。
+- 几何着色器和细分着色器：`vulkan_gstess <驱动.so> <输出文件> [用例]`（`tools/gstess-build.sh`），我们的 Android 库要带 `PANVK_G2_GS=1 PANVK_G2_TESS=1`；再对原厂跑一次，`vulkan_gstess cmp <a> <b>` 逐像素比。预期只有 `count` 用例不同，那是原厂和它自己的 `multi` 不一致（2.72 §7）。
 - 图层渲染（`gl_Layer`、`gl_ViewportIndex`）：`vulkan_layer <驱动.so> [用例数=50] [种子=1]`（`tools/vulkan_layer-build.sh`），实例化绘制各进一层，2D 数组和 3D 图像都有，CPU 算出每层每个像素；原厂 0 错，exp303 到 exp397 几乎全错（2.70 §52）。
 - 新构建进游戏之前：[seq526.sh](../device/chains/seq526.sh) `<标签>`（约 25 分钟），依次跑 `vulkan_vinput`、`vq.sh`、`fzn.sh`，`BAD=<已知会错的标签>` 先证明 `vulkan_vinput` 抓得到。`fzn.sh` 的对照里 `BARRIER_SKIP=8` 和 `IDVS_EARLY=6` 用这批种子几乎从来不出错，不代表漏检。
 - 换推荐驱动前的一次验收：[seq571.sh](../device/chains/seq571.sh) `<标签> <Eden 里的包名>`。合成测试约 15 分钟（`SYN=0` 跳过），`gates.sh` 约 30 分钟（`GATES=0` 跳过），再装进 Eden，《宝可梦》、LIVE A LIVE、Metal Dogs 压缩开和关各两分钟（`GAMES` 选），最后卡比 `KMIN`（默认 10）分钟；结果在 `sgtotk/seq571.txt`。
