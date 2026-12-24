@@ -157,6 +157,11 @@ panvk_per_arch(dispatch_precomp)(struct panvk_precomp_ctx *ctx,
    cs_next_iter_sb(cmdbuf, PANVK_SUBQUEUE_COMPUTE,
                    cs_scratch_reg_tuple(b, 0, 2));
 
+#if PAN_ARCH == 15
+   const uint32_t cprof =
+      panvk_per_arch(g2_cprof_begin)(cmdbuf, shader, grid.csf.dynamic_count, true);
+#endif
+
    unsigned task_axis = MALI_TASK_AXIS_X;
    unsigned task_increment = 0;
    if (grid.csf.dynamic_count) {
@@ -175,6 +180,10 @@ panvk_per_arch(dispatch_precomp)(struct panvk_precomp_ctx *ctx,
    }
    cs_trace_run_compute(b, tracing_ctx, cs_scratch_reg_tuple(b, 0, 4),
                         task_increment, task_axis, PANVK_PRECOMP_RES_SEL);
+
+#if PAN_ARCH == 15
+   panvk_per_arch(g2_cprof_end)(cmdbuf, cprof);
+#endif
 
    if (barrier & PANLIB_BARRIER_CSF_SYNC)
       panvk_per_arch(cmd_signal_barrier)(cmdbuf, PANVK_CSF_BARRIER_SYNC);

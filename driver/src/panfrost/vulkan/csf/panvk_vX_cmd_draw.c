@@ -575,6 +575,7 @@ panvk_per_arch(device_finish_fsprof)(struct panvk_device *dev)
 DEBUG_GET_ONCE_NUM_OPTION(g2_pass_prof, "PANVK_G2_PASS_PROF", 0)
 #define PPROF_SLOTS 32768
 #define PPROF_DUMP 24576
+#define PPROF_DRAWS 2048
 
 enum { PPROF_FRAG_BEGIN, PPROF_FRAG_END, PPROF_VT_BEGIN, PPROF_VT_END, PPROF_TS_COUNT };
 
@@ -587,7 +588,70 @@ struct g2_pprof {
       uint8_t rts, loads, stores, why;
       uint32_t draws, passes, fmt;
    } info[PPROF_SLOTS];
+   /* PANVK_G2_PASS_PROF=2: the last draws, for g2_pprof_dump_draws(). 3 also makes every draw wait
+    * for the vertex work before it and stores the time and the arguments of the draw before. */
+   struct panvk_priv_bo *draw_bo;
+   uint32_t next_draw;
+   struct {
+      uint32_t slot, hash, bytes, instrs, ls, attribs, flags;
+      struct panvk_draw_info draw;
+   } draw[PPROF_DRAWS];
 };
+
+struct g2_pprof_draw_gpu {
+   uint64_t begin;
+   uint32_t prev[6];
+};
+
+/* With what the arguments of the indirect ones hold now: one line for each draw command. */
+static void
+g2_pprof_dump_draws(const struct g2_pprof *prof)
+{
+   const uint32_t next = p_atomic_read(&prof->next_draw);
+   const struct g2_pprof_draw_gpu *gpu = prof->draw_bo ? prof->draw_bo->addr.host : NULL;
+   char text[8192];
+   int length = 0;
+
+   for (uint32_t i = next - MIN2(next, PPROF_DRAWS / 2); i != next; i++) {
+      __typeof__(prof->draw[0]) d = prof->draw[i % PPROF_DRAWS];
+      uint32_t count = 1, used = 0, max = 0;
+      uint64_t verts = (uint64_t)d.draw.vertex.count * d.draw.instance.count;
+      uint64_t inst = d.draw.instance.count;
+
+      if (d.draw.indirect.buffer_dev_addr) {
+         count = d.draw.indirect.draw_count;
+         if (d.draw.indirect.count_buffer_dev_addr) {
+            uint32_t n = 0;
+            panvk_per_arch(g2_mark_read)(d.draw.indirect.count_buffer_dev_addr, &n, 4);
+            count = MIN2(n, count);
+         }
+         verts = inst = 0;
+         for (uint32_t k = 0; k < MIN2(count, 4096); k++) {
+            uint32_t a[2] = {0};
+            panvk_per_arch(g2_mark_read)(d.draw.indirect.buffer_dev_addr +
+                                            (uint64_t)k * d.draw.indirect.stride, a, 8);
+            verts += (uint64_t)a[0] * a[1];
+            inst += a[1];
+            used += a[0] && a[1];
+            max = MAX2(max, a[0]);
+         }
+      }
+      length += snprintf(text + length, sizeof(text) - length,
+                         " pprofdraw %u %08x b%u i%u ls%u at%u fl%u ix%u prim%u ind%u max%u n%u used%u "
+                         "inst%" PRIu64 " idx%" PRIu64 " big%u t%" PRIu64 " p%ux%u\n",
+                         d.slot, d.hash, d.bytes, d.instrs, d.ls, d.attribs, d.flags, d.draw.index.index_size,
+                         d.draw.prim, d.draw.indirect.buffer_dev_addr != 0, d.draw.indirect.draw_count,
+                         count, used, inst, verts, max,
+                         gpu ? gpu[i % PPROF_DRAWS].begin : 0,
+                         gpu ? gpu[i % PPROF_DRAWS].prev[0] : 0,
+                         gpu ? gpu[i % PPROF_DRAWS].prev[1] : 0);
+      if (length > (int)sizeof(text) - 256) {
+         panvk_g2_trace_block(text, length);
+         length = 0;
+      }
+   }
+   panvk_g2_trace_block(text, length);
+}
 
 static void
 g2_pprof_wait(uint64_t from_ns, uint64_t to_ns, int ret)
@@ -610,6 +674,9 @@ panvk_per_arch(device_init_pprof)(struct panvk_device *dev)
       vk_free(&dev->vk.alloc, prof);
       return;
    }
+   if (debug_get_option_g2_pass_prof() == 3)
+      panvk_priv_bo_create(dev, PPROF_DRAWS * sizeof(struct g2_pprof_draw_gpu), 0,
+                           VK_SYSTEM_ALLOCATION_SCOPE_DEVICE, &prof->draw_bo);
    prof->last_ns = os_time_get_nano();
    dev->g2_pprof = prof;
    panvk_g2_cpu_marks = true;
@@ -622,6 +689,7 @@ panvk_per_arch(device_finish_pprof)(struct panvk_device *dev)
    if (!dev->g2_pprof)
       return;
    panvk_priv_bo_unref(dev->g2_pprof->bo);
+   panvk_priv_bo_unref(dev->g2_pprof->draw_bo);
    vk_free(&dev->vk.alloc, dev->g2_pprof);
    dev->g2_pprof = NULL;
 }
@@ -663,6 +731,8 @@ panvk_per_arch(g2_pprof_dump)(const struct panvk_device *dev)
       }
    }
    panvk_g2_trace_block(text, length);
+   if (debug_get_option_g2_pass_prof() >= 2)
+      g2_pprof_dump_draws(prof);
    panvk_g2_cpu_mark_dump();
 }
 
@@ -697,6 +767,44 @@ g2_pprof_stamp(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b, unsigned w
    cs_move64_to(b, addr, prof->bo->addr.dev +
                             (g2_pprof_slot(cmdbuf) * PPROF_TS_COUNT + what) * sizeof(uint64_t));
    cs_store_state(b, addr, 0, MALI_CS_STATE_TIMESTAMP, async);
+}
+
+/* PANVK_G2_PASS_PROF=2 and 3. Flags: 1 stores memory, 2 stores a position only, 4 the shaded varyings
+ * come with the vertices. */
+static void
+g2_pprof_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader_variant *vs,
+              const struct panvk_draw_info *draw)
+{
+   const struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   struct g2_pprof *prof = dev->g2_pprof;
+   if (likely(!prof) || debug_get_option_g2_pass_prof() < 2)
+      return;
+
+   const uint32_t i = (p_atomic_inc_return(&prof->next_draw) - 1) % PPROF_DRAWS;
+   __typeof__(prof->draw[0]) *d = &prof->draw[i];
+   d->slot = g2_pprof_slot(cmdbuf);
+   d->hash = vs->bin_ptr ? _mesa_hash_data(vs->bin_ptr, vs->bin_size) : 0;
+   d->bytes = vs->bin_size;
+   d->instrs = vs->info.stats.valhall.instrs;
+   d->ls = (uint32_t)vs->info.stats.valhall.ls;
+   d->attribs = util_bitcount(cmdbuf->vk.dynamic_graphics_state.vi->attributes_valid);
+   d->flags = vs->info.writes_global | (cmdbuf->state.gfx.fs.shader == NULL) << 1 |
+              cmdbuf->state.g2_idvs_early << 2;
+   d->draw = *draw;
+
+   if (prof->draw_bo) {
+      struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER);
+      struct cs_index addr = cs_scratch_reg64(b, CS_REG_SCRATCH_COUNT - 2);
+
+      cs_wait_slots(b, dev->csf.sb.all_iters_mask);
+      cs_move64_to(b, addr, prof->draw_bo->addr.dev + i * sizeof(struct g2_pprof_draw_gpu));
+      cs_store(b, cs_sr_reg_tuple(b, IDVS, INDEX_COUNT, 5), addr, BITFIELD_MASK(5),
+               offsetof(struct g2_pprof_draw_gpu, prev));
+      cs_flush_stores(b);
+      struct cs_async_op now = cs_now();
+      now.signal_slot = SB_ID(DEFERRED_SYNC);
+      cs_store_state(b, addr, 0, MALI_CS_STATE_TIMESTAMP, now);
+   }
 }
 
 /* The fragment job of the slot is recorded. */
@@ -3639,6 +3747,21 @@ g2_promo_reuse(struct panvk_cmd_buffer *cmdbuf, unsigned stage,
 }
 #endif
 
+#if PAN_ARCH == 15
+/* PANVK_G2_IND_FAU: the vertex shader of a multi-draw indirect reads the first vertex or the base
+ * instance from its FAU, so every draw needs one of its own. 0 (Android): the CPU writes, and the
+ * command stream fills in the promoted constants of, one for each of maxDrawCount draws, which
+ * GPU-driven renderers set to thousands and then draw a few dozen. 1: the CPU writes one, and the
+ * loop over the draws copies it for each draw there is; see g2_indirect_fau_copy(). */
+DEBUG_GET_ONCE_BOOL_OPTION(g2_ind_fau, "PANVK_G2_IND_FAU", !DETECT_OS_ANDROID)
+
+static bool
+g2_indirect_fau(const struct panvk_draw_info *draw)
+{
+   return draw->indirect.draw_count > 1 && debug_get_option_g2_ind_fau();
+}
+#endif
+
 static VkResult
 prepare_push_uniforms(struct panvk_cmd_buffer *cmdbuf,
                       const struct panvk_draw_info *draw,
@@ -3658,6 +3781,10 @@ prepare_push_uniforms(struct panvk_cmd_buffer *cmdbuf,
       if (shader_uses_sysval(vs, graphics, vs.first_vertex) ||
           shader_uses_sysval(vs, graphics, vs.base_instance))
          vs_repeat_count = draw->indirect.draw_count;
+#if PAN_ARCH == 15
+      if (g2_indirect_fau(draw))
+         vs_repeat_count = 1;
+#endif
    }
 
    if (gfx_state_dirty(cmdbuf, VS_PUSH_UNIFORMS) ||
@@ -5536,6 +5663,64 @@ patch_vs_attribs(struct panvk_cmd_buffer *cmdbuf,
    }
 }
 
+#if PAN_ARCH == 15
+/* The scratch registers launch_indirect_draw() leaves free. */
+#define G2_IND_FAU_REG   18
+#define G2_IND_FAU_WORDS 32
+
+/* Words [first, first + count) of the FAU at addr. */
+static void
+g2_indirect_fau_ls(struct cs_builder *b, struct cs_index addr, unsigned first, unsigned count,
+                   bool load)
+{
+   for (unsigned i = 0; i < count; i += CS_MAX_REG_TUPLE_SIZE) {
+      const unsigned n = MIN2(count - i, CS_MAX_REG_TUPLE_SIZE);
+      struct cs_index regs = cs_scratch_reg_tuple(b, G2_IND_FAU_REG + i, n);
+
+      if (load)
+         cs_load_to(b, regs, addr, BITFIELD_MASK(n), (first + i) * 4);
+      else
+         cs_store(b, regs, addr, BITFIELD_MASK(n), (first + i) * 4);
+   }
+}
+
+/* The FAU of the next draw: the one the CPU wrote, with the first vertex and the base instance
+ * that were just loaded. One that fits stays in the registers from the first draw on. */
+static void
+g2_indirect_fau_copy(struct cs_builder *b, const struct panvk_shader_variant *vs,
+                     struct cs_index src, struct cs_index dst)
+{
+   const unsigned words = vs->fau.total_count * 2;
+   const struct {
+      bool used;
+      unsigned word;
+      struct cs_index value;
+   } sysvals[] = {
+      {shader_uses_sysval(vs, graphics, vs.first_vertex),
+       shader_remapped_sysval_offset(vs, sysval_offset(graphics, vs.first_vertex)) / 4,
+       cs_sr_reg32(b, IDVS, VERTEX_OFFSET)},
+      {shader_uses_sysval(vs, graphics, vs.base_instance),
+       shader_remapped_sysval_offset(vs, sysval_offset(graphics, vs.base_instance)) / 4,
+       cs_sr_reg32(b, IDVS, INSTANCE_OFFSET)},
+   };
+
+   for (unsigned first = 0; first < words; first += G2_IND_FAU_WORDS) {
+      const unsigned count = MIN2(words - first, G2_IND_FAU_WORDS);
+
+      if (words > G2_IND_FAU_WORDS)
+         g2_indirect_fau_ls(b, src, first, count, true);
+      for (unsigned i = 0; i < ARRAY_SIZE(sysvals); i++) {
+         if (sysvals[i].used && sysvals[i].word >= first && sysvals[i].word < first + count)
+            cs_move_reg32(b, cs_scratch_reg32(b, G2_IND_FAU_REG + sysvals[i].word - first),
+                          sysvals[i].value);
+      }
+      g2_indirect_fau_ls(b, dst, first, count, false);
+      /* The next loads and the next draw write these registers. */
+      cs_flush_stores(b);
+   }
+}
+#endif
+
 static void
 launch_indirect_draw(struct panvk_cmd_buffer *cmdbuf,
                      const struct panvk_draw_info *draw)
@@ -5596,6 +5781,30 @@ launch_indirect_draw(struct panvk_cmd_buffer *cmdbuf,
    if (patch_faus)
       cs_move64_to(b, vs_fau_addr, cmdbuf->state.gfx.vs.push_uniforms);
 
+#if PAN_ARCH == 15
+   /* Not needed after the loads of the draw count. */
+   struct cs_index fau_src = cs_scratch_reg64(b, 12);
+   const bool copy_faus = patch_faus && g2_indirect_fau(draw);
+   if (copy_faus) {
+      const uint64_t faus =
+         panvk_cmd_alloc_dev_mem(cmdbuf, desc,
+                                 (uint64_t)vs_fau_count * sizeof(uint64_t) *
+                                    draw->indirect.draw_count,
+                                 sizeof(uint64_t)).gpu;
+      if (!faus)
+         return;
+
+      cs_move64_to(b, fau_src, cmdbuf->state.gfx.vs.push_uniforms);
+      cs_move64_to(b, vs_fau_addr, faus);
+      cs_update_vt_ctx(b)
+         cs_move64_to(b, cs_sr_reg64(b, IDVS, VERTEX_FAU), faus | ((uint64_t)vs_fau_count << 56));
+      if (vs_fau_count * 2 <= G2_IND_FAU_WORDS) {
+         g2_indirect_fau_ls(b, fau_src, 0, vs_fau_count * 2, true);
+         cs_flush_loads(b);
+      }
+   }
+#endif
+
    cs_move64_to(b, draw_params_addr, draw->indirect.buffer_dev_addr);
    cs_move32_to(b, draw_id, 0);
 
@@ -5610,6 +5819,11 @@ launch_indirect_draw(struct panvk_cmd_buffer *cmdbuf,
                     draw_params_addr, reg_mask, 0);
       }
 
+#if PAN_ARCH == 15
+      if (copy_faus) {
+         g2_indirect_fau_copy(b, vs, fau_src, vs_fau_addr);
+      } else
+#endif
       if (patch_faus) {
          if (shader_uses_sysval(vs, graphics, vs.first_vertex)) {
             cs_store32(b, cs_sr_reg32(b, IDVS, VERTEX_OFFSET), vs_fau_addr,
@@ -6545,6 +6759,7 @@ panvk_cmd_draw_one(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
 
       panvk_g2_rec_stat(PANVK_G2_REC_DRAW);
       cmdbuf->state.g2_pprof.draws++;
+      g2_pprof_draw(cmdbuf, vs, &draw);
       if (fs_var && fs_var->info.fs.g2_no_atest) {
          panvk_g2_rec_stat(PANVK_G2_REC_NOATEST);
          if (cmdbuf->vk.dynamic_graphics_state.ms.alpha_to_coverage_enable)

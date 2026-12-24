@@ -3,6 +3,7 @@
  * table from the draw before too long, or fills in too little of it, gets a pixel wrong.
  *
  * usage: vulkan_vinput <driver.so> [programs=200] [seed=1] [draws=400]
+ * VINPUT_COUNT=1: the indirect draws take their number from a buffer, with a maxDrawCount up to 300 above it.
  * One pixel (R32_UINT, 512x512) per vertex and instance. The CPU works out what each one has to be.
  * Prints the first wrong pixels of a program and VINPUT_RESULT programs=<n> bad=<n>.
  */
@@ -29,7 +30,7 @@
    F(vkCreatePipelineLayout) F(vkCreateDescriptorSetLayout) F(vkCreateDescriptorPool) F(vkAllocateDescriptorSets) \
    F(vkUpdateDescriptorSets) F(vkCmdBindDescriptorSets) F(vkCmdBindPipeline) F(vkCmdBindVertexBuffers2) \
    F(vkCmdBindVertexBuffers) F(vkCmdBindIndexBuffer) F(vkCmdDraw) F(vkCmdDrawIndexed) F(vkCmdDrawIndirect) \
-   F(vkCmdDrawIndexedIndirect) F(vkCmdPushConstants) F(vkCmdPushDescriptorSetKHR) F(vkCmdClearAttachments) \
+   F(vkCmdDrawIndexedIndirect) F(vkCmdDrawIndirectCount) F(vkCmdDrawIndexedIndirectCount) F(vkCmdPushConstants) F(vkCmdPushDescriptorSetKHR) F(vkCmdClearAttachments) \
    F(vkCmdSetViewport) F(vkCmdSetScissor) F(vkCmdSetVertexInputEXT)
 #define F(n) static PFN_##n n;
 FUNCS(F)
@@ -60,6 +61,7 @@ static const struct { const uint32_t *code; size_t size; uint32_t attrs, words; 
    S(v5, 0xffu, 0, true, false),
    S(v6, 0, B(3) | B(29), true, false),
    S(v7, B(2) | B(9), B(0), false, false),
+   S(v8, 0, 0x7fffffffu, true, true),
 };
 #define SHADERS (sizeof(shaders) / sizeof(shaders[0]))
 
@@ -170,7 +172,9 @@ int main(int argc, char **argv)
    uint32_t ne = 1;
    if (divisors) exts[ne++] = VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME;
    if (dynamic_input) exts[ne++] = VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME;
-   VkPhysicalDeviceVulkan13Features want13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .dynamicRendering = VK_TRUE};
+   const bool counted = multi && getenv("VINPUT_COUNT");
+   VkPhysicalDeviceVulkan12Features want12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .drawIndirectCount = counted};
+   VkPhysicalDeviceVulkan13Features want13 = {.pNext = &want12, .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .dynamicRendering = VK_TRUE};
    divf.pNext = &want13;
    vif.pNext = divisors ? (void *)&divf : (void *)&want13;
    VkPhysicalDeviceFeatures2 want = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
@@ -403,7 +407,11 @@ int main(int argc, char **argv)
                if (indexed) { a[3] = 0; a[4] = sub[s].first_instance; } else a[3] = sub[s].first_instance;
                arg_at += 5;
             }
-            if (indexed) vkCmdDrawIndexedIndirect(cmd, args, 4 * at, subs, 20);
+            const uint32_t most = counted ? subs + rnd(300) : 0;
+            if (counted) arg_map[arg_at++] = subs;
+            if (counted && indexed) vkCmdDrawIndexedIndirectCount(cmd, args, 4 * at, args, 4 * (arg_at - 1), most, 20);
+            else if (counted) vkCmdDrawIndirectCount(cmd, args, 4 * at, args, 4 * (arg_at - 1), most, 20);
+            else if (indexed) vkCmdDrawIndexedIndirect(cmd, args, 4 * at, subs, 20);
             else vkCmdDrawIndirect(cmd, args, 4 * at, subs, 20);
          } else if (indexed) vkCmdDrawIndexed(cmd, sub[0].vertices, sub[0].instances, sub[0].first_vertex, 0, sub[0].first_instance);
          else vkCmdDraw(cmd, sub[0].vertices, sub[0].instances, sub[0].first_vertex, sub[0].first_instance);

@@ -2618,7 +2618,7 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
    shader->info.uses_global = g2_global;
    shader->info.writes_buffers = g2_wbuf;
    /* PANVK_G2_MARK, see panvk_vX_cmd_dispatch.c. */
-   if (PAN_ARCH == 15 && dev->g2_mark && nir->info.stage == MESA_SHADER_COMPUTE)
+   if (PAN_ARCH == 15 && (dev->g2_mark || dev->g2_cprof) && nir->info.stage == MESA_SHADER_COMPUTE)
       mesa_logi("panvk mark: compiled %08x (%u bytes) from %02x%02x%02x%02x",
                 _mesa_hash_data(binary.data, binary.size), (unsigned)binary.size,
                 nir->info.source_blake3[0], nir->info.source_blake3[1],

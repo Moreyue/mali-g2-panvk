@@ -67,9 +67,145 @@ struct panvk_g2_mark {
 DEBUG_GET_ONCE_BOOL_OPTION(g2_mark, "PANVK_G2_MARK", false)
 DEBUG_GET_ONCE_OPTION(g2_skip_cs, "PANVK_G2_SKIP_CS", NULL)
 
+/* The compute side of PANVK_G2_PASS_PROF: GPU timestamps around every dispatch and the number of
+ * workgroups it ran, in a ring. Nothing waits for them. Every five seconds the finished ones go to
+ * the trace file (`pprofcs` lines) for tools/analysis/pprofcs.py. */
+#define CPROF_SLOTS 32768
+
+struct g2_cprof_gpu {
+   uint64_t begin, end;
+   uint32_t wg[4];
+};
+
+struct panvk_g2_cprof {
+   struct panvk_priv_bo *bo;
+   uint32_t next, dumped;
+   int64_t last_ns;
+   struct {
+      uint32_t hash, size;
+      uint16_t local[3];
+      bool indirect, precomp;
+   } info[CPROF_SLOTS];
+};
+
+static void
+g2_cprof_init(struct panvk_device *dev)
+{
+   if (!debug_get_num_option("PANVK_G2_PASS_PROF", 0) || !panvk_g2_diagnostics)
+      return;
+
+   struct panvk_g2_cprof *p = calloc(1, sizeof(*p));
+   if (!p)
+      return;
+   if (panvk_priv_bo_create(dev, CPROF_SLOTS * sizeof(struct g2_cprof_gpu), 0,
+                            VK_SYSTEM_ALLOCATION_SCOPE_DEVICE, &p->bo) != VK_SUCCESS) {
+      free(p);
+      return;
+   }
+   p->last_ns = os_time_get_nano();
+   dev->g2_cprof = p;
+}
+
+static void
+g2_cprof_finish(struct panvk_device *dev)
+{
+   if (!dev->g2_cprof)
+      return;
+   panvk_priv_bo_unref(dev->g2_cprof->bo);
+   free(dev->g2_cprof);
+   dev->g2_cprof = NULL;
+}
+
+void
+panvk_per_arch(g2_cprof_dump)(struct panvk_device *dev)
+{
+   struct panvk_g2_cprof *p = dev->g2_cprof;
+   const int64_t now = os_time_get_nano();
+   const int64_t last = p ? p_atomic_read(&p->last_ns) : 0;
+
+   if (!p || now - last < 5000000000ll || p_atomic_cmpxchg(&p->last_ns, last, now) != last)
+      return;
+   /* The newest ones may not have run yet. */
+   const uint32_t next = p_atomic_read(&p->next);
+   if (next < 2048)
+      return;
+   const uint32_t end = next - 1024;
+   const uint32_t begin = end - MIN2(end - MIN2(p->dumped, end), CPROF_SLOTS - 8192);
+   const struct g2_cprof_gpu *gpu = p->bo->addr.host;
+   char text[8192];
+   int length = 0;
+
+   p->dumped = end;
+   panvk_g2_trace("pprofcs begin freq=%" PRIu64, dev->kmod.dev->props.timestamp_frequency);
+   for (uint32_t i = begin; i != end; i++) {
+      const struct g2_cprof_gpu *g = &gpu[i % CPROF_SLOTS];
+      __typeof__(p->info[0]) in = p->info[i % CPROF_SLOTS];
+
+      length += snprintf(text + length, sizeof(text) - length,
+                         " pprofcs %u %08x %u %ux%ux%u %ux%ux%u %s%s %" PRIu64 " %" PRIu64 "\n", i,
+                         in.hash, in.size, in.local[0], in.local[1], in.local[2], g->wg[0],
+                         g->wg[1], g->wg[2], in.precomp ? "p" : "s", in.indirect ? "i" : "d",
+                         g->begin, g->end);
+      if (length > (int)sizeof(text) - 256) {
+         panvk_g2_trace_block(text, length);
+         length = 0;
+      }
+   }
+   panvk_g2_trace_block(text, length);
+}
+
+/* Before the dispatch, after its registers and its scoreboard slot are set. Returns the slot. */
+uint32_t
+panvk_per_arch(g2_cprof_begin)(struct panvk_cmd_buffer *cmdbuf,
+                               const struct panvk_shader_variant *cs, bool indirect, bool precomp)
+{
+   struct panvk_g2_cprof *p = to_panvk_device(cmdbuf->vk.base.device)->g2_cprof;
+
+   if (likely(!p))
+      return 0;
+
+   const uint32_t s = (p_atomic_inc_return(&p->next) - 1) % CPROF_SLOTS;
+   memset((struct g2_cprof_gpu *)p->bo->addr.host + s, 0, sizeof(struct g2_cprof_gpu));
+   p->info[s].hash = cs->bin_ptr ? _mesa_hash_data(cs->bin_ptr, cs->bin_size) : 0;
+   p->info[s].size = cs->bin_size;
+   p->info[s].local[0] = cs->cs.local_size.x;
+   p->info[s].local[1] = cs->cs.local_size.y;
+   p->info[s].local[2] = cs->cs.local_size.z;
+   p->info[s].indirect = indirect;
+   p->info[s].precomp = precomp;
+
+   struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
+   struct cs_index addr = cs_scratch_reg64(b, CS_REG_SCRATCH_COUNT - 2);
+   struct cs_async_op now = cs_now();
+
+   now.signal_slot = SB_ID(DEFERRED_SYNC);
+   cs_move64_to(b, addr, p->bo->addr.dev + s * sizeof(struct g2_cprof_gpu));
+   cs_store(b, cs_sr_reg_tuple(b, COMPUTE, JOB_SIZE_X, 3), addr, BITFIELD_MASK(3),
+            offsetof(struct g2_cprof_gpu, wg));
+   cs_flush_stores(b);
+   cs_store_state(b, addr, offsetof(struct g2_cprof_gpu, begin), MALI_CS_STATE_TIMESTAMP, now);
+   return s + 1;
+}
+
+void
+panvk_per_arch(g2_cprof_end)(struct panvk_cmd_buffer *cmdbuf, uint32_t slot)
+{
+   if (likely(!slot))
+      return;
+
+   const struct panvk_g2_cprof *p = to_panvk_device(cmdbuf->vk.base.device)->g2_cprof;
+   struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
+   struct cs_index addr = cs_scratch_reg64(b, CS_REG_SCRATCH_COUNT - 2);
+
+   cs_move64_to(b, addr, p->bo->addr.dev + (slot - 1) * sizeof(struct g2_cprof_gpu));
+   cs_store_state(b, addr, offsetof(struct g2_cprof_gpu, end), MALI_CS_STATE_TIMESTAMP,
+                  cs_defer_indirect());
+}
+
 void
 panvk_per_arch(g2_mark_init)(struct panvk_device *dev)
 {
+   g2_cprof_init(dev);
    if (!debug_get_option_g2_mark())
       return;
 
@@ -89,6 +225,7 @@ panvk_per_arch(g2_mark_init)(struct panvk_device *dev)
 void
 panvk_per_arch(g2_mark_finish)(struct panvk_device *dev)
 {
+   g2_cprof_finish(dev);
    if (!dev->g2_mark)
       return;
    panvk_priv_bo_unref(dev->g2_mark->bo);
@@ -97,8 +234,8 @@ panvk_per_arch(g2_mark_finish)(struct panvk_device *dev)
 }
 
 /* The CPU has most GPU memory at the same address; the kernel tells what is not mapped. */
-static bool
-g2_mark_read(uint64_t va, void *out, size_t size)
+bool
+panvk_per_arch(g2_mark_read)(uint64_t va, void *out, size_t size)
 {
    int fd[2];
    if (pipe(fd))
@@ -127,7 +264,7 @@ g2_mark_buffers(const struct g2_mark_entry *e)
       if (buf.type != MALI_DESCRIPTOR_TYPE_BUFFER || !buf.address || !buf.size)
          continue;
       const size_t size = MIN2(buf.size & ~3u, 1u << 20);
-      const bool ok = g2_mark_read(buf.address, data, size);
+      const bool ok = panvk_per_arch(g2_mark_read)(buf.address, data, size);
       mesa_loge("panvk mark:      desc %u: %" PRIx64 " size %u%s: %x %x %x %x %x %x %x %x", i,
                 (uint64_t)buf.address, (unsigned)buf.size, ok ? "" : " (not readable)",
                 ok ? data[0] : 0, ok && size > 4 ? data[1] : 0, ok && size > 8 ? data[2] : 0,
@@ -619,6 +756,10 @@ panvk_per_arch(cmd_dispatch_shader)(
    cs_next_iter_sb(cmdbuf, PANVK_SUBQUEUE_COMPUTE,
                    cs_scratch_reg_tuple(b, 0, 2));
 
+#if PAN_ARCH == 15
+   const uint32_t cprof = panvk_per_arch(g2_cprof_begin)(cmdbuf, cs, indirect, false);
+#endif
+
    panvk_cond_render(cmdbuf, b)
    {
       if (indirect) {
@@ -644,6 +785,10 @@ panvk_per_arch(cmd_dispatch_shader)(
                               PANVK_COMPUTE_RES_SEL);
       }
    }
+
+#if PAN_ARCH == 15
+   panvk_per_arch(g2_cprof_end)(cmdbuf, cprof);
+#endif
 
    if (info->barrier != PANVK_CSF_BARRIER_NONE)
       panvk_per_arch(cmd_signal_barrier)(cmdbuf, info->barrier);

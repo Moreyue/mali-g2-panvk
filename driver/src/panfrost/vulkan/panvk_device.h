@@ -264,6 +264,7 @@ struct panvk_device {
 
    /* PANVK_G2_MARK, see panvk_vX_cmd_dispatch.c. */
    struct panvk_g2_mark *g2_mark;
+   struct panvk_g2_cprof *g2_cprof;
 
    union {
       struct {

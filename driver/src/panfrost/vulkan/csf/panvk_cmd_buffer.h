@@ -1118,6 +1118,13 @@ unsigned panvk_per_arch(g2_ird_mode)(void);
 void panvk_per_arch(g2_inv_now)(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue);
 /* PANVK_G2_MARK, see panvk_vX_cmd_dispatch.c. */
 void panvk_per_arch(g2_mark_report)(struct panvk_device *dev);
+bool panvk_per_arch(g2_mark_read)(uint64_t va, void *out, size_t size);
+/* PANVK_G2_PASS_PROF, the dispatches. */
+void panvk_per_arch(g2_cprof_dump)(struct panvk_device *dev);
+uint32_t panvk_per_arch(g2_cprof_begin)(struct panvk_cmd_buffer *cmdbuf,
+                                        const struct panvk_shader_variant *cs, bool indirect,
+                                        bool precomp);
+void panvk_per_arch(g2_cprof_end)(struct panvk_cmd_buffer *cmdbuf, uint32_t slot);
 void panvk_per_arch(g2_mark_dispatch)(struct panvk_cmd_buffer *cmdbuf,
                                       const struct panvk_shader_variant *cs,
                                       uint64_t indirect_va, bool indirect, bool precomp);

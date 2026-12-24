@@ -16,6 +16,7 @@ g v4 vinput.vert "X(5) X(15) X(16) X(30)" "W(6) W(7) W(12)" -DUBO -DDYN
 g v5 vinput.vert "X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)" "" -DUBO
 g v6 vinput.vert "" "W(3) W(29)" -DUBO
 g v7 vinput.vert "X(2) X(9)" "W(0)"
+g v8 vinput.vert "" "$(for i in $(seq 0 30); do printf 'W(%d) ' $i; done)" -DUBO -DDYN
 I="-Ireferences/malibridge/third_party/Vulkan-Headers-1.4.341/include -I../driver/include -I../driver/include/android_stub"
 /opt/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang -std=c11 -Wall -Wextra -Werror -O2 $I \
   vulkan_vinput.c -o build/bin/vulkan_vinput -ldl

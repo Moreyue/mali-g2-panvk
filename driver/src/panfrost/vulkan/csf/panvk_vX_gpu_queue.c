@@ -2331,8 +2331,10 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
          panvk_g2_cpu_mark('S', enter_ns, exit_ns, (g2_blocked_ns + g2_extwait_ns) / 1000);
       }
 #if PAN_ARCH == 15
-      if (stats)
+      if (stats) {
          panvk_per_arch(g2_pprof_dump)(to_panvk_device(vk_queue->base.device));
+         panvk_per_arch(g2_cprof_dump)(to_panvk_device(vk_queue->base.device));
+      }
 #endif
       if (PAN_ARCH == 15 && result != VK_SUCCESS)
          panvk_g2_trace("submit failed result=%d", result);
