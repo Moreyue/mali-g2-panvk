@@ -2983,7 +2983,12 @@ wsi_common_queue_present(const struct wsi_device *wsi,
 #endif
       }
 
-      if (swapchain->sw) {
+      /* Neither the kernel nor the driver can attach the frame's fence to the buffer. */
+      const bool unsynced = wsi->no_bo_implicit_sync && image->dma_buf_fd >= 0 &&
+                            !swapchain->image_info.explicit_sync &&
+                            swapchain->dma_buf_semaphore == VK_NULL_HANDLE;
+
+      if (swapchain->sw || unsynced) {
          wsi->WaitForFences(vk_device_to_handle(dev),
                             1, &swapchain->fences[image_index], true, ~0ull);
       }

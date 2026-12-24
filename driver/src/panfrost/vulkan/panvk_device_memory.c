@@ -14,12 +14,14 @@
 #include "panvk_g2_trace.h"
 
 #include "pan_props.h"
+#include "kmod/kbase_kmod.h"
 
 #include "util/cache_ops.h"
 #include "util/u_atomic.h"
 #include "util/u_debug.h"
 #include "util/log.h"
 #include <inttypes.h>
+#include <unistd.h>
 #include "vk_debug_utils.h"
 #include "vk_log.h"
 
@@ -589,6 +591,23 @@ panvk_GetMemoryFdPropertiesKHR(VkDevice _device,
       to_panvk_physical_device(device->vk.physical);
 
    assert(handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+
+#if !DETECT_OS_ANDROID
+   /* Importing and freeing the buffer just to ask is reported to break the real import that follows on kbase
+    * (gamescope asks for every buffer). What an import gives there does not depend on the buffer: mappable, uncached. */
+   if (pan_kmod_dev_is_kbase(device->kmod.dev)) {
+      if (lseek(fd, 0, SEEK_END) <= 0)
+         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+      lseek(fd, 0, SEEK_SET);
+
+      pMemoryFdProperties->memoryTypeBits = 0;
+      for (uint32_t i = 0; i < phys_dev->memory.type_count; i++) {
+         if (!(phys_dev->memory.types[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT))
+            pMemoryFdProperties->memoryTypeBits |= BITFIELD_BIT(i);
+      }
+      return VK_SUCCESS;
+   }
+#endif
 
    struct pan_kmod_bo *bo = pan_kmod_bo_import(device->kmod.dev, fd);
    if (!bo)

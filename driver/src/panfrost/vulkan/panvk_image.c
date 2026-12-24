@@ -383,13 +383,14 @@ panvk_image_anb_crc(struct panvk_image *image)
 #endif
 }
 
-/* PANVK_G2_WSI_AFBC (default 1 since 2.69, 0 asks for linear again): see panvk_android.c. */
+/* PANVK_G2_WSI_AFBC (default 1 since 2.69, 0 asks for linear again): see panvk_android.c. Off Android the default is 0
+ * and 1 offers the AFBC modifiers to the window system (panvk_get_mod_format_caps). */
 bool
 panvk_g2_wsi_afbc(void)
 {
    static int enabled = -1;
    if (enabled < 0)
-      enabled = debug_get_bool_option("PANVK_G2_WSI_AFBC", true);
+      enabled = debug_get_bool_option("PANVK_G2_WSI_AFBC", DETECT_OS_ANDROID);
    return enabled;
 }
 
@@ -431,7 +432,7 @@ panvk_image_get_explicit_mod(
    const uint64_t gralloc_mod = DRM_FORMAT_MOD_ARM_AFBC(
       AFBC_FORMAT_MOD_BLOCK_SIZE_16x16 | AFBC_FORMAT_MOD_SPARSE | AFBC_FORMAT_MOD_SPLIT |
       AFBC_FORMAT_MOD_YTR);
-   if (panvk_g2_wsi_afbc() && drm_is_afbc(mod) &&
+   if ((panvk_g2_wsi_afbc() || !DETECT_OS_ANDROID) && drm_is_afbc(mod) &&
        ((mod != gralloc_mod &&
          !drm_find_modifier(listed_mod, supported_mods, ARRAY_SIZE(supported_mods))) ||
         !panvk_image_can_use_mod(image, iusage, mod, false))) {

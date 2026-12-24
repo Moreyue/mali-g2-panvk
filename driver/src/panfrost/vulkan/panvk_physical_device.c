@@ -141,8 +141,13 @@ get_drm_device_ids(struct panvk_physical_device *device,
 
    device->drm.render_rdev = st.st_rdev;
 
-   if (!drm_device)
+   if (!drm_device) {
+#if !DETECT_OS_ANDROID
+      /* gamescope takes no device without a primary node, and a compositor names the one node there is. */
+      device->drm.primary_rdev = st.st_rdev;
+#endif
       return VK_SUCCESS;
+   }
 
    if (drm_device->available_nodes & (1 << DRM_NODE_PRIMARY)) {
       if (stat(drm_device->nodes[DRM_NODE_PRIMARY], &st)) {
@@ -456,6 +461,10 @@ panvk_process_is(const char *name)
 static bool
 panvk_app_package(char *out, size_t size)
 {
+   /* Packages and their folders are Android's; elsewhere the options come from the environment. */
+   if (!DETECT_OS_ANDROID)
+      return false;
+
    char cmd[128] = {0};
    FILE *f = fopen("/proc/self/cmdline", "re");
    if (!f)
@@ -1380,6 +1389,12 @@ panvk_get_mod_format_caps(const struct panvk_physical_device *pdev,
 
    if (drm_is_afbc(mod) && PANVK_DEBUG(WSI_NO_AFBC))
       return 0;
+
+#if !DETECT_OS_ANDROID
+   /* Whoever shows the image has to read our AFBC too, and that is not known to work: linear unless asked. */
+   if (drm_is_afbc(mod) && !panvk_g2_wsi_afbc())
+      return 0;
+#endif
 
    return mod_handler->get_format_caps(&pdev->kmod.dev->props, pfmt, mod);
 }

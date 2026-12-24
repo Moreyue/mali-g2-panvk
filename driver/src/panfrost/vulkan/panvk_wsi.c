@@ -9,9 +9,13 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <sys/stat.h>
+
 #include "panvk_wsi.h"
 #include "panvk_instance.h"
 #include "panvk_physical_device.h"
+
+#include "kmod/kbase_kmod.h"
 
 #include "vk_util.h"
 #include "wsi_common.h"
@@ -28,6 +32,13 @@ panvk_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
 static bool
 panvk_can_present_on_device(VkPhysicalDevice pdevice, int fd)
 {
+   /* kbase's node is no DRM device: the window system runs on our GPU when it hands out that very node. */
+   VK_FROM_HANDLE(panvk_physical_device, physical_device, pdevice);
+   struct stat st;
+   if (pan_kmod_dev_is_kbase(physical_device->kmod.dev) && !fstat(fd, &st) &&
+       st.st_rdev == physical_device->drm.render_rdev)
+      return true;
+
    drmDevicePtr device;
    if (drmGetDevice2(fd, 0, &device) != 0)
       return false;
@@ -56,6 +67,8 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
       return result;
 
    physical_device->wsi_device.supports_modifiers = true;
+   physical_device->wsi_device.no_bo_implicit_sync =
+      pan_kmod_dev_is_kbase(physical_device->kmod.dev);
    physical_device->wsi_device.can_present_on_device =
       panvk_can_present_on_device;
 

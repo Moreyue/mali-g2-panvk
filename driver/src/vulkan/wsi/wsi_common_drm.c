@@ -204,6 +204,10 @@ wsi_signal_dma_buf_from_semaphore(const struct wsi_swapchain *chain,
    if (result != VK_SUCCESS)
       return result;
 
+   /* -1 is a payload that has already signaled: nothing to wait for. */
+   if (sync_file_fd < 0)
+      return VK_SUCCESS;
+
    result = wsi_dma_buf_import_sync_file(image->dma_buf_fd, sync_file_fd);
    close(sync_file_fd);
    return result;
