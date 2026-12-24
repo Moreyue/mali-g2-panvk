@@ -1,0 +1,14 @@
+#version 460
+// What the lane operations of CLPER do: PAN_G2_CLPER_TEST=<lane op> replaces the one of subgroupShuffleXor(x, constant).
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(local_size_x = 16) in;
+layout(set = 0, binding = 0, std430) writeonly buffer Out { uint res[]; };
+void main()
+{
+   const uint id = gl_SubgroupInvocationID, at = gl_GlobalInvocationID.x * 16u;
+   const uint x = id + 100u;
+   res[at] = id;
+#define P(k) res[at + k] = subgroupShuffleXor(x, k);
+   P(1u) P(2u) P(3u) P(4u) P(5u) P(6u) P(7u) P(8u) P(9u) P(10u) P(11u) P(12u) P(13u) P(14u) P(15u)
+}

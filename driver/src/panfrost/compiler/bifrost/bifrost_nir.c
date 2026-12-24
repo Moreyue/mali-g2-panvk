@@ -1477,6 +1477,195 @@ g2_lower_quad_ops(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
    return true;
 }
 
+/* CLPER on v15 takes one lane number for the whole subgroup: with a different one in each lane it uses
+ * the OR of them all. The lane operations let each lane still read from another one. */
+#define G2_LANES 16
+
+enum g2_lane_op {
+   G2_LANE_NONE = 0,   /* the lane B */
+   G2_LANE_XOR = 1,    /* the lane id ^ B */
+   G2_LANE_ROTATE = 4, /* the lane (id + B) & 15; 3 is the same without the wrap */
+};
+
+enum g2_inactive {
+   G2_INACTIVE_ZERO = 0,
+   G2_INACTIVE_UMAX = 1,
+   G2_INACTIVE_ONE = 2,
+   G2_INACTIVE_SMIN = 4,
+   G2_INACTIVE_SMAX = 5,
+   G2_INACTIVE_F1 = 10,
+   G2_INACTIVE_NEG_INF = 12,
+   G2_INACTIVE_INF = 13,
+};
+
+static nir_def *
+g2_clper(nir_builder *b, nir_def *x, unsigned lane, enum g2_lane_op op, unsigned inactive)
+{
+   return nir_clper_pan(b, x, nir_imm_int(b, lane), .base = op | (inactive << 4));
+}
+
+/* What an inactive lane has to give so that it does not count, and the same as a value. */
+static bool
+g2_scan_identity(nir_op op, unsigned *inactive, uint32_t *value)
+{
+   static const uint32_t values[] = {
+      [G2_INACTIVE_ZERO] = 0, [G2_INACTIVE_UMAX] = ~0u, [G2_INACTIVE_ONE] = 1,
+      [G2_INACTIVE_SMIN] = 0x80000000, [G2_INACTIVE_SMAX] = 0x7fffffff,
+      [G2_INACTIVE_F1] = 0x3f800000, [G2_INACTIVE_NEG_INF] = 0xff800000,
+      [G2_INACTIVE_INF] = 0x7f800000,
+   };
+
+   switch (op) {
+   case nir_op_iadd: case nir_op_umax: case nir_op_ior: case nir_op_ixor:
+      *inactive = G2_INACTIVE_ZERO; break;
+   case nir_op_umin: case nir_op_iand:
+      *inactive = G2_INACTIVE_UMAX; break;
+   case nir_op_imul:
+      *inactive = G2_INACTIVE_ONE; break;
+   case nir_op_imax: case nir_op_fadd: /* -0.0 */
+      *inactive = G2_INACTIVE_SMIN; break;
+   case nir_op_imin:
+      *inactive = G2_INACTIVE_SMAX; break;
+   case nir_op_fmul:
+      *inactive = G2_INACTIVE_F1; break;
+   case nir_op_fmax:
+      *inactive = G2_INACTIVE_NEG_INF; break;
+   case nir_op_fmin:
+      *inactive = G2_INACTIVE_INF; break;
+   default:
+      return false;
+   }
+   *value = values[*inactive];
+   return true;
+}
+
+/* 32-bit reductions and scans over the whole subgroup: log2 steps when every lane is active, else one
+ * lane after the other, in which an inactive one gives the identity. */
+static bool
+g2_lower_scan(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_reduce && intr->intrinsic != nir_intrinsic_inclusive_scan &&
+       intr->intrinsic != nir_intrinsic_exclusive_scan)
+      return false;
+
+   const nir_op op = nir_intrinsic_reduction_op(intr);
+   const bool reduce = intr->intrinsic == nir_intrinsic_reduce;
+   const bool inclusive = intr->intrinsic == nir_intrinsic_inclusive_scan;
+   const unsigned cluster = reduce ? nir_intrinsic_cluster_size(intr) : 0;
+   unsigned inactive;
+   uint32_t identity;
+
+   if (intr->def.bit_size != 32 || (cluster && cluster < G2_LANES) ||
+       !g2_scan_identity(op, &inactive, &identity))
+      return false;
+
+   const unsigned n = intr->def.num_components;
+   nir_def *full[NIR_MAX_VEC_COMPONENTS], *part[NIR_MAX_VEC_COMPONENTS];
+
+   b->cursor = nir_before_instr(&intr->instr);
+   b->fp_math_ctrl = nir_fp_no_fast_math;
+   nir_def *id = nir_load_subgroup_invocation(b);
+   nir_def *all = nir_ieq_imm(b, nir_ballot(b, 1, 32, nir_imm_true(b)), BITFIELD_MASK(G2_LANES));
+
+   nir_if *nif = nir_push_if(b, all);
+   for (unsigned c = 0; c < n; c++) {
+      nir_def *x = nir_channel(b, intr->src[0].ssa, c);
+
+      for (unsigned i = 1; i < G2_LANES; i *= 2) {
+         if (reduce) {
+            x = nir_build_alu2(b, op, x, g2_clper(b, x, i, G2_LANE_XOR, inactive));
+         } else {
+            nir_def *y = nir_build_alu2(b, op, nir_shuffle_up(b, x, nir_imm_int(b, i)), x);
+            x = nir_bcsel(b, nir_uge_imm(b, id, i), y, x);
+         }
+      }
+      if (!reduce && !inclusive)
+         x = nir_bcsel(b, nir_uge_imm(b, id, 1), nir_shuffle_up(b, x, nir_imm_int(b, 1)),
+                       nir_imm_int(b, identity));
+      full[c] = x;
+   }
+   nir_push_else(b, nif);
+   for (unsigned c = 0; c < n; c++) {
+      nir_def *x = nir_channel(b, intr->src[0].ssa, c);
+      nir_def *sum = nir_imm_int(b, identity), *res = sum;
+
+      for (unsigned i = 0; i < G2_LANES; i++) {
+         nir_def *next = nir_build_alu2(b, op, sum, g2_clper(b, x, i, G2_LANE_NONE, inactive));
+         if (!reduce)
+            res = nir_bcsel(b, nir_ieq_imm(b, id, i), inclusive ? next : sum, res);
+         sum = next;
+      }
+      part[c] = reduce ? sum : res;
+   }
+   nir_pop_if(b, nif);
+
+   for (unsigned c = 0; c < n; c++)
+      full[c] = nir_if_phi(b, full[c], part[c]);
+   nir_def_replace(&intr->def, nir_vec(b, full, n));
+   return true;
+}
+
+/* Shuffles of scalars, after nir_lower_subgroups. */
+static bool
+g2_lower_shuffle(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
+{
+   switch (intr->intrinsic) {
+   case nir_intrinsic_shuffle:
+   case nir_intrinsic_shuffle_xor:
+   case nir_intrinsic_shuffle_up:
+   case nir_intrinsic_shuffle_down:
+      break;
+   default:
+      return false;
+   }
+
+   b->cursor = nir_before_instr(&intr->instr);
+   assert(intr->def.num_components == 1 && intr->def.bit_size <= 32);
+
+   const unsigned bits = intr->def.bit_size;
+   nir_def *x = nir_u2u32(b, intr->src[0].ssa), *lane = intr->src[1].ssa, *res = NULL;
+   nir_def *id = nir_load_subgroup_invocation(b);
+
+   if (intr->intrinsic == nir_intrinsic_shuffle_xor && nir_src_is_const(intr->src[1])) {
+      res = g2_clper(b, x, nir_src_as_uint(intr->src[1]) & (G2_LANES - 1), G2_LANE_XOR, 0);
+   } else if (intr->intrinsic == nir_intrinsic_shuffle_up && nir_src_is_const(intr->src[1])) {
+      /* What comes from below lane 0 is undefined. */
+      res = g2_clper(b, x, -nir_src_as_uint(intr->src[1]) & (G2_LANES - 1), G2_LANE_ROTATE, 0);
+   } else if (intr->intrinsic == nir_intrinsic_shuffle_down && nir_src_is_const(intr->src[1])) {
+      res = g2_clper(b, x, nir_src_as_uint(intr->src[1]) & (G2_LANES - 1), G2_LANE_ROTATE, 0);
+   } else if (intr->intrinsic == nir_intrinsic_shuffle_xor) {
+      lane = nir_ixor(b, id, lane);
+   } else if (intr->intrinsic == nir_intrinsic_shuffle_up) {
+      lane = nir_isub(b, id, lane);
+   } else if (intr->intrinsic == nir_intrinsic_shuffle_down) {
+      lane = nir_iadd(b, id, lane);
+   } else if (nir_src_is_const(intr->src[1])) {
+      res = g2_clper(b, x, nir_src_as_uint(intr->src[1]) & (G2_LANES - 1), G2_LANE_NONE, 0);
+   } else {
+      /* The usual way to write shuffle_xor in HLSL */
+      nir_scalar s = nir_scalar_resolved(lane, 0);
+      if (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_ixor) {
+         for (unsigned i = 0; i < 2 && !res; i++) {
+            nir_scalar k = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, i));
+            nir_scalar o = nir_scalar_chase_movs(nir_scalar_chase_alu_src(s, !i));
+            if (nir_scalar_is_const(k) && nir_scalar_is_intrinsic(o) &&
+                nir_scalar_intrinsic_op(o) == nir_intrinsic_load_subgroup_invocation)
+               res = g2_clper(b, x, nir_scalar_as_uint(k) & (G2_LANES - 1), G2_LANE_XOR, 0);
+         }
+      }
+   }
+
+   if (!res) {
+      /* Any lane from any lane: read them all and keep the right one. */
+      res = nir_imm_int(b, 0);
+      for (unsigned i = 0; i < G2_LANES; i++)
+         res = nir_bcsel(b, nir_ieq_imm(b, lane, i), g2_clper(b, x, i, G2_LANE_NONE, 0), res);
+   }
+
+   nir_def_replace(&intr->def, nir_u2uN(b, res, bits));
+   return true;
+}
+
 /* Workgroups may be merged if the structure of the workgroup is not software
  * visible. This is true if neither shared memory nor BARRIER instructions nor
  * subgroups are used. The hardware may be able to optimize compute shaders
@@ -1996,7 +2185,8 @@ bifrost_postprocess_nir(nir_shader *nir,
     * we can implement reductions and scans on f16vec2 values without splitting
     * to scalar first.
     */
-   const bool g2_quad = gpu_arch >= 15 && pan_g2_quad_clper();
+   const bool g2_quad = gpu_arch >= 15 && (pan_g2_quad_clper() & 1);
+   const bool g2_shuffle = gpu_arch >= 15 && (pan_g2_quad_clper() & 2);
    if (g2_quad) {
       bool progress = false;
       NIR_PASS(progress, nir, nir_shader_intrinsics_pass, g2_lower_quad_ops,
@@ -2018,8 +2208,9 @@ bifrost_postprocess_nir(nir_shader *nir,
       .lower_first_invocation_to_ballot = true,
       .lower_read_first_invocation = true,
       .lower_subgroup_masks = true,
-      .lower_relative_shuffle = true,
-      .lower_shuffle = true,
+      .lower_relative_shuffle = !g2_shuffle,
+      .lower_shuffle = !g2_shuffle,
+      .lower_shuffle_to_32bit = g2_shuffle,
       .lower_quad = !g2_quad,
       .lower_quad_broadcast_dynamic = true,
       .lower_quad_vote = true,
@@ -2031,9 +2222,15 @@ bifrost_postprocess_nir(nir_shader *nir,
       .lower_boolean_reduce = true,
       .lower_boolean_shuffle = true,
    };
+   if (g2_shuffle)
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, g2_lower_scan, nir_metadata_none, NULL);
+
    bool lower_subgroups_progress = false;
    NIR_PASS(lower_subgroups_progress, nir, nir_lower_subgroups,
             &lower_subgroup_opts);
+   if (g2_shuffle)
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, g2_lower_shuffle, nir_metadata_control_flow, NULL);
+
    /* lower_subgroups creates vars, clean them up before lower_64bit_phis */
    if (lower_subgroups_progress)
       NIR_PASS(_, nir, nir_lower_vars_to_ssa);

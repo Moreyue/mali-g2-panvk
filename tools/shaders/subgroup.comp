@@ -1,0 +1,76 @@
+#version 460
+// Every kind of subgroup shuffle, rotate, reduction and scan, for vulkan_csrun: the results are the same on every
+// driver with 16 lanes. OP picks the type.
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_clustered : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_quad : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_shader_subgroup_extended_types_int8 : require
+#extension GL_EXT_shader_subgroup_extended_types_int16 : require
+#extension GL_EXT_shader_subgroup_extended_types_int64 : require
+#extension GL_EXT_shader_subgroup_extended_types_float16 : require
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer In { uint src[]; };
+layout(set = 0, binding = 1, std430) writeonly buffer Out { uint res[]; };
+#define N 24
+uint at;
+void put(uint v) { res[at++] = v; }
+void put(int v) { put(uint(v)); }
+void put(float v) { put(floatBitsToUint(v)); }
+void put(uint64_t v) { put(uint(v) ^ uint(v >> 32) * 7u); }
+void put(uint16_t v) { put(uint(v)); }
+void put(uint8_t v) { put(uint(v)); }
+void put(float16_t v) { put(float(v)); }
+void put(bool v) { put(v ? 1u : 0u); }
+void put(vec4 v) { put(floatBitsToUint(v.x) ^ floatBitsToUint(v.y) * 3u ^ floatBitsToUint(v.z) * 5u ^ floatBitsToUint(v.w) * 7u); }
+#ifndef T
+#define T uint
+#endif
+void main()
+{
+   const uint g = gl_GlobalInvocationID.x, id = gl_SubgroupInvocationID;
+   at = g * N;
+   const uint raw = src[g];
+#if defined(VEC)
+   const T x = vec4(raw & 255u, raw >> 8 & 255u, raw >> 16 & 255u, raw >> 24);
+#elif defined(BOOL)
+   const T x = (raw & 1u) != 0u;
+#else
+   const T x = T(raw & 63u);
+#endif
+   put(subgroupShuffle(x, (id * 5u + 3u) & 15u));
+   put(subgroupShuffle(x, src[g + 1] & 15u));
+   put(subgroupShuffle(x, id ^ 1u));
+   put(subgroupShuffle(x, id ^ 8u));
+   put(subgroupShuffleXor(x, 9u));
+   put(subgroupShuffleXor(x, (gl_SubgroupID & 15u)));
+   put(id >= 3u ? subgroupShuffleUp(x, 3u) : x);
+   { const T d = subgroupShuffleDown(x, 5u); put(id < 11u ? d : x); }
+   put(subgroupQuadBroadcast(x, 2u));
+   put(subgroupQuadSwapDiagonal(x));
+#if !defined(BOOL)
+   put(subgroupAdd(x));
+   put(subgroupMin(x));
+   put(subgroupMax(x));
+   put(subgroupInclusiveAdd(x));
+   put(subgroupExclusiveMax(x));
+   put(subgroupClusteredAdd(x, 4u));
+   put(subgroupClusteredMin(x, 8u));
+   // Only some of the lanes, a different set in each subgroup.
+   if ((raw >> 9 & 3u) != 0u) {
+      put(subgroupAdd(x));
+      put(subgroupInclusiveAdd(x));
+      put(subgroupExclusiveMin(x));
+      put(subgroupClusteredMax(x, 8u));
+      for (uint i = 0u; i < (raw >> 12 & 3u); i++)
+         at = g * N + 21u, put(subgroupAdd(x) + T(i));
+   }
+#else
+   put(subgroupAnd(x)); put(subgroupOr(x)); put(subgroupXor(x)); put(subgroupInclusiveXor(x));
+   if ((raw >> 9 & 3u) != 0u) { put(subgroupXor(x)); put(subgroupExclusiveOr(x)); }
+#endif
+}

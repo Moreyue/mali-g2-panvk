@@ -1801,6 +1801,11 @@ system_value("raw_vertex_offset", 1)
 intrinsic("cmat_muladd_pan", src_comp=[1, 1, 1], dest_comp=1, bit_sizes=[32],
           indices=[SRC_TYPE], flags=SUBGROUP_FLAGS)
 
+# CLPER on v15: the value of src0 in another lane. src1 is the same in all lanes. BASE holds how the lane
+# is computed from it (bits 0-3, clper_lane_op_m) and what an inactive lane gives (bits 4-7,
+# clper_inactive_result_m).
+intrinsic("clper_pan", src_comp=[1, 1], dest_comp=1, bit_sizes=[32], indices=[BASE], flags=SUBGROUP_FLAGS)
+
 # Intrinsics used by the Midgard/Bifrost blend pipeline. These are defined
 # within a blend shader to read/write the raw value from the tile buffer,
 # without applying any format conversion in the process. If the shader needs
