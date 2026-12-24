@@ -4901,8 +4901,10 @@ pan_g2_isel(void)
  *   bit 3: vertex shaders: the ifs texture size queries leave are flattened into selects.
  *   bit 4: vertex shaders: loads are not moved down to their first use, and go up past ifs
  *          and loops to where their address is known (g2_nir_hoist_loads).
+ *   bit 5: compute shaders are compiled a second time with bits 0 and 2; kept when that costs no
+ *          spill and no higher register step. Bit 6: the same for fragment shaders.
  *   bits 8-15: registers the schedule of bit 2 may fill, 0 for the default of 44. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_latency, "PAN_G2_LATENCY", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_latency, "PAN_G2_LATENCY", DETECT_OS_ANDROID ? 0 : 32)
 
 unsigned
 pan_g2_latency(void)
@@ -4973,6 +4975,9 @@ bi_compile_variant_nir(nir_shader *nir,
    ctx->g2_latency = inputs->arch >= 15 ? pan_g2_latency() : 0;
    if (nir->info.stage != MESA_SHADER_VERTEX)
       ctx->g2_latency &= ~(BITFIELD_BIT(2) | BITFIELD_BIT(4));
+   if (sched_mode & G2_LAT_SHADER)
+      ctx->g2_latency = (ctx->g2_latency & 0xff) | BITFIELD_BIT(0) | BITFIELD_BIT(2) |
+                        (sched_mode & 0xff00);
    /* What is left out of PAN_G2_LATENCY after it spilled: first bit 4, then bit 2 as well */
    ctx->g2_lat_off = sched_mode & (G2_LAT_NO_HOIST | G2_LAT_NO_SCHED);
    const bool sink_again = ctx->g2_lat_off && (ctx->g2_latency & BITFIELD_BIT(4));
@@ -5596,6 +5601,54 @@ bi_compile_variant_gcm(nir_shader *nir, nir_shader *gcm_nir,
             }
             free(first);
          }
+      }
+   }
+
+   /* PAN_G2_LATENCY bits 5 and 6: texture and memory reads that do not depend on each other go
+    * out together. Kept when it costs no spill and no higher register step. */
+   if (ctx->arch >= 15 && !inputs->is_blend && !ctx->g2_lcra_gave_up &&
+       ((mesa_shader_stage_is_compute(ctx->stage) && (pan_g2_latency() & BITFIELD_BIT(5))) ||
+        (ctx->stage == MESA_SHADER_FRAGMENT && (pan_g2_latency() & BITFIELD_BIT(6))))) {
+      const unsigned regs = ctx->info.work_reg_count;
+      const unsigned step = regs <= 32 ? 32 : regs <= 48 ? 48 : 64;
+      const size_t end = binary->size;
+      void *first = malloc(end - offset);
+
+      if (first) {
+         memcpy(first, (const uint8_t *)binary->data + offset, end - offset);
+         struct pan_shader_info info_first = *info;
+         struct pan_stats stats_first = *stats;
+         bool keep = false;
+
+         /* What the allocator loses to fragmentation can take the second try */
+         for (unsigned spare = 4; spare <= 10 && !keep; spare += 6) {
+            *info = info_before;
+            binary->size = offset;
+            bi_context *other =
+               bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs,
+                                      ctx->g2_sched_mode | G2_LAT_SHADER | ((step - spare) << 8),
+                                      ctx->g2_ssa_slack, ctx->g2_ssa_slack ? 4 : 0,
+                                      ctx->g2_reg_cap);
+            const bool used = other->g2_lat_used;
+
+            keep = used && !other->g2_lcra_gave_up && other->info.work_reg_count <= step &&
+                   other->spills + other->fills <= ctx->spills + ctx->fills;
+            if (keep) {
+               ralloc_free(ctx);
+               ctx = other;
+            } else {
+               ralloc_free(other);
+               if (!used)
+                  break;
+            }
+         }
+         if (!keep) {
+            *info = info_first;
+            *stats = stats_first;
+            binary->size = offset;
+            memcpy(util_dynarray_grow_bytes(binary, 1, end - offset), first, end - offset);
+         }
+         free(first);
       }
    }
 

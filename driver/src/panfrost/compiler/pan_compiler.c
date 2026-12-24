@@ -319,9 +319,10 @@ pan_g2_spill(void)
 /* PAN_G2_QUAD_CLPER (debug.mesa.pan.g2.quad.clper): on v15, bit 0: quad swaps, quad broadcasts and
  * shuffle_xor by 1 to 3 are one CLPER each (g2_lower_quad_ops()). Bit 1: other shuffles, reductions
  * and scans use CLPER without loops (g2_lower_shuffle(), g2_lower_scan()). Without the bits each
- * shuffle is a loop over the active lanes, a reduction four to eight of them. Default 3, 1 on
+ * shuffle is a loop over the active lanes, a reduction four to eight of them. Bit 2 (with bit 1):
+ * atomics every thread does at the same address are done once per warp. Default 7, 1 on
  * Android. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_quad_clper, "PAN_G2_QUAD_CLPER", DETECT_OS_ANDROID ? 1 : 3)
+DEBUG_GET_ONCE_NUM_OPTION(g2_quad_clper, "PAN_G2_QUAD_CLPER", DETECT_OS_ANDROID ? 1 : 7)
 
 unsigned
 pan_g2_quad_clper(void)

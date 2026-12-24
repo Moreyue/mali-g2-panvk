@@ -1237,6 +1237,13 @@ panvk_per_arch(CmdCopyImageToMemoryKHR)(
    meta_compute_end(cmdbuf, &save);
 }
 
+#if PAN_ARCH == 15
+/* PANVK_G2_FILL_CS: vkCmdFillBuffer of a few words is stores in the command stream and not a dispatch
+ * of its own. Some renderers write a marker like that after every pass. 0: always a dispatch. */
+DEBUG_GET_ONCE_BOOL_OPTION(g2_fill_cs, "PANVK_G2_FILL_CS", !DETECT_OS_ANDROID)
+#define G2_FILL_CS_MAX 32
+#endif
+
 VKAPI_ATTR void VKAPI_CALL
 panvk_per_arch(CmdFillBuffer)(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
                               VkDeviceSize dstOffset, VkDeviceSize fillSize,
@@ -1266,6 +1273,22 @@ panvk_per_arch(CmdFillBuffer)(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
 
       g2_ranges_add(&t->w[PANVK_SUBQUEUE_COMPUTE][1], addr, addr + range);
       g2_ranges_add(&t->a[PANVK_SUBQUEUE_COMPUTE][1], addr, addr + range);
+   }
+#endif
+#if PAN_ARCH == 15
+   if (range <= G2_FILL_CS_MAX && debug_get_option_g2_fill_cs()) {
+      struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
+      struct cs_index dst = cs_scratch_reg64(b, 0), value = cs_scratch_reg32(b, 2);
+
+      panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
+      cs_move64_to(b, dst, addr);
+      cs_move32_to(b, value, data);
+      for (uint32_t i = 0; i < range; i += 4)
+         cs_store32(b, value, dst, i);
+      /* A signal after this only waits for the dispatches. */
+      cs_flush_stores(b);
+      panvk_per_arch(g2_track_own_compute)(cmdbuf, false);
+      return;
    }
 #endif
    struct panvk_precomp_ctx ctx = panvk_per_arch(precomp_cs)(cmdbuf);

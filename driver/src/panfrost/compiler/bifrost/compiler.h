@@ -1449,6 +1449,8 @@ typedef struct {
  * of PAN_G2_LATENCY to do without */
 #define G2_LAT_NO_HOIST BITFIELD_BIT(1)
 #define G2_LAT_NO_SCHED BITFIELD_BIT(2)
+/* A compute or fragment shader scheduled for latency, with at most (sched_mode >> 8) registers */
+#define G2_LAT_SHADER BITFIELD_BIT(3)
 
 /* PAN_G2_LATENCY bit 2 (bi_pressure_schedule.c) */
 void bi_latency_schedule(bi_context *ctx);

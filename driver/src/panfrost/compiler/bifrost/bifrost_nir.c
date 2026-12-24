@@ -1358,6 +1358,10 @@ bi_lower_subgroups(nir_builder *b, nir_intrinsic_instr *intr, void *data)
       val = nir_ieq_imm(b, nir_ballot(b, 1, 32, nir_inot(b, intr->src[0].ssa)), 0);
       break;
 
+   case nir_intrinsic_last_invocation:
+      val = nir_ufind_msb(b, nir_ballot(b, 1, 32, nir_imm_true(b)));
+      break;
+
    case nir_intrinsic_load_subgroup_id: {
       nir_def *local_id = nir_load_local_invocation_id(b);
       nir_def *local_size = nir_load_workgroup_size(b);
@@ -2152,6 +2156,22 @@ bifrost_postprocess_nir(nir_shader *nir,
       .cb_data = (void *) &gpu_arch,
    };
    NIR_PASS(_, nir, nir_lower_mem_access_bit_sizes, &mem_size_options);
+
+   /* PAN_G2_QUAD_CLPER bit 2: an atomic that every thread of a warp does at the same address, the usual
+    * way to hand out the slots of an output buffer, is done once for the warp. One per thread
+    * queues up at that address: a few thousand threads then take longer than a full screen pass. */
+   if (gpu_arch >= 15 && mesa_shader_stage_is_compute(nir->info.stage) &&
+       (pan_g2_quad_clper() & 6) == 6) {
+      bool progress = false;
+
+      NIR_PASS(progress, nir, nir_opt_uniform_atomics, false);
+      if (progress) {
+         const nir_lower_subgroups_options opts = {.ballot_bit_size = 32, .ballot_components = 1};
+
+         nir_divergence_analysis(nir);
+         NIR_PASS(_, nir, nir_opt_uniform_subgroup, &opts);
+      }
+   }
 
    nir_divergence_analysis(nir);
 

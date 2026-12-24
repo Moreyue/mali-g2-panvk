@@ -1,0 +1,30 @@
+#version 460
+// Slots handed out with atomics that every thread does at the same address (PAN_G2_QUAD_CLPER bit 2), for
+// vulkan_csrun with <max> 0, <repeats> 1 and CSRUN_DUMP; tools/analysis/atomic_slots.py checks the dump.
+layout(local_size_x = LOCAL) in;
+layout(set = 0, binding = 0, std430) buffer C { uint c[]; };
+layout(set = 0, binding = 1, std430) buffer A { uint one[]; };
+layout(set = 0, binding = 2, std430) buffer B { uint many[]; };
+layout(set = 0, binding = 3, std430) buffer D { uint loops[]; };
+layout(set = 0, binding = 4, std430) buffer E { uint down[]; };
+layout(set = 0, binding = 5, std430) buffer G { uint grp[]; };
+shared uint s;
+uint h(uint x) { x *= 0x9e3779b9u; return x ^ x >> 15; }
+void main()
+{
+   const uint id = gl_GlobalInvocationID.x, r = h(id);
+   if ((r & 3u) != 0u) one[atomicAdd(c[0], 1u)] = id + 1u;
+   const uint n = r >> 4 & 7u, at = atomicAdd(c[1], n);
+   for (uint j = 0u; j < n; j++) many[at + j] = id + 1u;
+   atomicMax(c[2], r >> 1);
+   atomicAdd(c[3], 1u);
+   for (uint k = 0u; k < id % 5u; k++) loops[atomicAdd(c[4], 1u)] = id * 8u + k + 1u;
+   down[-int(atomicAdd(c[5], ~0u))] = id + 1u;
+   if ((r & 64u) != 0u) atomicOr(c[6], 1u << (r >> 8 & 15u));
+   atomicXor(c[7], r);
+#if LOCAL > 16
+   if (gl_LocalInvocationID.x == 0u) s = 0u;
+   barrier();
+   grp[gl_WorkGroupID.x * LOCAL + atomicAdd(s, 1u)] = id + 1u;
+#endif
+}

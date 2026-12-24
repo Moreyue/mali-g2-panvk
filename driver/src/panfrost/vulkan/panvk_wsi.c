@@ -14,11 +14,15 @@
 #include "panvk_wsi.h"
 #include "panvk_instance.h"
 #include "panvk_physical_device.h"
+#include "panvk_entrypoints.h"
+#include "panvk_g2_trace.h"
 
 #include "kmod/kbase_kmod.h"
 
+#include "util/detect_os.h"
 #include "vk_util.h"
 #include "wsi_common.h"
+#include "wsi_common_entrypoints.h"
 
 static VKAPI_PTR PFN_vkVoidFunction
 panvk_wsi_proc_addr(VkPhysicalDevice physicalDevice, const char *pName)
@@ -86,3 +90,18 @@ panvk_wsi_finish(struct panvk_physical_device *physical_device)
    physical_device->vk.wsi_device = NULL;
    wsi_device_finish(&physical_device->wsi_device, &instance->vk.alloc);
 }
+
+#if !DETECT_OS_ANDROID
+/* The end of a frame, for PANVK_KBASE_INFLIGHT_FRAMES. Android counts it in
+ * QueueSignalReleaseImageANDROID. Without the count an application that submits three times a
+ * frame was held to two submissions in flight: it waited for its previous frame before it could
+ * send the next, and CPU and GPU took turns. */
+VKAPI_ATTR VkResult VKAPI_CALL
+panvk_QueuePresentKHR(VkQueue _queue, const VkPresentInfoKHR *pPresentInfo)
+{
+   const VkResult result = wsi_QueuePresentKHR(_queue, pPresentInfo);
+
+   __atomic_fetch_add(&panvk_g2_present_count, 1, __ATOMIC_RELAXED);
+   return result;
+}
+#endif

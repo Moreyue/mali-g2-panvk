@@ -130,7 +130,10 @@ create_dag(bi_context *ctx, bi_block *block, void *memctx,
          if ((I->op == BI_OPCODE_LD_TEX) || (I->op == BI_OPCODE_LD_TEX_IMM) ||
              (I->op == BI_OPCODE_LD_ATTR_TEX)) {
             add_dep(node, memory_store);
-            add_dep(node, memory_load);
+            if (relaxed)
+               util_dynarray_append(&loads, node);
+            else
+               add_dep(node, memory_load);
             memory_load = node;
          }
 
@@ -608,6 +611,7 @@ latency_schedule_block(bi_context *ctx, bi_block *block, const uint8_t *size,
       return;
 
    unsigned *deps = rzalloc_array(memctx, unsigned, n);
+   unsigned *deps_left = ralloc_array(memctx, unsigned, n);
    unsigned *nr_users = rzalloc_array(memctx, unsigned, n);
    unsigned *fill = rzalloc_array(memctx, unsigned, n);
    unsigned **users = ralloc_array(memctx, unsigned *, n);
@@ -635,7 +639,6 @@ latency_schedule_block(bi_context *ctx, bi_block *block, const uint8_t *size,
          unsigned c = ((struct sched_node *)e->child)->index;
          users[c][fill[c]++] = i;
       }
-      ready[i] = deps[i] == 0;
    }
 
    /* Dependences point back in program order, so the users of a node come after it */
@@ -656,61 +659,79 @@ latency_schedule_block(bi_context *ctx, bi_block *block, const uint8_t *size,
    /* Never fill more than the order there is, or the limit */
    const signed room = MAX2(limit - live_in, old_max);
 
-   td_count_uses(block, uses_left, false);
-   signed pressure = 0;
-   unsigned t = 0;
+   /* When the registers run out the order goes over the limit to get out of it, so aim lower
+    * until it stays within. Vertex shaders keep the one try they were measured with. */
+   const unsigned tries = ctx->stage == MESA_SHADER_VERTEX ? 1 : 6;
+   bool found = false;
 
-   for (unsigned k = 0; k < n; ++k) {
-      unsigned best = n, stall = n, tight = n;
-      signed tight_delta = INT32_MAX;
+   for (unsigned attempt = 0; attempt < tries; ++attempt) {
+      const signed aim = room - (signed)(attempt * 3);
 
       for (unsigned i = 0; i < n; ++i) {
-         if (!ready[i])
-            continue;
+         deps_left[i] = deps[i];
+         ready[i] = deps[i] == 0;
+         earliest[i] = 0;
+      }
+      td_count_uses(block, uses_left, false);
+      signed pressure = 0;
+      unsigned t = 0;
 
-         const signed d = td_delta(nodes[i]->instr, uses_left, block->ssa_live_out);
+      for (unsigned k = 0; k < n; ++k) {
+         unsigned best = n, stall = n, tight = n;
+         signed tight_delta = INT32_MAX;
 
-         if (d < tight_delta || (d == tight_delta && earliest[i] < earliest[tight])) {
-            tight = i;
-            tight_delta = d;
+         for (unsigned i = 0; i < n; ++i) {
+            if (!ready[i])
+               continue;
+
+            const signed d = td_delta(nodes[i]->instr, uses_left, block->ssa_live_out);
+
+            if (d < tight_delta || (d == tight_delta && earliest[i] < earliest[tight])) {
+               tight = i;
+               tight_delta = d;
+            }
+            if (d > 0 && pressure + d > aim)
+               continue;
+            if (earliest[i] <= t) {
+               if (best == n || height[i] > height[best])
+                  best = i;
+            } else if (stall == n || earliest[i] < earliest[stall] ||
+                       (earliest[i] == earliest[stall] && height[i] > height[stall])) {
+               stall = i;
+            }
          }
-         if (d > 0 && pressure + d > room)
-            continue;
-         if (earliest[i] <= t) {
-            if (best == n || height[i] > height[best])
-               best = i;
-         } else if (stall == n || earliest[i] < earliest[stall] ||
-                    (earliest[i] == earliest[stall] && height[i] > height[stall])) {
-            stall = i;
+
+         /* Nothing to do before a message comes back, or no registers left */
+         if (best == n)
+            best = stall != n ? stall : tight;
+         assert(best < n);
+
+         t = MAX2(t, earliest[best]);
+         const unsigned done = t + lat_of(nodes[best]->instr);
+         t++;
+
+         ready[best] = false;
+         order[k] = nodes[best];
+         pressure += td_delta(nodes[best]->instr, uses_left, block->ssa_live_out);
+         td_retire(nodes[best]->instr, uses_left);
+         for (unsigned u = 0; u < nr_users[best]; ++u) {
+            unsigned p = users[best][u];
+            earliest[p] = MAX2(earliest[p], done);
+            if (--deps_left[p] == 0)
+               ready[p] = true;
          }
       }
 
-      /* Nothing to do before a message comes back, or no registers left */
-      if (best == n)
-         best = stall != n ? stall : tight;
-      assert(best < n);
+      const unsigned new_time = lat_measure(order, n, finish);
+      const signed new_max = td_max_pressure(block, order, n, uses_left);
 
-      t = MAX2(t, earliest[best]);
-      const unsigned done = t + lat_of(nodes[best]->instr);
-      t++;
-
-      ready[best] = false;
-      order[k] = nodes[best];
-      pressure += td_delta(nodes[best]->instr, uses_left, block->ssa_live_out);
-      td_retire(nodes[best]->instr, uses_left);
-      for (unsigned u = 0; u < nr_users[best]; ++u) {
-         unsigned p = users[best][u];
-         earliest[p] = MAX2(earliest[p], done);
-         if (--deps[p] == 0)
-            ready[p] = true;
+      /* At least half a round trip, and no more registers than allowed */
+      if (new_time + LAT_MESSAGE / 2 <= old_time && new_max <= room) {
+         found = true;
+         break;
       }
    }
-
-   const unsigned new_time = lat_measure(order, n, finish);
-   const signed new_max = td_max_pressure(block, order, n, uses_left);
-
-   /* At least half a round trip, and no more registers than allowed */
-   if (new_time + LAT_MESSAGE / 2 > old_time || new_max > room)
+   if (!found)
       return;
 
    for (unsigned i = n; i-- > 0;) {
