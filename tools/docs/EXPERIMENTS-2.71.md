@@ -69,9 +69,11 @@ Policy marker: biblioklept
    - **试编时补的东西**：树里删掉了桌面用的 `src/loader`、`src/x11`、`include/pci_ids` 和几个 Vulkan 头文件，从上游 `afe44173` 拿。它比我们的树新，要退两处：`linux-dmabuf` 协议改回 `unstable`，`presented_callback` 去掉 `flags` 参数。正式做应该取和我们树同一时期的版本。`wayland-scanner` 用的是 1.24，套了一层报 1.22 的脚本。目录在 WSL 的 `/root/ddeck`。
 2. **还差什么**
    - **DRM 主节点，小改**：kbase 路径只报 render 节点，gamescope 要主节点。`get_drm_device_ids()` 里把 `primary_rdev` 设成同一个 `/dev/mali0`，在试编目录里编过，没有进驱动。DroidDeck 会把这个节点绑到 `/dev/dri`。
-   - **DXVK（D3D9–11），大改**：它硬性要求的特性里我们缺 `geometryShader`、`fillModeNonSolid`、`multiViewport`、`shaderClipDistance`、`shaderCullDistance`。后四项 DroidDeck 的兼容层会对 Wine 游戏顶替（线框画成实心、只留第一个 viewport，画面可能不对），**`geometryShader` 没人补**。我们的几何着色器模拟只接了 v6–v9。
+   - **DXVK（D3D9、D3D10），大改**：逐项对过 v3.2.1 的 `dxvk_device_info.cpp`，硬性要求里我们只缺 `geometryShader`、`fillModeNonSolid`、`multiViewport`、`shaderClipDistance`、`shaderCullDistance`。后四项 DroidDeck 的兼容层会对 Wine 游戏顶替（线框画成实心、只留第一个 viewport，画面可能不对），**`geometryShader` 没人补**，缺它 DXVK 连 D3D9 的设备都不建。我们的几何着色器模拟只接了 v6–v9。兼容层只对 Zink 隐藏几何着色器，DXVK 会照用。
+   - **D3D11 还要细分着色器**：`tessellationShader` 不是硬性要求，但没有它 DXVK 只报 D3D 功能级别 10_1（`d3d11_features.cpp`），要 11_0 的游戏起不来，兼容层也不补。我们在 v15 上没有。zenithblue 的相关补丁约 3500 行，建在它的几何着色器那套上。
    - **可参考的实现**：zenithblue 在 v11 的 `patches/csf-v11/` 里做了，相关补丁约 4800 行，它自己说 v15 没有完全支持；`patches/mesa-27/` 有移到 27.0-devel 的一份，和我们同一个大版本。我们的 `csf/` 改过很多，不能直接套。
    - **vkd3d-proton（D3D12），更后面**：还缺 `transformFeedbackQueries` 和 `robustImageAccess2`。
+   - **不用跟的补丁**：`Drivers/` 给 Turnip 打的补丁几乎都是 freedreno 专用。动到公共代码的，`linux/0007` 是默认关的游戏帧同步，`nir/0001` 只影响设了 `max_offset_shift` 的 ir3，`tu/0007` 是 Turnip 的 descriptor heap。`droiddeck-nonadreno-drivers` 给 PanVK 打了三个：DRM 主节点我们要补；provoking vertex 的地址我们已经是 64 位；`sync_file` 句柄泄漏在它那份代码里，我们没有那段，自己的实现没有专门查过泄漏。
    - **没有验证的风险**：gamescope 和系统驱动之间共享 dma-buf 的格式和 modifier、Xwayland 重绘；别人的 PanVK 在 G925 上有过 Steam 黑屏和花屏。补帧和显示节奏的代码只在 Android 版里编，Linux 版没有。
 3. **值不值得做**：同芯片在 DroidDeck 上现在走 Mali 桥，报告差别很大。issue #3973 里是 6–10 fps，Venus 约 8 秒后 Steam 退出；MaliBridge 的 README 里 Portal 2 是 40–50 fps，Titanfall 2 是 57–83 fps。都是别人的数字，我们没有测。
-   - **建议的顺序**：先补主节点、加 Linux 构建和打包，在平板上只看 Steam 界面和一个原生 Vulkan 程序能不能出画面。出得来，再决定做不做 v15 的几何着色器。
+   - **建议的顺序**：先补主节点、加 Linux 构建和打包，在平板上只看 Steam 界面和一个原生 Vulkan 程序能不能出画面。出得来，再决定做不做 v15 的几何着色器和细分着色器。试编脚本在 `/root/ddeck/scripts`。
