@@ -1,0 +1,39 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#ifndef ROWS
+#define ROWS 8
+#endif
+#ifndef WORDS
+#define WORDS 40
+#endif
+
+layout(local_size_x = 8, local_size_y = ROWS) in;
+layout(binding = 0, rgba32f) writeonly uniform image2D dst;
+shared uint tile[8 * ROWS * 4];
+
+void main()
+{
+   uint lane = gl_LocalInvocationIndex;
+   uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+   uint seed = lane + 257u * group;
+   for (uint k = 0u; k < 4u; k++)
+      tile[4u * lane + k] = (seed + k * 1777u) * 2654435769u;
+   barrier();
+
+   uint taps[WORDS];
+   uint state = seed;
+   [[unroll]] for (uint k = 0u; k < WORDS; k++) {
+      uint j = (lane * 3u + k * 7u) % (32u * ROWS);
+      state = (state ^ tile[j]) * 1664525u + 1013904223u;
+      taps[k] = state;
+   }
+   barrier();
+   tile[lane] = state;
+   barrier();
+
+   uint h = tile[(lane + 3u) % (8u * ROWS)];
+   [[unroll]] for (uint k = 0u; k < WORDS; k++)
+      h = (h + taps[WORDS - 1u - k]) * 2246822519u;
+   imageStore(dst, ivec2(gl_GlobalInvocationID.xy),
+              vec4(h & 65535u, h >> 16u, group, lane));
+}
