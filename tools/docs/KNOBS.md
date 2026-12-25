@@ -144,6 +144,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_MARK` | 0 | 只用来查 GPU 卡死（exp421 起）。1：每个 dispatch 先等前面的跑完，把自己的编号和工作组数写进内存再运行；队列出错时在日志里打印卡住的那个和它前面的，共 24 个（着色器二进制哈希、大小、工作组），编译时打印哈希对应的 SPIR-V |
 | `PANVK_G2_MARK_DIR` | — | 和 `PANVK_G2_MARK=1` 一起用（exp421b 起）：出错时把最近 24 个 dispatch 的 set 0 缓冲区各存前 1 MiB 到这个目录，文件名是 GPU 地址，日志里列出每个 dispatch 用了哪些 |
 | `PANVK_G2_WLS_PAD` | Linux 版 1，Android 版 0（exp422 起） | v15 上给 4 KiB 以内的工作组共享内存每份多留一倍空位。有的游戏着色器会越过共享数组的末尾，紧挨着放时会改坏同时运行的别的工作组，见 2.72 第 12 条 |
+| `PANVK_G2_WLS_BUDGET_MB` | **0**（exp455b 起） | v15，正值以 MiB 计。上次等待全部计算迭代器后累计的活跃 WLS 申请量达到阈值时，在下一次使用 WLS 的普通顶层计算派发前等待全部计算迭代器，允许复用存储块。meta 和嵌套派发不触发。实际用量可超过阈值，额外等待可能增加耗时（2.72 §39） |
 | `PANVK_G2_XFB` | Linux 版 1，Android 版 0（exp423 起） | v15 上报告 `VK_EXT_transform_feedback`，用计算着色器做（`csf/panvk_poly_draw.h`）。vkd3d-proton 没有它就建不了 DX12 设备。见 2.72 第 13 条 |
 | `PANVK_G2_ROBUST_IMAGE2` | Linux 版 1，Android 版 0（exp423 起） | v15 上报告 `robustImageAccess2`。vkd3d-proton 同样要求它。见 2.72 第 13 条 |
 | `PANVK_G2_SKIP_CS` | — | 只用于排查：逗号分开的计算着色器二进制哈希，遇到就跳过这个 dispatch |

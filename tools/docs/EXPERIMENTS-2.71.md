@@ -372,3 +372,9 @@ Policy marker: biblioklept
    - 将 GFXReconstruct 三帧的派发记录与 `calls.jsonl` 逐项核对。每帧直接派发 238 次、间接 213 次，直接网格最大 X 为 5120、Z 为 1。按此推算，网格设置每帧 2067 → 1140 条，少 7416 字节，未测耗时。
    - 每档清空命令缓冲状态 3 次，共模拟 3072 次混合派发。启用位 1 后，底层模拟分配的描述符从 3075 个减至 2310 个。ARM64 QEMU 下用 `record.py` 对四档各录制 basic、shared 两种负载和五种模式，40 组结果除驱动哈希外均与 exp453a 一致。
    - 整包基于 `6010096`，驱动补丁与 `58e4ae4` 相同。电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp454a-6010096-ecbe62b8.zip` 的 SHA256 为 `8f6ebab6be2d3e904bb4a8d139a629bd12b5f92c9deafffb90b24623a89566c4`。平板离线，未安装、未发布，Mali 输出和性能待测。
+
+39. **按累计 WLS 申请量触发复用（exp455b，2026-12-25）**。exp455a（`f512427`）曾按派发次数触发。§17 三帧各有一段 60 次 1×1×1 的派发，模块 5586 与本地 `_nani_prefix_sum_unsorted_instances_per_atlas_entry` 的 SPIR-V 逐字节相同。旧机器码 `dc0dcf8f` 每工作组 WLS 为 256 字节，按 Linux 填充和核心编号跨度 27 推算，60 次共 810 KiB。为避免小派发产生额外等待，`15b5db8` 改用 v15 的 `PANVK_G2_WLS_BUDGET_MB`，默认 0。
+   - `6d7f736` 扩展了[离线录制](BUILD_AND_TEST.md#dx12-和-vulkan-对照)。ARM64 QEMU 下 shared split 每次 256 个工作组，每批 128 次派发，共录 4 批。阈值按 0、54、108、216 MiB 排列，DX12 和 Vulkan 每进程的 6.75 MiB 块申请数均为 128、8、16、32，合计 864、54、108、216 MiB，每批新增等待 0、15、7、3 次。这是模拟分配请求，未测实机内存和耗时。
+   - 每次派发后加屏障的 chain 不变。basic 和单工作组 shared 在 0 与 108 两档记录一致。除驱动哈希及上述申请和等待变化外，记录与 exp454a 一致。主机 `check_dispatch.py` 对 3 × 7 × 2304 = 48384 种组合检查实际 CSF WAIT 指令和依赖，全部通过。
+   - `frame_capture.py` 仅在完整区间有 `wls_wait` 时增加 `wls_waits` 摘要。4 个测试通过，`post439b` 的 18 个区间连同计数器摘要与旧脚本逐字节一致。电脑端 Resilio 的 `drv/` 已同步新版脚本。
+   - Android 和 Linux 版构建通过，整包基于 `f512427`，驱动补丁与 `15b5db8` 相同。电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp455b-f512427-53f01a35.zip` 的 SHA256 为 `30d75044558aada64d2d868ac526504968f6642237a4a885e3a34089d47b223a`。已取代 exp455a，平板离线，未验证 Mali 输出和性能。

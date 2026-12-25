@@ -88,14 +88,22 @@ PAN_G2_BDA_PUSH=5 sh tablet.sh "$DRIVER" result-449-5
 PAN_G2_BDA_PUSH=21 sh tablet.sh "$DRIVER" result-449-21
 ```
 
-**离线核对命令。** 在 WSL 中按上面的流程构建 ARM64 工具，准备 Linux ARM64 驱动和同架构的两个 vkd3d-proton 库。用 [record.py](../translation/record.py) 在 QEMU 和 fakekbase 下运行，每次指定新结果目录。以下命令录制共享内存负载，去掉 `--shared` 可录制基础负载。离线录制每次派发只用一个工作组。
+**WLS 复用对照（2.72 §39）。** 用 quick453 和同一份 exp455b Linux 库先测 108 MiB，再测默认 0。0 档在模拟的 shared split 中单进程仅大块申请就有 864 MiB。核对两组输出哈希，再分别比较 GPU 和录制时间。其余开关保持默认。
+
+```sh
+WORKLOAD=shared SAMPLES=7 PANVK_G2_WLS_BUDGET_MB=108 sh tablet.sh "$DRIVER" result-wls108
+WORKLOAD=shared SAMPLES=7 PANVK_G2_WLS_BUDGET_MB=0 sh tablet.sh "$DRIVER" result-wls0
+```
+
+**离线核对命令。** 在 WSL 中按上面的流程构建 ARM64 工具，准备 Linux ARM64 驱动和同架构的两个 vkd3d-proton 库。用 [record.py](../translation/record.py) 在 QEMU 和 fakekbase 下运行，每次指定新结果目录。以下命令录制每次派发 256 个工作组的共享内存负载，省略 `--groups 256` 默认 1 个，去掉 `--shared` 可录制基础负载。
 
 ```sh
 QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/record.py \
-    /绝对路径/驱动.so 新结果目录 --bin tools/work/tg/dx453 --vkd3d /root/v3/dist --shared
+    /绝对路径/驱动.so 新结果目录 --bin tools/work/tg/dx453 --vkd3d /root/v3/dist \
+    --groups 256 --allocations --shared
 ```
 
-每种模式录制预热 3 批和检查 1 批。比较两份 `record.json` 的 `cases`，核对派发、屏障和 `lazywait` 计数。该工具不提交基准队列，不生成 `measure.py` 的计时结果，计数相同也不能说明等待时间相同。
+每种模式录制预热 3 批和检查 1 批。比较两份 `record.json` 的 `cases`，核对派发、屏障、`lazywait` 和新增的 `wls_wait` 计数。`--allocations` 使用稀疏核心掩码 `0x4770777`，其余设备属性仍由 fakekbase 模拟。`mem_alloc_bytes` 按请求字节数统计每个进程的 MEM_ALLOC 次数，不能当作实机驻留内存。该工具不提交基准队列，不生成 `measure.py` 的计时结果，计数相同也不能说明等待时间相同。
 
 ### DroidDeck 里量游戏性能
 
@@ -125,6 +133,8 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
    [frame_capture.py](../analysis/frame_capture.py) 适用于本项目已具备切换 UID 能力的 adbd。只在应用 UID 下写槽 5、运行 `counter_timeline` 和 DroidDeck 的 glibc Python，采样后恢复原槽值。可选截图由 shell UID 在采样后写入 Resilio 的 `shots/`。文件走 Resilio，ADB 只发命令和读取元数据、摘要。平板解析时只依赖 Python 标准库，电脑保存 `meta.json` 和 `summary.json`。摘要包括各阶段时间中位数、计算着色器按区间平均的前八名、计数器总量和缺失检查。按 `top_compute_mean_ms` 查看着色器时间戳跨度的并集，按 `top_solo_mean_ms` 查看只有一次计算派发且没有其他已记录作业重叠的时长。后者先在整个窗口排除重叠，再按主机区间和着色器归类，连同一着色器的并行派发也排除。两者都可能包含等待。若有记录缺失，独占时长可能偏高。计数器总量覆盖整个采样窗口，不能直接除以完整区间数。
 
    `top_compute_details` 列出计算跨度前 8 名。每个着色器的 `shapes` 按派发次数保留最常见的 3 种组合，包括组内尺寸 `local`、从寄存器读回的工作组数 `grid`、是否间接派发和是否预编译。用 `shape_variants` 查看组合总数。按相邻 present 区间统计该着色器跨度并集的中位数、P95 和最大值。区间缺少任一计算时间戳时从时长统计中排除，记录完整但未派发该着色器时计 0。先核对 `timed_intervals` 和 `excluded_intervals`。P95 取升序第 ⌈0.95 × N⌉ 项，有效区间少于 20 个时等于最大值。
+
+   仅当完整区间内出现 `wls_wait` 事件时，板端和离线摘要才含 `wls_waits`。`intervals` 是含事件的区间数，`count` 是事件总数，`max_per_interval` 是单区间最多次数，`max_active_bytes` 是触发时累计 WLS 申请字节数的最大值。不能据此推算等待时长或常驻内存。
 
    `profile` 把计算、片元、tiling 的时间戳覆盖情况与同一时刻的硬件活动计数对照。要求 1 GHz 时间戳，计算和至少一项图形活动的相关系数都达到 0.7。缺记录或时钟不匹配时查看 `skipped`。只统计完整落在一次计算派发内的计数器样本，两端各留 25 微秒且期间没有其他已记录作业，一个着色器至少 8 个样本。按累计采样时长最多列出 8 个。`ms` 是采样时长，`lsc_per_kcycle` 和 `tex_per_kcycle` 分别是每千个 EXEC_CORE_ACTIVE 周期的 EXEC_MSG_STALLED_LSC 和 EXEC_MSG_STALLED_TEX 计数，不能当百分比。`ext_GBps` 按每个外存读写 beat 32 字节估算，包含其他 GPU 活动。主机用 `python tools/analysis/frame_capture.py read events.log --counters counters.bin` 复查，两个文件均可用 gzip 压缩。
 
@@ -288,7 +298,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 ### 计算派发网格和存储描述符
 
-在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本按 `PANVK_G2_DISPATCH_PACK` 0–3 四档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
+在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本按 `PANVK_G2_DISPATCH_PACK` 0–3 四档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用。另按 3 种 `PANVK_G2_VT_TRACK` 设置和 7 种 WLS 阈值检查 WAIT 掩码与依赖。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
 
 ```sh
 python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
