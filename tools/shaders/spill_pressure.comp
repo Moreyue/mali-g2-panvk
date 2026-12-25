@@ -18,7 +18,19 @@ void main()
    memoryBarrierBuffer();
    barrier();
    uint acc = state;
+#ifdef SPILL_BRANCH
+   [[dont_unroll]] for (uint round = 0; round <= (id & 3u); ++round) {
+      [[branch]] if (((round + id) & 1u) != 0u) {
+         [[unroll]] for (uint i = 0; i < WORDS; ++i)
+            acc = (acc + taps[WORDS - 1u - i]) * 2246822519u;
+      } else {
+         [[unroll]] for (uint i = 0; i < WORDS; ++i)
+            acc = (acc ^ taps[i]) * 2654435769u;
+      }
+   }
+#else
    [[unroll]] for (uint i = 0; i < WORDS; ++i)
       acc = (acc ^ taps[i]) * 2654435769u;
+#endif
    y[id] = acc;
 }
