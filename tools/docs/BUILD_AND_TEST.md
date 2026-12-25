@@ -113,6 +113,10 @@ python3 win/measure.py read wineab --require-vkd3d
 
 `droiddeck-proton-run` 只做初始化。保留两份结果目录后退出专用会话，停止临时 Xvfb，清理本次临时资源。
 
+**拆分 DX12 提交与等待（2.72 §68）。** 按本节流程重建程序，用新版 `dx.exe`、`dx-arm64` 和 [measure.py](../translation/measure.py) 替换 quick462 中的同名文件，并在旁边放置 [wait_diag.py](../translation/wait_diag.py)。另建目录，§68 中将上述 `q472` 路径统一换成 `q474`。在应用侧运行 `tablet.sh` 前、来宾侧运行 `measure.py wine` 前分别设 `export DX_BENCH_WAIT_DIAG=1`。保留成对的 `.txt` 和 `.log`，在两个结果目录的上级运行 `python3 win/wait_diag.py armab wineab`。也可只传一个目录或一份 DX12 日志。
+
+默认关闭。开启后每批多读一次时钟，在标准错误中分别记录 `ExecuteCommandLists`、`Signal` 和 `SetEventOnCompletion(..., NULL)` 的调用耗时。脚本逐批核对前两项之和与原 `submit`、第三项与原 `wait` 是否吻合，按进程输出。读回校验后另对已完成的围栏预热 16 次、计时 4096 次，`completed_null_mean_us` 只反映无需阻塞的调用成本。
+
 每批 128 次派发。`basic` 每次 1 或 256 个工作组。`shared` 固定 256 个工作组，每组的 64 个线程各写 9 个 32 位字，组内同步后从另一线程写入的行读取 4 个字，见 [tile.inc](../translation/tile.inc)。两种负载都逐字核对 CPU 参考值，再核对输出哈希和同一运行环境中的设备标识（Linux UUID、Windows 或 Wine LUID）。另查每组的 `*.log`、ARM64 的 `sha256.json` 和 DroidDeck 的 `graphics-report.txt`，确认实际 GPU、驱动、转译层版本及桥接路径。
 
 Vulkan 两组均用 1.3 的 synchronization2。窄屏障仅同步计算阶段目标缓冲区的写入与后续读写。宽屏障同步计算、光栅化前和片元着色阶段的全局读写，参照 vkd3d-proton `16ff748` 在非光追图形及计算队列上处理缓冲区 UAV 的路径（`libs/vkd3d/command.c` 第 4596、6319、14259 行）。
@@ -456,6 +460,21 @@ FSRUN_GROUPS=128x32 FSRUN_ROBUST=1 FSRUN_INDIRECT=1 FSRUN_TEX_FORMAT_b0=109 \
 **计算纹理读取调度（2.72 §54）。** 普通用户将 `drv/quick465.zip` 解压到可写、可执行的目录，进入该目录，确认 `vulkan_fsrun` 有执行权限，运行 `sh wait_tex_check.sh /绝对路径/Android驱动.so`。[脚本](../device/wait_tex_check.sh) 对 [wait_tex.comp](../fixtures/wait_tex.comp) 的 128×128 和 512×512 输出按默认、位 26、位 26 加 29 正反序逐字节比对。应显示 `128 matched` 和 `512 matched`。此检查只比较三档输出。
 
 **有条件执行纹理聚集（2.72 §63）。** 在仓库根目录用 `glslangValidator -V tools/fixtures/guard_gather.comp -o guard.spv` 编译[正例](../fixtures/guard_gather.comp)，再加 `-DSHARED_GATHER` 编为 `shared.spv`。设 `FSRUN_ROBUST=1`，以普通用户运行 `vulkan_fsrun "$DRIVER" "$SPV" 256 256 1`。固定 Linux 库，`$SPV` 依次取上述两个文件，每个文件分别设 `PAN_G2_GCM_VN=4` 和 `68`，用不同 `FSRUN_DUMP` 文件逐字节比较同一模块两档输出。检查 NIR，正例开启后 `tg4` 应移入分支，反例还要在分支外读取采样值，两档应一致。
+
+**固定次数的采样循环（2.72 §67）。** 在仓库根目录编译 [sampling_loop.comp](../fixtures/sampling_loop.comp)。`TRIPS` 依次取 2、4、8、16、17、32，分别测阈值 4、4、8、16、16、16。另在 16 次时分别加 `-DFORCE_UNROLL`、`-DKEEP_LOOP`，用阈值 4 验证显式提示。各模块用 `spirv-val` 检查。比较 llvmpipe 与 Mali 前，两端使用同一份小端 RGBA16F 原始纹理（SHA256 前缀 `440550e9`）。`PAN_G2_UNROLL` 取阈值乘 256，另设 0 对照默认路径，每次换用独立的输出文件。
+
+```sh
+glslangValidator -V -DTRIPS=16 tools/fixtures/sampling_loop.comp -o l16.spv
+python3 - <<'PY'
+import struct
+from pathlib import Path
+block = b''.join(struct.pack('<H', 0x3000 + (i*419 + j*971) % 3072)
+                 for i in range(1024) for j in range(4))
+Path('fixed.bin').write_bytes(block * 256)
+PY
+FSRUN_GROUPS=64x64 FSRUN_TEX_FORMAT_b1=109 FSRUN_ROBUST=1 FSRUN_TEX_FILE_b0=fixed.bin \
+  PAN_G2_UNROLL=4096 FSRUN_DUMP=l16.4096 vulkan_fsrun "$DRIVER" l16.spv 512 512 1
+```
 
 实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute464b` 目录用位 3 跑一轮八组检查，网格用例自行切换 0、4、3、7、16、23。重视角分别比较 0/8 和 0/16。下例复现 §52 的 `quick462` 对照，固定 WLS 阈值 108 MiB，先测 7 再测 3。该基准只做直接派发，着色器无需 TLS，不能检验位 3、4。其余开关恢复默认，两个结果目录都要是新目录。
 
