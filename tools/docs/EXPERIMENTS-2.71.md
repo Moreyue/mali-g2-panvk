@@ -457,3 +457,8 @@ Policy marker: biblioklept
    - 在同版 Linux 库用 `DX_GCM_AB=1` 比较 shared 负载，PACK 默认，WLS 预算 108 MiB，每进程 61 批。DX12 的 `PAN_G2_GCM_VN` 36 减 4，chain、split 整批中位数分别多 625、914 µs。但两次运行分别相差 +1208/−1398 和 +958/−320 µs，方向不一致。未启用该选项。平板的 Proton 11-19.9 使用同一 vkd3d-proton 提交。直接从 Android 用户环境启动 Wine 可读版本，运行 Windows 程序时找不到来宾的 `/lib/ld-linux-aarch64.so.1`，没有可用的 Wine 数据。
    - Tiny Glade Demo 的显示驱动保持 exp432a，只临时更换运行时 Linux 库。核对游戏进程映射的 inode 与 exp464a 文件一致。关闭桥、补帧与抓帧层，比例 1.0、景深和垂直同步开启，系统调频。对游戏图层的 SurfaceFlinger 实际呈现时间去重，相邻窗口均有重合。开场 1.03 秒 60.00 fps，俯视 12.37 秒 53.33 fps。贴地草丛夜景 18.50 秒共 817 个间隔，平均 44.16 fps，P50/P95/P99 为 24.98/25.05/33.31 ms，70.1% 超过 20 ms。按住顶部箭头 14 秒未必到达同一视角。画面与 §17 的白天不同，不能用两次的差值评估优化。
    - 同一夜景另测 8.12 秒 44.06 fps，期间用普通用户以 50 ms 周期采集全 GPU 计数器，6.40 秒共 129 条、零丢失。`GPU_ACTIVE` 96.10 亿，`ITER_COMP_ACTIVE` 57.05 亿，`ITER_FRAG_ACTIVE` 21.79 亿。着色器核累加的 `EXEC_MSG_STALLED_TEX` 约 219 亿，`EXEC_MSG_STALLED_LSC` 约 105 亿。计数器可以重叠，不能把差值直接换成可节约的毫秒。时间线与摘要在平板解析，原始数据通过 Resilio 的 `shots/night464.tar.gz` 取回。结束后运行库和游戏设置与测试前逐项核对 SHA256 一致。
+
+53. **平板普通用户核对 exp464a Android 驱动输出（2026-12-25）**。本轮只验证正确性，未测性能。
+   - quick440b 的 `vulkan_zs` 在 `PANVK_G2_ZS_EXP` 0/1 下各跑 1728 例，`failed=0 bad=0 skipped=0`。用 compute464b 的 `vulkan_csrun`（SHA256 前缀 `9b32f85a`）跑 quick440b 的 13 个 SPIR-V，设 `CSRUN_ROBUST=1`、参数 `8 65536 3`，`PAN_G2_SPILL` 1/3 均与 `host.log` 一致。旧执行器两档结果彼此一致，但绑定 0 的哈希为 `1dd54ecf`，与参考的 `1e2dfd0d` 不同，不能直接比。
+   - quick443 设 `FSRUN_TEX_FORMAT_b4=97`、64×64，`PAN_G2_ISEL` 3899647/37454079 的 BASE、RED、BARRIER、MASK 输出均与原厂 Mali 逐字节一致。RED、MASK 的哈希与 llvmpipe 不同。
+   - quick444 的 `wait_alu` 在 ISEL 3899647/71008511 下均与主机参考一致。quick445 五种尺寸均通过。quick446 保持默认顶点绑定，两档均为 `programs=4 bad=0`，dual、shadow 像素输出在两档间逐字节相同。

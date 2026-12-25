@@ -34,7 +34,7 @@ Policy marker: biblioklept
 | HSR 预处理 | `PANVK_G2_HSR`（0） | TOTK 比不开慢（20.73 / 20.43，2.2）。LOR 无收益，+10% 为噪声 | 2.2、2.23 |
 | HSR 对有 discard 的片元 | `PANVK_G2_HSR_DISCARD`（0） | 剔除约 3.9 万图元，但 GPU_ACTIVE +9–12%，帧率无收益 | 2.23 |
 | ZS 深度预载模式 | `PANVK_G2_ZS_PRELOAD`（**1**，2.55 起） | 计数器的 quad 和线程减少，帧率不变（LOR 28.10 / 29.80 对 28.22 / 28.52，2.12）。DDR 锁频重测设 1：每帧 GPU_ACTIVE −4.8%，片元线程、quad、late-ZS 测试数都落在原厂值上（2.27） | 2.12、2.27 |
-| 写深度 shader 保留 early kill | `PANVK_G2_ZS_EXP`（v15 Linux 1，Android 0） | exp439a 重视角短测值 1 减少约 31% 片元线程。exp440a 收紧条件后尚未实机验证 | 2.72 §16–§18 |
+| 写深度 shader 保留 early kill | `PANVK_G2_ZS_EXP`（v15 Linux 1，Android 0） | exp439a 重视角短测值 1 减少约 31% 片元线程。exp440a 收紧条件，exp464a Android 版 0/1 各通过 1728 个平板深度用例 | 2.72 §16–§18、§53 |
 | push constant 指针常量预载进 FAU | `PAN_G2_BDA_PUSH`（**5**，2.55 起；7 加顶点，2.69 测过无额外收益） | 锁 DDR 后 `=5` 是 −7.1%（LS 读 59 → 23 M，片元 −9%，tiler +0.44 M），两个构建上重复。2.19 的三个问题修了两个（旧值、分支外读取，2.37），每 draw 重拷没动，默认关。原厂对应的做法是 pilot 程序（2.27） | 2.13、2.27、2.28、2.29、2.37 |
 | `x * frag_w * (1/frag_w)` 折成 `x` | `PAN_G2_FOLD_FRAG_W`（**1**，2.61 起） | TOTK 每 quad `GPU_ACTIVE` −2.2%，指令 −4.4%，FMA −8.3%；LOR 的 shader 不命中 | 2.61 |
 | 三输入按位逻辑按真值表重建 | `PAN_G2_LUT3`（**1**，2.61 起） | TOTK CVT −2%，时间在噪声内；逐位精确，回放里没有变长的 | 2.61 |
