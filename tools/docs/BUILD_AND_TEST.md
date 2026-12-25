@@ -122,12 +122,20 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
 
 - **换驱动不用重新导入**：把 Linux 版的 `.so` 和一个 `icd.json` 放进会话的 `linuxfs/tmp/exp/`，在 `droiddeck-env` 里写 `DD_VK_DRIVER=<icd.json 的路径>`，重启会话生效。量完删掉这一行和目录。
 - **抬内存频率**：root 跑 [memclk.sh](../device/memclk.sh) `[DDR] [L3]`，会话在时不让 DDR 和 L3 降频，会话结束或 `memclk.sh stop` 后还原。`gpufreq_top` 显示的 238 MHz 只是标称值，不用管。
-- **帧率只看上屏时刻**：`dumpsys SurfaceFlinger --latency` 取 `droiddeck_wayland_game` 那一层。每 2.6 秒取一次、只用前 2 秒的历史；取得更勤会把停顿盖住（59 帧量成 55 帧，或者反过来）。比较前记下 `scaling_max_freq` 和板温，热机约 40 秒后 CPU 上限就到 1.5 GHz。
+- **帧率只看上屏时刻**。用 `dumpsys SurfaceFlinger --latency` 取 `droiddeck_wayland_game` 那一层的实际上屏时间。旧流程每 2.6 秒取一次、只用前 2 秒的历史，改变轮询频率可能影响停顿。下面的同进程对照连续取历史，去重并检查重叠。两档保持同一采样频率，记录 `scaling_max_freq` 和温度，避免把系统限频当成驱动差异。
 - **谁在等 GPU**：ftrace 开 `dma_fence_init` 和 `dma_fence_signaled`，时钟选 `mono`，和上屏时刻对起来看。游戏的作业按时完成、合成器的却要等几十毫秒，就是组优先级的问题（2.72 §14）。
 - **逐 pass 时间**：`PANVK_G2_DIAGNOSTICS=1`、`PANVK_G2_PASS_PROF=1`、`PANVK_G2_TRACE_FILE=<文件>`，用 `pprofcs.py` 汇总。它要多花时间，量帧率时关掉。
 - **逐 pass 计数器**：`counter_timeline <微秒> <毫秒> > out.bin`（[源码](../counter_timeline.c)，不用 root）和逐 pass 日志同时采，`python tools/analysis/cnttl.py out.bin <日志>` 对齐两个时钟，列出每个 pass 的读写量和核心占用。日志里计算 pass 可能只有一半的帧，按次数归一。
 - **单个计算着色器计时**：`sh tools/csbench-build.sh` 编出 `vulkan_csbench`，用 **Android 版**的库，锁 GPU 频率，和原厂或另一个开关比。要读上一次结果的着色器（前缀和、剔除、散布）用造的输入会跑死，不要放进去。
 - **原子和子组的正确性**：`tools/shaders/atomic_slots.comp` 加 `tools/analysis/atomic_slots.py`，`tools/shaders/subgroup.comp`，都用 `vulkan_csrun` 跑，和原厂比。
+
+### 同进程对照间接计算任务
+
+exp470a 起，预建应用可读写的 `$LIVE`（64 个 int32 全填 −1）。备份游戏配置，Steam READY 后以应用 UID 在 `game-environment.json` 设置 `PANVK_G2_LIVE` 指向该文件，保持 `droiddeck-env` 不变。启动游戏后核对映射的驱动和 live 文件，固定镜头，保持系统调频，关闭补帧、抓帧层和诊断。
+
+1. 新建结果目录 `$RUN`。以 shell 用户从 `dumpsys SurfaceFlinger --list` 取带编号的完整图层名，运行 [`sh live_present.sh "$RUN/win" "$LAYER"`](../device/live_present.sh)，由脚本创建 `win`。
+2. `0.sf` 出现后立即并行以应用 UID 运行 [`python3 live_frames.py sample "$RUN" "$LIVE" "$PID" "$COUNTER"`](../analysis/live_frames.py)。`$COUNTER` 指向 `counter_timeline`。槽 6 按 `01101001` 切换，每段过渡 0.45 秒、计时 2 秒，结束恢复原值。若两用户目录分开，汇总前将上屏记录放到 `$RUN/win`。
+3. 两端采完后在平板或电脑运行 `python3 live_frames.py read "$RUN"`。脚本检查上屏历史重叠、顺序和计数器覆盖，按窗口内完整上屏间隔归一，分别取每档四段的中位数。可从原采样复算 GPU、计算和片元活跃量、TEX/LSC 等待与显存读写。正常退出后还原临时库和游戏配置。
 
 ### 同一场景保留连续帧
 
