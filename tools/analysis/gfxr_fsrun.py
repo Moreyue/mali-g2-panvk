@@ -1,0 +1,119 @@
+"""Stage one GFXReconstruct raw dispatch dump for vulkan_fsrun.
+
+For direct 2D dispatches with UBOs, mip-zero texel fetches and a single
+storage image. Supply the original SPIR-V separately. Check the shader for
+push constants, device addresses, view swizzles and specialization before
+use. Validate a single invocation against reference.bin on the replay ICD.
+"""
+import argparse
+import json
+from pathlib import Path
+import shutil
+
+# VkFormat, bytes per texel. Keep in sync with vulkan_fsrun.c.
+FORMATS = {
+    "R8_UNORM": (9, 1), "R8G8B8A8_UNORM": (37, 4), "R8G8B8A8_SNORM": (38, 4),
+    "R8G8B8A8_SRGB": (43, 4), "B8G8R8A8_UNORM": (44, 4),
+    "A2B10G10R10_UNORM_PACK32": (64, 4), "R16_SFLOAT": (76, 2),
+    "R16G16_SFLOAT": (83, 4), "R16G16B16A16_SFLOAT": (97, 8),
+    "R32_UINT": (98, 4), "R32_SINT": (99, 4), "R32_SFLOAT": (100, 4),
+    "R32G32_UINT": (101, 8), "R32G32_SFLOAT": (103, 8),
+    "R32G32B32A32_SFLOAT": (109, 16),
+}
+
+
+def positive(n):
+    if type(n) is not int or n <= 0:
+        raise ValueError(f"Expected a positive integer, got {n!r}")
+    return n
+
+
+def prepare(manifest, index, dest):
+    entries = json.loads(manifest.read_text(encoding="utf-8"))
+    opts = entries[0]["header"]["DumpResourcesOptions"]
+    if not all(opts[k] for k in ("DumpBeforeCommand", "DumpAllDescriptors", "DumpRawImages")):
+        raise ValueError("Need raw images and all descriptors before dispatch")
+    if opts["BinaryFileCompressionType"].lower() != "none":
+        raise ValueError("Need uncompressed .bin files")
+    matches = [cmd for entry in entries for cmd in entry.get("dispatchCommands", [])
+               if cmd["dispatchIndex"] == index]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one dispatch at {index}, found {len(matches)}")
+    cmd = matches[0]
+    p = cmd["parameters"]
+    if p["dispatchType"] != "vkCmdDispatch" or p["groupCountZ"] != 1:
+        raise ValueError("Need a direct 2D dispatch")
+    env = {"FSRUN_GROUPS": f'{positive(p["groupCountX"])}x{positive(p["groupCountY"])}'}
+    sources = {}
+    seen = set()
+    images = set()
+
+    def stage(name, filename, size):
+        # Use adjacent files only, even when the dump records absolute paths.
+        src = manifest.parent / Path(filename.replace("\\", "/")).name
+        if src.suffix != ".bin" or src.is_symlink() or src.stat().st_size != positive(size):
+            raise ValueError(f"Invalid raw resource {src}, expected {size} bytes")
+        sources[name] = src
+        return name
+
+    for d in cmd["descriptors"]["compute"]:
+        s, b = d["set"], d["binding"]
+        if type(s) is not int or type(b) is not int or not 0 <= s < 8 or b < 0:
+            raise ValueError("Invalid descriptor location")
+        key = f"s{s}b{b}"
+        if key in seen or d["arrayIndex"] != 0:
+            raise ValueError(f"{key}: arrays and duplicate bindings are unsupported")
+        seen.add(key)
+        kind = d["type"]
+        if kind in ("VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER", "VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC"):
+            # GFXReconstruct has already applied the descriptor and dynamic offsets.
+            env[f"FSRUN_UBO_{key}"] = stage(f"{key}.bin", d["file"], d["size"])
+            continue
+        target = kind == "VK_DESCRIPTOR_TYPE_STORAGE_IMAGE"
+        if not target and kind != "VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE":
+            raise ValueError(f"{key}: unsupported descriptor {kind}")
+        if d["imageId"] in images:
+            raise ValueError(f"{key}: aliased images are unsupported")
+        images.add(d["imageId"])
+        w, h, z = d["extent"]
+        if (d["imageType"] != "VK_IMAGE_TYPE_2D" or z != 1 or d["layers"] != 1
+                or d["sampleCount"] != 1 or len(d["subresources"]) != 1):
+            raise ValueError(f"{key}: expected a single 2D subresource")
+        r = d["subresources"][0]
+        if (r["aspect"] != "COLOR" or r["mipLevel"] or r["arrayLayer"] or r["depth"]
+                or r["dimensions"] != d["extent"]):
+            raise ValueError(f"{key}: expected color mip zero")
+        fmt, stride = FORMATS[d["format"].removeprefix("VK_FORMAT_")]
+        size = positive(w) * positive(h) * stride
+        if r["size"] != size:
+            raise ValueError(f"{key}: expected tightly packed pixels")
+        env[f"FSRUN_TEX_FORMAT_{key}"] = fmt
+        if target:
+            if "reference.bin" in sources or r["beforeSize"] != size:
+                raise ValueError("Need one storage image with before and after data")
+            env["TARGET_W"], env["TARGET_H"] = w, h
+            stage("reference.bin", r["file"], size)
+            env[f"FSRUN_TEX_FILE_{key}"] = stage(f"{key}.bin", r["beforeFile"], size)
+        else:
+            env[f"FSRUN_TEX_SIZE_{key}"] = f"{w}x{h}"
+            env[f"FSRUN_TEX_FILE_{key}"] = stage(f"{key}.bin", r["file"], size)
+    if "reference.bin" not in sources:
+        raise ValueError("Missing storage image")
+    dest.mkdir()
+    for name, src in sources.items():
+        shutil.copyfile(src, dest / name)
+    with (dest / "env.sh").open("w", encoding="ascii", newline="\n") as f:
+        for name, value in env.items():
+            print(f"export {name}={value}", file=f)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("dispatch_index", type=int)
+    parser.add_argument("new_directory", type=Path)
+    args = parser.parse_args()
+    try:
+        prepare(args.manifest, args.dispatch_index, args.new_directory)
+    except (OSError, KeyError, ValueError, TypeError, IndexError) as err:
+        parser.error(f"cannot stage dump: {err}")
