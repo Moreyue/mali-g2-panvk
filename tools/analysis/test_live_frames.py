@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -40,6 +42,44 @@ class LiveFramesTest(unittest.TestCase):
         (self.win / "list").write_text("game#1\ngame#2\n")
         with self.assertRaisesRegex(ValueError, "layer"):
             live.summarize(self.d)
+
+    def test_refresh_rounding_and_mixed_rates(self):
+        path = self.win / "0.sf"
+        path.write_text(path.read_text().replace("8333333", "16666667"))
+        default = live.summarize(self.d)
+        self.assertNotIn("refresh", default)
+        result = live.summarize(self.d, target_fps=60)
+        check = result.pop("refresh")
+        self.assertEqual(result, default)
+        self.assertEqual(check["period_ns_counts"], {"16666667": 1, "8333333": 1})
+        self.assertEqual(check["below_target"], [])
+        self.assertEqual(live.summarize(self.d, target_fps=60.01)["refresh"]["below_target"],
+                         ["0.sf"])
+
+    def test_cli_reports_slow_dump_without_dropping_counters(self):
+        path = self.win / "1.sf"
+        path.write_text(path.read_text().replace("8333333", "20000000"))
+        cmd = [sys.executable, "-B", live.__file__, "read", self.d, "--fixed-view", "--target-fps"]
+        slow = subprocess.run([*cmd, "60"], capture_output=True, text=True)
+        self.assertEqual(slow.returncode, 1)
+        self.assertIn("1.sf", slow.stderr)
+        result = json.loads(slow.stdout)
+        self.assertEqual(result["refresh"]["below_target"], ["1.sf"])
+        self.assertEqual(result["refresh"]["min_hz"], 50)
+        self.assertEqual(result["medians"][0]["gpu_per_frame"], 100)
+        ok = subprocess.run([*cmd, "50"], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(ok.stdout)["refresh"]["below_target"], [])
+
+    def test_invalid_refresh_inputs(self):
+        for target in (0, -1, float("inf"), float("nan")):
+            with self.subTest(target=target), self.assertRaisesRegex(ValueError, "target FPS"):
+                live.summarize(self.d, target_fps=target)
+        path = self.win / "0.sf"
+        original = path.read_text()
+        for header in ("", "0", "-1", "not-a-period", "1 2 3"):
+            path.write_text(original.replace("8333333", header))
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, "period.*0.sf"):
+                live.summarize(self.d, target_fps=60)
 
     def test_fixed_view_rejects_inconsistent_work_per_present(self):
         self.assertEqual(live.summarize(self.d, fixed_view=True)["medians"][0]["compute_jobs_per_present"], 10)

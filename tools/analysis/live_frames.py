@@ -4,7 +4,9 @@ Run sample as the app and record overlapping --latency dumps as shell, in parall
 Read either on device or after sync. Only Python's standard library is needed.
 """
 import argparse
+from collections import Counter
 import json
+import math
 import mmap
 from pathlib import Path
 import re
@@ -79,7 +81,7 @@ def sample(folder, live, pid, sampler, slot=6):
     (folder / "windows.json").write_text(json.dumps(windows))
 
 
-def presents(folder):
+def presents(folder, *, periods=None):
     files = sorted(folder.glob("*.sf"), key=lambda p: int(p.stem))
     layers = folder / "list"
     if layers.exists():
@@ -89,7 +91,13 @@ def presents(folder):
     seen = set()
     previous = None
     for path in files:
-        current = {int(fields[1]) for line in path.read_text().splitlines()
+        lines = path.read_text().splitlines()
+        if periods is not None:
+            header = lines[0].strip() if lines else ""
+            if not header.isdecimal() or not 0 < int(header) < 2**63:
+                raise ValueError(f"Invalid SurfaceFlinger refresh period at {path}")
+            periods[path.name] = int(header)
+        current = {int(fields[1]) for line in lines
                    if len(fields := line.split()) == 3 and 0 < int(fields[1]) < 2**62}
         if not current or (previous is not None and previous.isdisjoint(current)):
             raise ValueError(f"Empty or non-overlapping SurfaceFlinger history at {path}")
@@ -100,8 +108,19 @@ def presents(folder):
     return sorted(seen)
 
 
-def summarize(folder, *, fixed_view=False):
-    times = presents(folder / "win")
+def positive_fps(value):
+    fps = float(value)
+    if not math.isfinite(fps) or fps <= 0:
+        raise ValueError("Expected a finite positive target FPS")
+    return fps
+
+
+def summarize(folder, *, fixed_view=False, target_fps=None):
+    periods = None
+    if target_fps is not None:
+        target_fps = positive_fps(target_fps)
+        periods = {}
+    times = presents(folder / "win", periods=periods)
     windows = json.loads((folder / "windows.json").read_text())
     if tuple(w[0] for w in windows) != ORDER:
         raise ValueError("Incomplete A/B sequence")
@@ -144,8 +163,15 @@ def summarize(folder, *, fixed_view=False):
     medians = [{k: statistics.median(r[k] for r in runs if r["mode"] == m) for k in keys}
                for m in (0, 1)]
     slot = folder / "slot.json"
-    return dict(medians=medians, runs=runs, samples=len(counts),
-                slot=json.loads(slot.read_text()) if slot.exists() else 6)
+    result = dict(medians=medians, runs=runs, samples=len(counts),
+                  slot=json.loads(slot.read_text()) if slot.exists() else 6)
+    if periods is not None:
+        # SurfaceFlinger reports whole nanoseconds, e.g. 16666667 for 60 Hz.
+        limit = 1e9 / target_fps + 0.5
+        result["refresh"] = dict(target_fps=target_fps, min_hz=1e9 / max(periods.values()),
+                                 period_ns_counts=Counter(map(str, periods.values())),
+                                 below_target=[name for name, ns in periods.items() if ns > limit])
+    return result
 
 
 if __name__ == "__main__":
@@ -162,8 +188,16 @@ if __name__ == "__main__":
     read.add_argument("folder", type=Path)
     read.add_argument("--fixed-view", action="store_true",
                       help="reject runs with inconsistent GPU job counts per present")
+    read.add_argument("--target-fps", type=positive_fps,
+                      help="report display refresh periods and exit 1 after printing the summary "
+                           "if any dump reports a refresh rate below the target")
     args = parser.parse_args()
     if args.op == "sample":
         sample(args.folder, args.live, args.pid, args.sampler.resolve(), args.slot)
     else:
-        print(json.dumps(summarize(args.folder, fixed_view=args.fixed_view), indent=2))
+        result = summarize(args.folder, fixed_view=args.fixed_view, target_fps=args.target_fps)
+        print(json.dumps(result, indent=2))
+        if args.target_fps is not None and (bad := result["refresh"]["below_target"]):
+            raise SystemExit(f"SurfaceFlinger refresh below {args.target_fps:g} fps in "
+                             f"{len(bad)} dump(s), starting at {bad[0]} "
+                             f"(minimum {result['refresh']['min_hz']:.6g} Hz)")
