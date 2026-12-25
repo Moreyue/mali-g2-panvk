@@ -29,6 +29,19 @@ class EncoderTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.directory.cleanup()
 
+    def test_v15_minmax3_and_mkvec_sources(self):
+        for word, name, sources in [
+                (0x01fc0401802f8584, 'FMAX3', (132, 133, 303)),
+                (0x01f8130000999693, 'FMIN3', (147, 150, 153)),
+                (0x017e0780c0c0c004, 'MKVEC', (4, 448, 448)),
+                (0x017b0700c087c0c0, 'MKVEC', (448, 448, 135))]:
+            entry, fields = self.new.decode(word)
+            self.assertEqual(entry.get('name'), name)
+            self.assertEqual(tuple(fields[f'src{i}'] for i in range(3)), sources)
+            if name == 'MKVEC':
+                self.assertEqual(fields['lanes2'], self.new.enums['swiz8_2_full_m']['b01'])
+            self.assertEqual(self.new.encode(name, entry.get('variant'), **fields), word)
+
     def test_saturated_add_with_negative_zero(self):
         old = self.old.encode('FADD', 'f32', src0=101, src1=192,
                               dest_register_index=37, dest_width_narrow='none',

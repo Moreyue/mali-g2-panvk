@@ -1,4 +1,5 @@
 import argparse
+import copy
 import json
 from pathlib import Path
 import struct
@@ -25,7 +26,17 @@ class ISA:
         }
         self.instructions = {}
         self.patterns = []
-        for e in self.root.findall('instruction'):
+        instructions = self.root.findall('instruction')
+        if arch == 15:
+            # va_pack.c emits the three-input min/max forms too. The XML
+            # describes only FCLAMP in this group, with the same operands.
+            clamp = self.root.find("instruction[@name='FCLAMP'][@variant='f32']")
+            for name, opcode in [('FMIN3', 0), ('FMAX3', 3)]:
+                op = copy.deepcopy(clamp)
+                op.set('name', name)
+                op.find("field[@name='opcode2']").set('exact', str(opcode))
+                instructions.append(op)
+        for e in instructions:
             if not active(e, arch):
                 continue
             key = e.get('name'), e.get('variant', '')
@@ -119,11 +130,14 @@ class ISA:
             for f in list(pending):
                 expr = f.find('expression')
                 if expr is None:
-                    continue
-                try:
-                    values[f.get('name')] = self.expression(expr, values)
-                except KeyError:
-                    continue
+                    if f.get('exact') is None:
+                        continue
+                    values[f.get('name')] = self.number(f.get('exact'), f.get('type'))
+                else:
+                    try:
+                        values[f.get('name')] = self.expression(expr, values)
+                    except KeyError:
+                        continue
                 pending.remove(f)
                 progress = True
             if not progress:
