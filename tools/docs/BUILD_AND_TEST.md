@@ -178,13 +178,15 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
 
 ### 同进程对照间接计算任务
 
-exp470a 起，预建应用可读写的 `$LIVE`（64 个 int32 全填 −1）。备份游戏配置，Steam READY 后以应用 UID 在 `game-environment.json` 设置 `PANVK_G2_LIVE` 指向该文件，保持 `droiddeck-env` 不变。启动游戏后核对映射的驱动和 live 文件，固定镜头，保持系统调频，关闭补帧、抓帧层和诊断。
+exp470a 起，预建应用可读写的 `$LIVE`（64 个 int32 全填 −1）。备份游戏配置，Steam READY 后以应用 UID 在 `game-environment.json` 设置 `PANVK_G2_LIVE` 指向该文件，保持 `droiddeck-env` 不变。若测槽 8，启动游戏前还须在同一配置中设 `PANVK_G2_IDVS_EARLY=0`，默认自动模式会忽略槽 8。启动游戏后核对映射的驱动和 live 文件，固定镜头，保持系统调频，关闭补帧、抓帧层和诊断。
 
-DroidDeck 0.9.0 中，Tiny Glade Demo 若显示 `PrimaryUnsupported`，在 3408×2272 横屏、未滚动时点左侧蓝条（1432, 2084）继续。无需更改厂商号。`dev.skip_splash` 和 `dev.skip_welcome` 单独启用均未跳过提示。
+DroidDeck 0.9.0 中，Tiny Glade Demo 的“请检查显卡驱动程序”对应日志中的 `PrimaryUnsupported`。要免去每次确认，在“游戏环境”选 **Tiny Glade Demo（2932580）**，在“自定义变量”添加小写的 `force_vk_vendor`，值为十进制 `4098`，保存并重开会话。不要写入共享环境。PanVK 仍在 Mali 上运行，向该游戏报告 AMD 厂商号，可能影响按厂商选择的代码路径。删除该变量并重开会话即可还原。核对日志中有 `Attempting to create supported Vulkan device`，没有 `Running GPU selection screen`。测试对照组应使用相同的厂商号并注明（2.72 §75）。
+
+使用原始 ARM 厂商号时，在 3408×2272 横屏、未滚动时点左侧蓝条（1432, 2084）“忽略并启动游戏”继续。`dev.skip_splash` 和 `dev.skip_welcome` 单独启用均未跳过提示。
 
 1. 新建结果目录 `$RUN`。以 shell 用户从 `dumpsys SurfaceFlinger --list` 取带编号的完整图层名，运行 [`sh live_present.sh "$RUN/win" "$LAYER"`](../device/live_present.sh)，由脚本创建 `win`。
-2. `0.sf` 出现后立即并行以应用 UID 运行 [`python3 live_frames.py sample "$RUN" "$LIVE" "$PID" "$COUNTER"`](../analysis/live_frames.py)。`$COUNTER` 指向 `counter_timeline`。默认切换槽 6 的间接计算任务，exp475a 起加 `--slot 7` 改测跳过零实例间接绘制。另一个开关保持默认。所选槽按 `01101001` 切换，每段过渡 0.45 秒、计时 2 秒，结束恢复原值。`slot.json` 记录槽号，旧目录默认为 6。若两用户目录分开，汇总前将上屏记录放到 `$RUN/win`。
-3. 两端采完后在平板或电脑运行 `python3 live_frames.py read "$RUN" --fixed-view`。除上屏历史重叠、顺序和计数器覆盖外，固定视角还按段检查每次上屏的计算和片元作业数。任一项的八段中位数至少为 1 且有段偏离该值超过 20%，整轮拒绝，防止把合成器刷新当成游戏帧。移动视角时省略此参数。按窗口内完整上屏间隔归一，分别取每档四段的中位数。正常退出后还原临时库和游戏配置。
+2. `0.sf` 出现后立即并行以应用 UID 运行 [`python3 live_frames.py sample "$RUN" "$LIVE" "$PID" "$COUNTER"`](../analysis/live_frames.py)。`$COUNTER` 指向 `counter_timeline`。默认切换槽 6 的间接计算任务，exp475a 起加 `--slot 7` 改测跳过零实例间接绘制。exp478a 起加 `--slot 8` 对照 varying 着色时机（0 为 Deferred，1 为 Early）。每次开始录制命令缓冲时读取一次，两档均按 Deferred 跟踪依赖。其余槽保持默认。所选槽按 `01101001` 切换，每段过渡 0.45 秒、计时 2 秒，结束恢复原值。`slot.json` 记录槽号，旧目录默认为 6。若两用户目录分开，汇总前将上屏记录放到 `$RUN/win`。
+3. 两端采完后在平板或电脑运行 `python3 live_frames.py read "$RUN" --fixed-view`。除上屏历史重叠、顺序和计数器覆盖外，固定视角还按段检查每次上屏的计算和片元作业数。任一项的八段中位数至少为 1 且有段偏离该值超过 20%，整轮拒绝，防止把合成器刷新当成游戏帧。移动视角时省略此参数。按窗口内完整上屏间隔归一，分别取每档四段的中位数。测槽 8 时核对位置与 varying 的 warp 数、等待位置着色的周期、可见 DVS 图元数、DVS warp 数和指令缓存供给不足的周期，同时比较 tiler 活跃周期和外存读写量（2.72 §74）。正常退出后还原临时库和游戏配置。
 
 ### 同一场景保留连续帧
 
@@ -478,6 +480,20 @@ FSRUN_GROUPS=128x32 FSRUN_ROBUST=1 FSRUN_INDIRECT=1 FSRUN_TEX_FORMAT_b0=109 \
 **计算纹理读取调度（2.72 §54）。** 普通用户将 `drv/quick465.zip` 解压到可写、可执行的目录，进入该目录，确认 `vulkan_fsrun` 有执行权限，运行 `sh wait_tex_check.sh /绝对路径/Android驱动.so`。[脚本](../device/wait_tex_check.sh) 对 [wait_tex.comp](../fixtures/wait_tex.comp) 的 128×128 和 512×512 输出按默认、位 26、位 26 加 29 正反序逐字节比对。应显示 `128 matched` 和 `512 matched`。此检查只比较三档输出。
 
 **有条件执行纹理聚集（2.72 §63）。** 在仓库根目录用 `glslangValidator -V tools/fixtures/guard_gather.comp -o guard.spv` 编译[正例](../fixtures/guard_gather.comp)，再加 `-DSHARED_GATHER` 编为 `shared.spv`。设 `FSRUN_ROBUST=1`，以普通用户运行 `vulkan_fsrun "$DRIVER" "$SPV" 256 256 1`。固定 Linux 库，`$SPV` 依次取上述两个文件，每个文件分别设 `PAN_G2_GCM_VN=4` 和 `68`，用不同 `FSRUN_DUMP` 文件逐字节比较同一模块两档输出。检查 NIR，正例开启后 `tg4` 应移入分支，反例还要在分支外读取采样值，两档应一致。
+
+**移位与位运算合并（2.72 §74）。** 在仓库根目录编译 [shift_logic.comp](../fixtures/shift_logic.comp)，用 [shift_logic.py](../analysis/shift_logic.py) 生成 CPU 参考。覆盖 0–31 位动态移位、左右操作数、移位结果复用、算术右移和取反。用 Resilio 将 `shift.spv`、`ref.bin`、`zero.bin` 送到平板，在同一目录以普通用户运行下半段。`DRIVER` 指向 Linux 驱动库，保持 `PAN_G2_ISEL` 位 16 默认开启。每个线程写 12 个 32 位字，4096 个线程的输出应与参考逐字节一致。
+
+```sh
+glslangValidator -V --target-env vulkan1.1 tools/fixtures/shift_logic.comp -o shift.spv
+spirv-val --target-env vulkan1.1 shift.spv
+python3 tools/analysis/shift_logic.py ref.bin
+dd if=/dev/zero of=zero.bin bs=196608 count=1
+
+# 平板
+FSRUN_GROUPS=64x1 FSRUN_SSBO_s0b0=zero.bin FSRUN_OUTPUT=s0b0 \
+  FSRUN_ROBUST=1 FSRUN_DUMP=shift.bin vulkan_fsrun "$DRIVER" shift.spv 4096 1 3
+cmp ref.bin shift.bin
+```
 
 **固定次数的采样循环（2.72 §67）。** 在仓库根目录编译 [sampling_loop.comp](../fixtures/sampling_loop.comp)。`TRIPS` 依次取 2、4、8、16、17、32，分别测阈值 4、4、8、16、16、16。另在 16 次时分别加 `-DFORCE_UNROLL`、`-DKEEP_LOOP`，用阈值 4 验证显式提示。各模块用 `spirv-val` 检查。比较 llvmpipe 与 Mali 前，两端使用同一份小端 RGBA16F 原始纹理（SHA256 前缀 `440550e9`）。`PAN_G2_UNROLL` 取阈值乘 256，另设 0 对照默认路径，每次换用独立的输出文件。
 
