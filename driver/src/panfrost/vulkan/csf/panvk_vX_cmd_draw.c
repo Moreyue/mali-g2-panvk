@@ -6145,15 +6145,38 @@ static void
 g2_track_frag_vertex(struct panvk_cmd_buffer *cmdbuf, const struct g2_draw_mem *d)
 {
    struct g2_track *t = &cmdbuf->state.g2_track;
+   const struct panvk_g2_mem_info *m = &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem;
 
+   /* Bit 12: a dispatch may go ahead of the vertex/tiler work, too, when the wait on the fragment
+    * subqueue is the only one for it (cf_for_vt), so all that reads is listed. */
+   if (panvk_per_arch(g2_vt_track)() & 4096) {
+      g2_draw_mem_track(&t->cw[1], &t->cp[1], d, false, m);
+      if (!g2_track_vt_reads(cmdbuf, d, &t->cp[1]) || cmdbuf->state.gfx.poly.last)
+         t->cp[1].all = true;
+      t->ci_unknown[1] |= !g2_track_image_reads(to_panvk_device(cmdbuf->vk.base.device),
+                                                &cmdbuf->g2_view_cache, &t->cp[1],
+                                                &cmdbuf->state.gfx.desc_state, m);
+   }
    if (cmdbuf->state.g2_idvs_early) {
       panvk_g2_rec_stat(PANVK_G2_REC_IDVS_EARLY);
       return;
    }
-   g2_draw_mem_track(&t->cw[1], &t->cv[1], d, false,
-                     &cmdbuf->state.gfx.vs.shader->desc_info.g2_mem);
+   g2_draw_mem_track(&t->cw[1], &t->cv[1], d, false, m);
    for (uint32_t k = d->promo; k < d->ib; k++)
       g2_ranges_add(&t->cv[1], d->r[k].lo, d->r[k].hi);
+}
+
+/* Bit 12: the images the fragment shader of a draw samples. */
+static void
+g2_track_frag_images(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *fs)
+{
+   struct g2_track *t = &cmdbuf->state.g2_track;
+
+   if (panvk_per_arch(g2_vt_track)() & 4096)
+      t->ci_unknown[1] |= !g2_track_image_reads(to_panvk_device(cmdbuf->vk.base.device),
+                                                &cmdbuf->g2_view_cache, &t->ca[1],
+                                                &cmdbuf->state.gfx.desc_state,
+                                                &fs->desc_info.g2_mem);
 }
 
 /* Whether a shader may write memory. */
@@ -6195,9 +6218,12 @@ g2_track_vertex(struct panvk_cmd_buffer *cmdbuf, const struct g2_draw_mem *d)
 
    if (r->all)
       return;
+   const bool ahead = panvk_per_arch(g2_vt_track)() & 4096;
    if (vs->info.writes_global || g2_mem_writes(m) || m->unknown_r || m->global_r || m->img_unknown ||
-       m->img_count || vs->info.reads_images || cmdbuf->state.uses_poly_heap ||
-       !g2_track_vt_reads(cmdbuf, d, r))
+       (!ahead && (m->img_count || vs->info.reads_images)) || cmdbuf->state.uses_poly_heap ||
+       !g2_track_vt_reads(cmdbuf, d, r) ||
+       (ahead && !g2_track_image_reads(to_panvk_device(cmdbuf->vk.base.device),
+                                       &cmdbuf->g2_view_cache, r, &cmdbuf->state.gfx.desc_state, m)))
       r->all = true;
 }
 
@@ -6322,6 +6348,7 @@ g2_track_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_draw_info *dra
                         true, &fs->desc_info.g2_mem);
       if (opts & 2048)
          g2_draw_mem_track(&t->cw[1], &t->ca[1], &d, true, &fs->desc_info.g2_mem);
+      g2_track_frag_images(cmdbuf, fs);
    }
    t->vt_new = true;
    if (opts & 2048)
@@ -9330,6 +9357,8 @@ panvk_per_arch(cmd_draw_fullscreen)(struct vk_command_buffer *cmd,
                            true, &fs_desc_info->g2_mem);
       if (fs && (panvk_per_arch(g2_vt_track)() & 2048))
          g2_draw_mem_track(&t->cw[1], &t->ca[1], &d, true, &fs_desc_info->g2_mem);
+      if (fs)
+         g2_track_frag_images(cmdbuf, cmdbuf->state.gfx.fs.shader);
       t->vt_new = true;
       if (panvk_per_arch(g2_vt_track)() & 2048)
          g2_track_frag_vertex(cmdbuf, &d);

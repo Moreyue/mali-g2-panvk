@@ -458,9 +458,11 @@ struct panvk_g2_mem_use {
    uint16_t index;
    uint16_t count;
 };
-/* The textures of a vertex or fragment shader are listed one descriptor each; img_unknown: there are
- * others. Materials of games have more than a dozen. */
+/* The textures of a vertex, fragment or compute shader are listed one descriptor each; img_unknown:
+ * there are others. Materials of games have more than a dozen. */
 #define PANVK_G2_MEM_IMAGES 32
+/* Storage images, compute shaders only. */
+#define PANVK_G2_MEM_SIMAGES 12
 struct panvk_g2_mem_info {
    uint8_t valid, unknown_r, unknown_w;
    /* It reads through device addresses. Those only reach buffers (panvk_device::g2_bufs[1]). */
@@ -472,6 +474,13 @@ struct panvk_g2_mem_info {
       uint16_t set;
       uint16_t index;
    } img[PANVK_G2_MEM_IMAGES];
+   /* The storage images of a compute shader. unknown_r and unknown_w say nothing about those listed
+    * here; one that cannot be is unknown memory. */
+   uint8_t simg_count;
+   struct {
+      uint8_t set, write;
+      uint16_t index;
+   } simg[PANVK_G2_MEM_SIMAGES];
 };
 
 struct panvk_shader_desc_info {

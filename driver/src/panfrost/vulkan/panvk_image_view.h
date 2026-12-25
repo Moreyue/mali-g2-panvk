@@ -33,6 +33,8 @@ struct panvk_image_view {
    struct {
       uint64_t lo, hi;
       uint64_t key[PANVK_MAX_PLANES];
+      /* and of the first storage descriptor */
+      uint64_t sto_key;
    } g2_mem;
 
    struct {

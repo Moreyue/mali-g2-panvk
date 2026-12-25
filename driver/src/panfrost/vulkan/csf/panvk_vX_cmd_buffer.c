@@ -529,7 +529,11 @@ panvk_per_arch(g2_vt_follow_buffers)(void)
  * with every buffer alive and with the images read by its vertex shaders, and waits there.
  * Bit 7: a vertex shader that loads through device addresses waits only when the work waited for
  * wrote to a buffer whose address can be had. Without it every such draw waits.
- * Bit 8: log every 5 s how often and why a submission waited. */
+ * Bit 8: log every 5 s how often and why a submission waited.
+ * Bit 12, with bits 1 and 11: a dispatch goes ahead of the fragment and vertex/tiler work the
+ * compute subqueue would wait for when it reads no buffer and no image that work writes, and
+ * writes none that it touches; what a dispatch writes to storage images is listed as well. Default
+ * off Android. Bit 13, with bit 12: whatever it touches, wrong, as a check of tests only. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_vt_track, "PANVK_G2_VT_TRACK", -1)
 
 unsigned
@@ -544,7 +548,7 @@ panvk_per_arch(g2_vt_track)(void)
       /* 2274 = bits 1, 5, 6, 7, 11 for every application (exp312; exp301 to exp311 226, before that
        * 2, with 162 in Lost Odyssey Recomp and 226 in TOTKDroid by package name). */
       if (!set)
-         v = 2274;
+         v = DETECT_OS_ANDROID ? 2274 : 2274 | 4096;
       mesa_logi("panvk g2: vt.track=%d (%s)", v, set ? "set" : "default");
       p_atomic_set(&value, v);
    }
@@ -1468,7 +1472,27 @@ panvk_per_arch(g2_track_dispatch)(struct panvk_cmd_buffer *cmdbuf,
 
    g2_track_check_compute(cmdbuf);
    if (!cmdbuf->state.g2_meta_compute) {
-      g2_track_add_shader(w, a, &cmdbuf->state.compute.desc_state, &shader->desc_info.g2_mem);
+      const struct panvk_descriptor_state *ds = &cmdbuf->state.compute.desc_state;
+      const struct panvk_g2_mem_info *m = &shader->desc_info.g2_mem;
+      const bool list = panvk_per_arch(g2_vt_track)() & 4096;
+      struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+
+      g2_track_add_shader(w, a, ds, m);
+      g2_track_views_begin(dev, &cmdbuf->g2_view_cache);
+      for (uint32_t k = 0; k < m->simg_count; k++) {
+         uint64_t lo, hi;
+
+         if (!list || !dev->g2_views.ht ||
+             !g2_track_desc_view(dev, &cmdbuf->g2_view_cache, ds, m->simg[k].set, m->simg[k].index,
+                                 &lo, &hi)) {
+            a->all = true;
+            w->all |= m->simg[k].write;
+            continue;
+         }
+         g2_ranges_add(a, lo, hi);
+         if (m->simg[k].write)
+            g2_ranges_add(w, lo, hi);
+      }
    } else if (cmdbuf->state.g2_xfer_known) {
       g2_ranges_add(w, cmdbuf->state.g2_xfer_w[0], cmdbuf->state.g2_xfer_w[1]);
       g2_ranges_add(a, cmdbuf->state.g2_xfer_w[0], cmdbuf->state.g2_xfer_w[1]);
@@ -1848,6 +1872,42 @@ g2_pm_barrier_ok(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info,
           !g2_barrier_touches_host(info);
 }
 
+/* PANVK_G2_VT_TRACK bit 12: of the waits in mask the compute subqueue has deferred, those the
+ * dispatch being recorded does not need. They stay deferred, for what is recorded next. */
+static uint32_t
+g2_dispatch_ahead(struct panvk_cmd_buffer *cmdbuf, uint32_t mask)
+{
+   const uint32_t f = PANVK_SUBQUEUE_FRAGMENT, vt = PANVK_SUBQUEUE_VERTEX_TILER;
+   __typeof__(cmdbuf->state.g2_ahead) *ah = &cmdbuf->state.g2_ahead;
+   const int32_t *point = cmdbuf->state.g2_lazy.sync_point[PANVK_SUBQUEUE_COMPUTE];
+
+   if (ah->valid && ah->mask == mask && ah->point[f] == point[f] && ah->point[vt] == point[vt])
+      return ah->keep;
+
+   struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   const struct panvk_shader *cs = cmdbuf->state.compute.shader;
+   uint32_t keep = 0;
+
+   for (uint32_t x = 0; x < PANVK_SUBQUEUE_COUNT; x++) {
+      if (!(mask & BITFIELD_BIT(x)) || x == PANVK_SUBQUEUE_COMPUTE ||
+          (x == vt && (panvk_per_arch(g2_vt_async)() & 5) != 5))
+         continue;
+      const enum g2_ahead_why why = panvk_per_arch(g2_vt_track)() & 8192 ? G2_AHEAD_OK :
+         g2_track_dispatch_ahead(dev, &cmdbuf->g2_view_cache, &cmdbuf->state.g2_track,
+                                 &cmdbuf->state.compute.desc_state, &cs->desc_info.g2_mem,
+                                 ah->args, ah->cond, x == vt);
+      panvk_g2_rec_stat((x == vt ? PANVK_G2_REC_AHEAD_V : PANVK_G2_REC_AHEAD_F) + why);
+      if (why == G2_AHEAD_OK)
+         keep |= BITFIELD_BIT(x);
+   }
+   ah->valid = true;
+   ah->mask = mask;
+   ah->keep = keep;
+   ah->point[f] = point[f];
+   ah->point[vt] = point[vt];
+   return keep;
+}
+
 void
 panvk_per_arch(g2_flush_lazy_waits)(struct panvk_cmd_buffer *cmdbuf,
                                     uint32_t i)
@@ -1913,6 +1973,10 @@ panvk_per_arch(g2_flush_lazy_waits_ex)(struct panvk_cmd_buffer *cmdbuf,
          panvk_g2_rec_stat(PANVK_G2_REC_CV_SKIP);
       }
    }
+
+   if (i == PANVK_SUBQUEUE_COMPUTE && site == PANVK_G2_LAZY_SITE_BUILDER &&
+       cmdbuf->state.g2_ahead.active && !cmdbuf->state.g2_meta_compute)
+      keep |= g2_dispatch_ahead(cmdbuf, lazy->mask[i] & ~keep);
 
    if ((lazy->mask[i] & ~keep & frag_bit) && !lazy->owed_frag && !lazy->keep_clean &&
        (i == PANVK_SUBQUEUE_VERTEX_TILER || i == PANVK_SUBQUEUE_COMPUTE)) {
@@ -2285,6 +2349,9 @@ g2_quiet_defer(struct panvk_cmd_buffer *cmdbuf,
       /* The barrier invalidated the read-only caches before this wait. Draws recorded in between
        * may have filled them again. */
       if (i == PANVK_SUBQUEUE_VERTEX_TILER && (panvk_per_arch(g2_vt_track)() & 2))
+         lazy->flush[i].others |= MALI_CS_OTHER_FLUSH_MODE_INVALIDATE;
+      /* The same for a dispatch that goes ahead of the wait. */
+      if (i == PANVK_SUBQUEUE_COMPUTE && (panvk_per_arch(g2_vt_track)() & 4096))
          lazy->flush[i].others |= MALI_CS_OTHER_FLUSH_MODE_INVALIDATE;
       /* A wait on the fragment subqueue alone follows the PANVK_G2_LAZY_WAITS
        * rules: the draw path emits it before vertex work that could see

@@ -797,7 +797,7 @@ panvk_per_arch(cmd_dispatch_shader)(
 }
 
 static void
-cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+cmd_dispatch_record(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
 {
    const struct panvk_shader_variant *cs =
       panvk_shader_only_variant(cmdbuf->state.compute.shader);
@@ -822,6 +822,13 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
          g2_ranges_add(&cmdbuf->state.g2_track.a[PANVK_SUBQUEUE_COMPUTE][1],
                        cmdbuf->state.cond_render.addr, cmdbuf->state.cond_render.addr + 4);
    }
+   __typeof__(cmdbuf->state.g2_ahead) *ahead = &cmdbuf->state.g2_ahead;
+   ahead->active = !cmdbuf->state.g2_meta_compute &&
+                   (panvk_per_arch(g2_vt_track)() & (4096 | 2048 | 2)) == (4096 | 2048 | 2) &&
+                   panvk_g2_live(PANVK_G2_LIVE_AHEAD, 1);
+   ahead->valid = false;
+   ahead->args = info->indirect.buffer_dev_addr;
+   ahead->cond = cmdbuf->state.cond_render.enabled ? cmdbuf->state.cond_render.addr : 0;
    if (panvk_g2_diagnostics && (cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_COMPUTE] &
                                 BITFIELD_BIT(PANVK_SUBQUEUE_FRAGMENT))) {
       const __typeof__(cmdbuf->state.g2_lazy) *lazy = &cmdbuf->state.g2_lazy;
@@ -929,6 +936,15 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
 #if PAN_ARCH == 15
    if (g2_tracking)
       cmdbuf->state.g2_track.compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
+#endif
+}
+
+static void
+cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
+{
+   cmd_dispatch_record(cmdbuf, info);
+#if PAN_ARCH == 15
+   cmdbuf->state.g2_ahead.active = false;
 #endif
 }
 

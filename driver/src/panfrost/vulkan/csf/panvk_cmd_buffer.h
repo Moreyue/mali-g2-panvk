@@ -656,6 +656,10 @@ struct g2_track {
     * of the compute subqueue on it stands for, [1] since. cv: what the vertex shaders of draws read
     * that shade their varyings when the fragment subqueue gets to them. */
    struct g2_ranges cw[2], ca[2], cv[2];
+   /* Bit 12: ca lists the images fragment shaders sample as well, cp all the vertex/tiler half of
+    * those draws reads, images included. ci_unknown: some of the images are not known. */
+   struct g2_ranges cp[2];
+   bool ci_unknown[2];
    /* PANVK_G2_VT_ASYNC bit 2: what the vertex/tiler half of draws read that the compute subqueue
     * has not waited for, in the same two parts. */
    struct g2_ranges vr[2];
@@ -902,6 +906,15 @@ struct panvk_cmd_buffer {
       bool g2_xfer_known;
       /* g2_xfer_w/r only cover buffer memory: no image takes part. */
       bool g2_xfer_bufonly;
+      /* PANVK_G2_VT_TRACK bit 12: a dispatch of the application is being recorded; its arguments
+       * and predicate, and which of the waits still deferred it goes ahead of (keep), looked up
+       * once for the sync points in point. */
+      struct {
+         bool active, valid;
+         uint32_t mask, keep;
+         uint64_t args, cond;
+         int32_t point[PANVK_SUBQUEUE_COUNT];
+      } g2_ahead;
       uint64_t g2_xfer_w[2], g2_xfer_r[2];
       struct g2_track g2_track;
       /* PANVK_G2_IDVS_EARLY: draws shade their varyings with their positions. */

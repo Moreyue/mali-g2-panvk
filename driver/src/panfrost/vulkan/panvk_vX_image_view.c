@@ -70,7 +70,7 @@ panvk_storage_pview(const struct panvk_image_view *view,
 
 #if PAN_ARCH == 15
 static void
-g2_list_view(struct panvk_device *dev, struct panvk_image_view *view, uint32_t count)
+g2_list_view(struct panvk_device *dev, struct panvk_image_view *view, uint32_t count, bool storage)
 {
    const struct panvk_image *image = container_of(view->vk.image, struct panvk_image, vk);
    uint64_t lo = UINT64_MAX, hi = 0;
@@ -100,6 +100,11 @@ g2_list_view(struct panvk_device *dev, struct panvk_image_view *view, uint32_t c
       view->g2_mem.key[k] = desc.surfaces;
       _mesa_hash_table_u64_insert(dev->g2_views.ht, desc.surfaces, view);
    }
+   if (storage) {
+      pan_unpack(&view->descs.storage_tex[0], TEXTURE, desc);
+      view->g2_mem.sto_key = desc.surfaces;
+      _mesa_hash_table_u64_insert(dev->g2_views.ht, desc.surfaces, view);
+   }
    simple_mtx_unlock(&dev->g2_views.lock);
 }
 
@@ -113,6 +118,8 @@ g2_unlist_view(struct panvk_device *dev, struct panvk_image_view *view)
       if (view->g2_mem.key[k])
          _mesa_hash_table_u64_remove(dev->g2_views.ht, view->g2_mem.key[k]);
    }
+   if (view->g2_mem.sto_key)
+      _mesa_hash_table_u64_remove(dev->g2_views.ht, view->g2_mem.sto_key);
    p_atomic_inc(&dev->g2_views.gen);
    simple_mtx_unlock(&dev->g2_views.lock);
 }
@@ -272,7 +279,7 @@ prepare_tex_descs(struct panvk_image_view *view)
       }
    }
 #if PAN_ARCH == 15
-   g2_list_view(dev, view, tex_desc_count);
+   g2_list_view(dev, view, tex_desc_count, has_storage);
    if (view->has_g2_plain)
       simple_mtx_unlock(&dev->g2_plain.lock);
 #endif
@@ -322,6 +329,11 @@ panvk_per_arch(g2_plain_view_init)(struct panvk_device *dev, struct panvk_image_
       view->g2_plain.hi = plane->base + plane->layout.slices[0].offset_B + plane->layout.data_size_B;
       view->g2_mem.key[1] = desc.surfaces;
       _mesa_hash_table_u64_insert(dev->g2_views.ht, desc.surfaces, view);
+      if (view->vk.usage & VK_IMAGE_USAGE_STORAGE_BIT) {
+         pan_unpack(&view->descs.storage_tex[0], TEXTURE, sto);
+         view->g2_mem.sto_key = sto.surfaces;
+         _mesa_hash_table_u64_insert(dev->g2_views.ht, sto.surfaces, view);
+      }
       simple_mtx_unlock(&dev->g2_views.lock);
    }
    p_atomic_set(&view->g2_plain.ready, 1);

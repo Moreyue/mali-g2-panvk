@@ -1730,6 +1730,15 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                      rec[PANVK_G2_REC_CV_SKIP] / secs, rec[PANVK_G2_REC_CV_NOT] / secs,
                      rec[PANVK_G2_REC_CV_OVER] / secs, rec[PANVK_G2_REC_CV_ALL] / secs,
                      rec[PANVK_G2_REC_CV_HANDED] / secs, rec[PANVK_G2_REC_CV_SIG_EMIT] / secs);
+      for (unsigned q = 0; q < 2; q++) {
+         const unsigned long *w = &rec[q ? PANVK_G2_REC_AHEAD_V : PANVK_G2_REC_AHEAD_F];
+
+         panvk_g2_trace("recstat ahead per_s of=%s ok=%.0f shader=%.0f images=%.0f aliased=%.0f "
+                        "buf_r=%.0f buf_w=%.0f tex=%.0f simg=%.0f fs_images=%.0f args=%.0f all=%.0f",
+                        q ? "vt" : "frag", w[0] / secs, w[1] / secs, w[2] / secs, w[3] / secs,
+                        w[4] / secs, w[5] / secs, w[6] / secs, w[7] / secs, w[8] / secs,
+                        w[9] / secs, w[10] / secs);
+      }
       {
          const unsigned long *m = &rec[PANVK_G2_REC_MERGE_WHY];
 

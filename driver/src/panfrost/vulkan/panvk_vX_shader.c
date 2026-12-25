@@ -1778,6 +1778,62 @@ g2_mem_use_add(struct panvk_g2_mem_info *m, uint32_t set_layout_count,
    m->unknown_w |= write;
 }
 
+/* A storage image a compute shader names in one way or another. False: not listed. */
+static bool
+g2_mem_simage_add(struct panvk_g2_mem_info *m, uint32_t set_layout_count,
+                  struct vk_descriptor_set_layout *const *set_layouts, nir_intrinsic_instr *intr,
+                  bool write)
+{
+   const char *name = nir_intrinsic_infos[intr->intrinsic].name;
+   nir_deref_instr *d = strstr(name, "deref") ? nir_src_as_deref(intr->src[0]) : NULL;
+   nir_variable *var = d ? nir_deref_instr_get_variable(d) : NULL;
+
+   if (!var || (d->deref_type != nir_deref_type_var && d->deref_type != nir_deref_type_array))
+      return false;
+
+   const uint32_t set = var->data.descriptor_set, binding = var->data.binding;
+   const struct panvk_descriptor_set_layout *l =
+      set < MIN2(set_layout_count, MAX_SETS) && set_layouts[set]
+         ? to_panvk_descriptor_set_layout(set_layouts[set]) : NULL;
+
+   if (!l || !g2_set_is_host_readable(l) || binding >= l->binding_count)
+      return false;
+
+   const struct panvk_descriptor_set_binding_layout *bl = &l->bindings[binding];
+   uint32_t first = 0, count = 1;
+
+   if (bl->type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE || bl->textures_per_desc != 1)
+      return false;
+   if (d->deref_type == nir_deref_type_array) {
+      if (nir_deref_instr_parent(d)->deref_type != nir_deref_type_var)
+         return false;
+      if (nir_src_is_const(d->arr.index))
+         first = nir_src_as_uint(d->arr.index);
+      else
+         count = bl->desc_count;
+   }
+   if (first >= bl->desc_count || count > PANVK_G2_MEM_SIMAGES)
+      return false;
+
+   for (uint32_t e = first; e < first + count; e++) {
+      const uint32_t index = panvk_get_desc_index(bl, e, NO_SUBDESC);
+      uint32_t k = 0;
+
+      while (k < m->simg_count && (m->simg[k].set != set || m->simg[k].index != index))
+         k++;
+      if (k == PANVK_G2_MEM_SIMAGES || index > UINT16_MAX)
+         return false;
+      if (k == m->simg_count) {
+         m->simg[k].set = set;
+         m->simg[k].index = index;
+         m->simg[k].write = false;
+         m->simg_count++;
+      }
+      m->simg[k].write |= write;
+   }
+   return true;
+}
+
 static void
 g2_mem_image_add(struct panvk_g2_mem_info *m, uint32_t set_layout_count,
                  struct vk_descriptor_set_layout *const *set_layouts, nir_tex_instr *tex)
@@ -1835,14 +1891,15 @@ g2_mem_image_add(struct panvk_g2_mem_info *m, uint32_t set_layout_count,
 
 /* Which buffers the shader reads and writes, before descriptors and memory derefs are lowered.
  * Every buffer it has an index of counts as read. A store whose buffer can't be told writes all
- * the storage buffers the shader has. Image stores and texel buffers count as unknown. Textures
- * are only listed for vertex and fragment shaders. */
+ * the storage buffers the shader has. Image stores and texel buffers count as unknown, but for the
+ * storage images of compute shaders, which are listed. */
 static void
 g2_collect_mem_uses(nir_shader *nir, uint32_t set_layout_count,
                     struct vk_descriptor_set_layout *const *set_layouts,
                     struct panvk_g2_mem_info *m)
 {
-   bool write_any = false, img_unknown = nir->info.stage != MESA_SHADER_VERTEX &&
+   const bool compute = nir->info.stage == MESA_SHADER_COMPUTE;
+   bool write_any = false, img_unknown = !compute && nir->info.stage != MESA_SHADER_VERTEX &&
                                          nir->info.stage != MESA_SHADER_FRAGMENT;
 
    memset(m, 0, sizeof(*m));
@@ -1883,6 +1940,8 @@ g2_collect_mem_uses(nir_shader *nir, uint32_t set_layout_count,
                const bool store = strstr(name, "store") || strstr(name, "atomic");
 
                if (strstr(name, "image")) {
+                  if (compute && g2_mem_simage_add(m, set_layout_count, set_layouts, intr, store))
+                     continue;
                   img_unknown = true;
                   m->unknown_r = true;
                   m->unknown_w |= store;

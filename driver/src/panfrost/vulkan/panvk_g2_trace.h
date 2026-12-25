@@ -15,6 +15,8 @@ enum panvk_g2_live_slot {
    PANVK_G2_LIVE_SKIP_PAIRS,
    /* draws only reach this many pixels each way: what is left is not pixel work */
    PANVK_G2_LIVE_SCISSOR,
+   /* 0: no dispatch goes ahead of other work (PANVK_G2_VT_TRACK bit 12) */
+   PANVK_G2_LIVE_AHEAD,
    PANVK_G2_LIVE_COUNT = 64,
 };
 extern const volatile int32_t *panvk_g2_live_map;
@@ -213,6 +215,11 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_OQ_SETTLE,
    PANVK_G2_REC_OQ_END,
    PANVK_G2_REC_OQ_CHAIN,
+   /* PANVK_G2_VT_TRACK bit 12: dispatches with a wait on fragment work deferred, by enum
+    * g2_ahead_why, then the same for vertex/tiler work */
+   PANVK_G2_REC_AHEAD_F,
+   PANVK_G2_REC_AHEAD_V = PANVK_G2_REC_AHEAD_F + 12,
+   PANVK_G2_REC_AHEAD_END = PANVK_G2_REC_AHEAD_V + 11,
    PANVK_G2_REC_COUNT,
 };
 

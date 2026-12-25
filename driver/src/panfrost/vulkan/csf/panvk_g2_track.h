@@ -280,22 +280,21 @@ g2_track_shader_hits(struct panvk_device *dev, struct g2_ranges *w, const struct
    return 0;
 }
 
-/* The memory of the image behind texture k of a shader. False: not known. Call
+/* The memory of the image behind a texture or storage image descriptor. False: not known. Call
  * g2_track_views_begin() first. */
 static inline bool
-g2_track_view(struct panvk_device *dev, struct panvk_g2_view_cache *vc,
-              const struct panvk_descriptor_state *ds, const struct panvk_g2_mem_info *m,
-              uint32_t k, uint64_t *lo, uint64_t *hi)
+g2_track_desc_view(struct panvk_device *dev, struct panvk_g2_view_cache *vc,
+                   const struct panvk_descriptor_state *ds, uint32_t set_index, uint32_t index,
+                   uint64_t *lo, uint64_t *hi)
 {
-   const struct panvk_descriptor_set *set =
-      m->img[k].set < MAX_SETS ? ds->sets[m->img[k].set] : NULL;
+   const struct panvk_descriptor_set *set = set_index < MAX_SETS ? ds->sets[set_index] : NULL;
 
-   if (!set || !set->descs.host || m->img[k].index >= set->desc_count)
+   if (!set || !set->descs.host || index >= set->desc_count)
       return false;
 
    struct mali_texture_packed packed;
-   memcpy(&packed, (const uint8_t *)set->descs.host +
-                      (size_t)m->img[k].index * PANVK_DESCRIPTOR_SIZE, sizeof(packed));
+   memcpy(&packed, (const uint8_t *)set->descs.host + (size_t)index * PANVK_DESCRIPTOR_SIZE,
+          sizeof(packed));
    pan_unpack(&packed, TEXTURE, desc);
    if (desc.type != MALI_DESCRIPTOR_TYPE_TEXTURE || !desc.surfaces)
       return false;
@@ -306,7 +305,8 @@ g2_track_view(struct panvk_device *dev, struct panvk_g2_view_cache *vc,
       simple_mtx_lock(&dev->g2_views.lock);
       const struct panvk_image_view *view = _mesa_hash_table_u64_search(dev->g2_views.ht, key);
       if (view) {
-         const bool plain = view->has_g2_plain && key == view->g2_mem.key[1];
+         const bool plain = view->has_g2_plain &&
+                            (key == view->g2_mem.key[1] || key == view->g2_mem.sto_key);
          e->key = key;
          e->lo = plain ? view->g2_plain.lo : view->g2_mem.lo;
          e->hi = plain ? view->g2_plain.hi : view->g2_mem.hi;
@@ -318,6 +318,15 @@ g2_track_view(struct panvk_device *dev, struct panvk_g2_view_cache *vc,
    *lo = e->lo;
    *hi = e->hi;
    return true;
+}
+
+/* The memory of the image behind texture k of a shader. */
+static inline bool
+g2_track_view(struct panvk_device *dev, struct panvk_g2_view_cache *vc,
+              const struct panvk_descriptor_state *ds, const struct panvk_g2_mem_info *m,
+              uint32_t k, uint64_t *lo, uint64_t *hi)
+{
+   return g2_track_desc_view(dev, vc, ds, m->img[k].set, m->img[k].index, lo, hi);
 }
 
 /* Forgets the cached views when one has gone away since. A view a draw may use was made before the
@@ -352,6 +361,29 @@ g2_track_image_hits(struct panvk_device *dev, struct panvk_g2_view_cache *vc,
          return true;
    }
    return false;
+}
+
+/* Bit 12: adds the images a shader samples to r. False: some are not known. */
+static inline bool
+g2_track_image_reads(struct panvk_device *dev, struct panvk_g2_view_cache *vc, struct g2_ranges *r,
+                     const struct panvk_descriptor_state *ds, const struct panvk_g2_mem_info *m)
+{
+   if (r->all)
+      return true;
+   if (!m->valid || m->img_unknown || (m->img_count && !dev->g2_views.ht))
+      return false;
+
+   bool known = true;
+   g2_track_views_begin(dev, vc);
+   for (uint32_t k = 0; k < m->img_count; k++) {
+      uint64_t lo, hi;
+
+      if (g2_track_view(dev, vc, ds, m, k, &lo, &hi))
+         g2_ranges_add(r, lo, hi);
+      else
+         known = false;
+   }
+   return known;
 }
 
 /* Which of the two range sets a texture of a shader lies in, bit 0 and bit 1; both when not known. */
@@ -494,6 +526,10 @@ g2_track_cf_defer(struct g2_track *t)
    g2_ranges_clear(&t->cw[1]);
    g2_ranges_clear(&t->ca[1]);
    g2_ranges_clear(&t->cv[1]);
+   g2_ranges_merge(&t->cp[0], &t->cp[1]);
+   g2_ranges_clear(&t->cp[1]);
+   t->ci_unknown[0] |= t->ci_unknown[1];
+   t->ci_unknown[1] = false;
 }
 
 /* The same for the vertex/tiler subqueue (PANVK_G2_VT_ASYNC bit 2). */
@@ -518,6 +554,8 @@ g2_track_cf_waited(struct g2_track *t)
    g2_ranges_clear(&t->cw[0]);
    g2_ranges_clear(&t->ca[0]);
    g2_ranges_clear(&t->cv[0]);
+   g2_ranges_clear(&t->cp[0]);
+   t->ci_unknown[0] = false;
    t->cf_for_vt = false;
 }
 
@@ -536,6 +574,97 @@ g2_track_cf_clear(const struct g2_track *t, const uint64_t *w, const uint64_t *r
 {
    return !t->cf_for_vt && !g2_ranges_hit(&t->ca[0], w[0], w[1]) && !g2_ranges_hit(&t->cv[0], w[0], w[1]) &&
           !g2_ranges_hit(&t->cw[0], r[0], r[1]);
+}
+
+/* Bit 12: why a dispatch has to wait for fragment work, or for vertex/tiler work, before it. */
+enum g2_ahead_why {
+   G2_AHEAD_OK,
+   G2_AHEAD_SHADER,   /* it is not known what the shader touches */
+   G2_AHEAD_IMAGES,   /* nor which images */
+   G2_AHEAD_ALIASED,
+   G2_AHEAD_BUF_R,    /* it reads a buffer that work writes */
+   G2_AHEAD_BUF_W,    /* it writes a buffer that work touches */
+   G2_AHEAD_TEX,      /* it samples an image that work writes */
+   G2_AHEAD_SIMG,     /* a storage image that work writes, or reads when it is written */
+   G2_AHEAD_FS_IMAGES,/* it writes an image, and that work samples unknown ones */
+   G2_AHEAD_ARGS,     /* indirect arguments or a predicate that work writes */
+   G2_AHEAD_STAND_IN,
+   G2_AHEAD_COUNT,
+};
+
+/* Bit 12: whether a dispatch that reads [args, args + 12) can go ahead of the fragment work the
+ * compute subqueue has not waited for (vt false), and the vertex/tiler work a wait on it stands
+ * for, or of the vertex/tiler work it has not waited for (vt true, with PANVK_G2_VT_ASYNC bit 2).
+ * The latter writes no memory: after a vertex shader that does vr says all of it. */
+static inline enum g2_ahead_why
+g2_track_dispatch_ahead(struct panvk_device *dev, struct panvk_g2_view_cache *vc,
+                        struct g2_track *t, const struct panvk_descriptor_state *ds,
+                        const struct panvk_g2_mem_info *m, uint64_t args, uint64_t cond, bool vt)
+{
+   struct g2_ranges *w = &t->cw[0];
+   const struct g2_ranges *a = vt ? &t->vr[0] : &t->ca[0], *v = vt ? &t->vr[0] : &t->cv[0],
+                          *p = vt ? &t->vr[0] : &t->cp[0];
+
+   if (g2_track_aliased(dev))
+      return G2_AHEAD_ALIASED;
+   if (vt ? t->cv_for_frag : (w->all || a->all))
+      return G2_AHEAD_STAND_IN;
+   if (!m->valid || m->unknown_r || m->unknown_w)
+      return G2_AHEAD_SHADER;
+   if (m->img_unknown || ((m->img_count || m->simg_count) && !dev->g2_views.ht))
+      return G2_AHEAD_IMAGES;
+
+   if (!vt) {
+      if ((args && g2_ranges_hit(w, args, args + 12)) ||
+          (cond && g2_ranges_hit(w, cond, cond + 4)))
+         return G2_AHEAD_ARGS;
+      if (m->global_r && g2_ranges_hit_bufs(dev, w, 1))
+         return G2_AHEAD_BUF_R;
+   }
+   for (uint32_t k = 0; k < m->count; k++) {
+      const struct panvk_g2_mem_use *u = &m->use[k];
+
+      if (vt && !u->write)
+         continue;
+      for (uint32_t e = 0; e < u->count; e++) {
+         uint64_t lo, hi;
+
+         if (!g2_track_use_range(ds, u, e, &lo, &hi))
+            return G2_AHEAD_SHADER;
+         if (!vt && g2_ranges_hit(w, lo, hi))
+            return G2_AHEAD_BUF_R;
+         if (u->write && (g2_ranges_hit(a, lo, hi) || g2_ranges_hit(v, lo, hi) ||
+                          g2_ranges_hit(p, lo, hi)))
+            return G2_AHEAD_BUF_W;
+      }
+   }
+
+   g2_track_views_begin(dev, vc);
+   for (uint32_t k = 0; !vt && k < m->img_count; k++) {
+      uint64_t lo, hi;
+
+      if (!g2_track_view(dev, vc, ds, m, k, &lo, &hi))
+         return G2_AHEAD_IMAGES;
+      if (g2_ranges_hit(w, lo, hi))
+         return G2_AHEAD_TEX;
+   }
+   for (uint32_t k = 0; k < m->simg_count; k++) {
+      uint64_t lo, hi;
+
+      if (vt && !m->simg[k].write)
+         continue;
+      if (!g2_track_desc_view(dev, vc, ds, m->simg[k].set, m->simg[k].index, &lo, &hi))
+         return G2_AHEAD_IMAGES;
+      if (!vt && g2_ranges_hit(w, lo, hi))
+         return G2_AHEAD_SIMG;
+      if (m->simg[k].write) {
+         if (!vt && t->ci_unknown[0])
+            return G2_AHEAD_FS_IMAGES;
+         if (g2_ranges_hit(a, lo, hi) || g2_ranges_hit(v, lo, hi) || g2_ranges_hit(p, lo, hi))
+            return G2_AHEAD_SIMG;
+      }
+   }
+   return G2_AHEAD_OK;
 }
 
 /* Bit 11: the vertex/tiler subqueue waits for the subqueues in mask only; what it still defers
