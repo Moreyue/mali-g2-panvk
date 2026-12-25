@@ -110,6 +110,17 @@ def summarize(runs, dx_gcm_ab=False):
     return result
 
 
+def vkd3d_build(log):
+    builds = set(re.findall(r"vkd3d_instance_init:\s+vkd3d-proton - build: ([^\r\n]+)",
+                            log.read_text(errors="replace")))
+    if len(builds) != 1:
+        raise ValueError(f"missing or ambiguous vkd3d-proton build in {log}")
+    build = builds.pop().strip().removesuffix(".")
+    if not build:
+        raise ValueError(f"empty vkd3d-proton build in {log}")
+    return build
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("target", choices=("linux-host", "linux-arm64", "windows", "wine", "read"))
@@ -119,6 +130,8 @@ def main():
     p.add_argument("--linuxfs", type=Path, help="DroidDeck Linux filesystem root")
     p.add_argument("--driver", type=Path, help="absolute path to Linux PanVK")
     p.add_argument("--uav", action="store_true", help="include the broad Vulkan barrier control")
+    p.add_argument("--require-vkd3d", action="store_true",
+                   help="check that every DX12 log identifies the same vkd3d-proton build")
     p.add_argument("--dx-gcm-ab", action="store_true",
                    help="ARM64 PanVK shared workload: compare DX12 GCM 4 and 36 with fixed Vulkan controls")
     p.add_argument("--workload", choices=("basic", "shared", "both"),
@@ -199,9 +212,15 @@ def main():
                         cmd.append("--shared")
                     env = (dict(os.environ, PAN_G2_GCM_VN=str(settings[exe]))
                            if args.dx_gcm_ab else None)
+                    if args.require_vkd3d and binary == "dx":
+                        env = dict(os.environ if env is None else env, VKD3D_DEBUG="info")
                     with path.open("xb") as out, stem.with_suffix(".log").open("xb") as log:
                         subprocess.run(cmd, stdout=out, stderr=log, env=env, check=True, timeout=90)
                 run = parse(path.read_text())
+                if args.require_vkd3d and run[1] == "d3d12":
+                    build = vkd3d_build(stem.with_suffix(".log"))
+                    if report.setdefault("vkd3d_proton", build) != build:
+                        raise ValueError(f"mixed vkd3d-proton builds in {args.out}")
                 if exe == "dx36":
                     if run[1] != "d3d12":
                         raise ValueError(f"expected DX12 in {path}")

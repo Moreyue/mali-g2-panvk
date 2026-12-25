@@ -19,6 +19,38 @@ def probe(api, *, abi="linux-arm64", digest="12345678", gpu=6000):
 
 
 class MeasureTests(unittest.TestCase):
+    def test_verify_wine_backend_across_runs(self):
+        marker = b"0123:info:vkd3d-proton:vkd3d_instance_init: vkd3d-proton - build: 16ff748+ (v3.2+).\r\n"
+
+        def launch(cmd, *, stdout, stderr, env, **kwargs):
+            _, exe, mode, groups, dispatches, _, _ = cmd
+            dx = Path(exe).name == "dx.exe"
+            if dx:
+                self.assertEqual(env["VKD3D_DEBUG"], "info")
+                stderr.write(marker)
+            words = int(groups) * 64 * (int(dispatches) if mode == "split" else 1)
+            log = probe("d3d12" if dx else "vulkan", abi="wine")
+            log = log.replace("chain groups=2 dispatches=8", f"{mode} groups={groups} dispatches={dispatches}")
+            stdout.write(log.replace("words=128", f"words={words}").replace("warmup=3", "warmup=3 shared=1").encode())
+
+        def invoke(*args):
+            with patch("sys.argv", ["measure.py", *map(str, args), "--require-vkd3d"]), \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                main()
+                return json.loads(out.getvalue())
+
+        with tempfile.TemporaryDirectory() as tmp, patch("measure.subprocess.run", side_effect=launch):
+            path = Path(tmp) / "run"
+            result = invoke("wine", path, "--prefix", "wine", "--workload", "shared", "--samples", 2)
+            self.assertEqual(result["vkd3d_proton"], "16ff748+ (v3.2+)")
+            self.assertEqual(invoke("read", path), result)
+            last = path / "shared-split-256-2-dx.log"
+            other = marker.replace(b"16ff748", b"1234567")
+            for bad in (b"Wine builtin d3d12", other, marker + other):
+                last.write_bytes(bad)
+                with self.assertRaisesRegex(ValueError, "vkd3d-proton"):
+                    invoke("read", path)
+
     def test_dx_gcm_ab_runs_and_replay(self):
         calls = []
 
