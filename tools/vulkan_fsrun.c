@@ -39,6 +39,7 @@
  *   FSRUN_DYN_UBO=off         uniform buffers are UNIFORM_BUFFER_DYNAMIC: the contents start at
  *                             byte off of the buffer and off is the dynamic offset
  *   FSRUN_UBO_RANGE=bytes     descriptor range of every uniform buffer (default: whole buffer)
+ *   FSRUN_UBO_RANGE_s<S>b<N>  override that range for a single uniform buffer binding
  *   FSRUN_SET=n               use only the variables of set n (default: all sets)
  *   FSRUN_PUSH=file           push-constant bytes (default zero)
  *   FSRUN_BDA=bytes           make a zero-filled buffer of that size with a device address (needs
@@ -54,6 +55,8 @@
  *   FSRUN_VS=file             vertex shader to use in place of the built-in full-screen
  *                             triangle, for a fragment shader that reads varyings (for example
  *                             fixtures/fsrun_vary16.vert: a vec4 at each of locations 0-15)
+ *   FSRUN_VS_SHARED=1         also expose the fragment shader's reflected layout to FSRUN_VS
+ *   FSRUN_VERTICES=n          vertex count per draw for a custom VS (default 3)
  *   FSRUN_PASSES=n            render passes or ordered compute dispatches per submission
  *   FSRUN_DRAWS=n             full-screen draws per render pass (default 1): overdraw with the
  *                             same shader and state
@@ -427,9 +430,16 @@ main(int argc, char **argv)
       fprintf(stderr, "FSRUN_INDIRECT requires FSRUN_GROUPS\n");
       return 2;
    }
-   const VkShaderStageFlags stage = compute ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
+   const int shared_vs = getenv("FSRUN_VS_SHARED") && atoi(getenv("FSRUN_VS_SHARED"));
+   if ((shared_vs || getenv("FSRUN_VERTICES")) && (compute || !getenv("FSRUN_VS"))) {
+      fprintf(stderr, "FSRUN_VS_SHARED and FSRUN_VERTICES require a graphics pipeline with FSRUN_VS\n");
+      return 2;
+   }
+   const VkShaderStageFlags stage = compute ? VK_SHADER_STAGE_COMPUTE_BIT :
+      VK_SHADER_STAGE_FRAGMENT_BIT | (shared_vs ? VK_SHADER_STAGE_VERTEX_BIT : 0);
    const VkPipelineStageFlags shader_stage =
-      compute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+      compute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT :
+      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | (shared_vs ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : 0);
    const VkPipelineBindPoint bind_point =
       compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
 
@@ -447,7 +457,8 @@ main(int argc, char **argv)
       } else if (sc == ScInput) {
          if (decoration(id, DecBuiltIn, ~0u) == ~0u) {
             uint32_t loc = decoration(id, DecLocation, 0);
-            fprintf(stderr, "warning: varying input at location %u is not driven\n", loc);
+            if (!getenv("FSRUN_VS"))
+               fprintf(stderr, "warning: varying input at location %u is not driven\n", loc);
             if (n_inputs < 64) inputs[n_inputs++] = loc;
          }
       } else if (sc == ScPushConstant) {
@@ -703,6 +714,17 @@ main(int argc, char **argv)
    }
    const int with_depth = getenv("FSRUN_DEPTH") != NULL && !compute;
    const uint32_t draws = getenv("FSRUN_DRAWS") ? strtoul(getenv("FSRUN_DRAWS"), NULL, 10) : 1;
+   uint32_t vertices = 3;
+   if (getenv("FSRUN_VERTICES")) {
+      const char *s = getenv("FSRUN_VERTICES");
+      char *end;
+      unsigned long long n = strtoull(s, &end, 10);
+      if (*s < '0' || *s > '9' || *end || !n || n > UINT32_MAX) {
+         fprintf(stderr, "FSRUN_VERTICES requires a positive 32-bit integer\n");
+         return 2;
+      }
+      vertices = n;
+   }
    const int record = getenv("FSRUN_RECORD") && atoi(getenv("FSRUN_RECORD"));
    if (record && compute) {
       fprintf(stderr, "FSRUN_RECORD requires a graphics pipeline\n");
@@ -974,8 +996,11 @@ main(int argc, char **argv)
                   out_ssbo_bytes = file_size;
                }
             }
+            const char *range = env_sb("FSRUN_UBO_RANGE", b->set, b->binding);
+            if (!range)
+               range = getenv("FSRUN_UBO_RANGE");
             dbi[e] = (VkDescriptorBufferInfo){buffer, 0,
-               ubo && getenv("FSRUN_UBO_RANGE") ? strtoull(getenv("FSRUN_UBO_RANGE"), NULL, 10)
+               ubo && range ? strtoull(range, NULL, 10)
                : ssbo ? file_size : lead ? size : VK_WHOLE_SIZE};
          }
       }
@@ -1119,7 +1144,7 @@ main(int argc, char **argv)
       vkCmdSetViewport(cmds[1], 0, 1, &vp);
       vkCmdSetScissor(cmds[1], 0, 1, cclear ? &sc_right : &sc);
       if (push_size)
-         vkCmdPushConstants(cmds[1], layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, push_size, push);
+         vkCmdPushConstants(cmds[1], layout, stage, 0, push_size, push);
       if (cclear == 1 || cclear == 2)
          vkCmdClearAttachments(cmds[1], 1, &c_att, 1, &c_rect);
       if (dsclear == 1)
@@ -1131,7 +1156,7 @@ main(int argc, char **argv)
          return 1;
       }
       for (uint32_t d = 0; d < (draws ? draws : 1); d++)
-         vkCmdDraw(cmds[1], 3, 1, 0, 0);
+         vkCmdDraw(cmds[1], vertices, 1, 0, 0);
       if (record) {
          if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &after)) {
             perror("clock_gettime");

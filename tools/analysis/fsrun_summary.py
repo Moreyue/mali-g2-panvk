@@ -11,6 +11,8 @@ from pathlib import Path
 # Two timestamps followed by four 128-counter blocks, Mali G2.xml order.
 COUNTERS = {
     "GPU_ACTIVE": 6, "ITER_COMP_ACTIVE": 34, "EXEC_CORE_ACTIVE": 412,
+    "ITER_FRAG_ACTIVE": 50, "TILER_ACTIVE": 134, "TRIANGLES": 136,
+    "POS_SHADER_WARPS": 151, "PRIMASSY_POS_SHADER_WAIT": 194,
     "EXEC_INSTR_FMA": 413, "EXEC_INSTR_CVT": 414, "EXEC_STARVE_ICACHE": 418,
     "TEX_TFCH_STARVED_PENDING_DATA_FETCH": 424, "BEATS_RD_TEX": 444,
     "BEATS_RD_TEX_EXT": 445, "EXEC_MSG_STALLED_TEX": 498, "EXEC_MSG_STALLED_LSC": 502,
@@ -18,7 +20,7 @@ COUNTERS = {
 RECORD = struct.Struct("<514Q")
 
 
-def windows(lines, skip):
+def windows(lines, skip, graphics=False):
     pending = None
     last = 0
     hashes = {}
@@ -40,8 +42,8 @@ def windows(lines, skip):
             last = end
             fields = dict(re.findall(r"(\w+)=(\S+)", line))
             frames, passes = int(fields["frames"]), int(fields["passes"])
-            if frames < 1 or passes < 1 or fields["rt"] != "0":
-                raise ValueError("Expected a nonempty compute run")
+            if frames < 1 or passes < 1 or int(fields["rt"]) != int(graphics):
+                raise ValueError("Expected a nonempty " + ("single-target graphics" if graphics else "compute") + " run")
             if skip:
                 skip -= 1
                 continue
@@ -87,8 +89,8 @@ def paired_runs(runs, baseline, end):
     return kept, comparisons
 
 
-def summarize(lines, stream, skip=0, paired_baseline=None):
-    runs = windows(lines, skip)
+def summarize(lines, stream, skip=0, paired_baseline=None, *, graphics=False):
+    runs = windows(lines, skip, graphics)
     index = samples = 0
     previous = None
     while data := stream.read(RECORD.size):
@@ -126,9 +128,10 @@ def summarize(lines, stream, skip=0, paired_baseline=None):
     for (case, mode), group in sorted(groups.items()):
         counts = {key: round(statistics.median(r["totals"][key] / r["dispatches"]
                                                for r in group), 2) for key in COUNTERS}
-        results.append(dict(case=case, mode=mode, hash=group[0]["hash"], runs=len(group),
-                            submit_us=statistics.median(r["submit_us"] for r in group),
-                            per_dispatch=counts))
+        row = dict(case=case, mode=mode, hash=group[0]["hash"], runs=len(group),
+                   submit_us=statistics.median(r["submit_us"] for r in group))
+        row["per_pass" if graphics else "per_dispatch"] = counts
+        results.append(row)
     summary["medians"] = results
     return summary
 
@@ -137,6 +140,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path, help="prefix FSRUN_WINDOW lines with '[case] mode '")
     parser.add_argument("counters", type=Path)
+    parser.add_argument("--graphics", action="store_true",
+                        help="expect one render target and report counters per render pass")
     parser.add_argument("--skip", type=int, default=0, help="discard leading warmup runs")
     parser.add_argument("--paired-baseline", metavar="MODE",
                         help="pair successive runs per case, dropping pairs past counter end")
@@ -145,7 +150,8 @@ def main():
         parser.error("--skip must be nonnegative")
     try:
         with args.log.open(encoding="utf-8") as log, args.counters.open("rb") as stream:
-            print(json.dumps(summarize(log, stream, args.skip, args.paired_baseline), indent=2))
+            print(json.dumps(summarize(log, stream, args.skip, args.paired_baseline,
+                                       graphics=args.graphics), indent=2))
     except (ValueError, KeyError, OSError) as error:
         parser.error(str(error))
 

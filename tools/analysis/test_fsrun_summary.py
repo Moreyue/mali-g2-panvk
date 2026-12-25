@@ -18,6 +18,20 @@ def log(label, start, end, digest="abc", us=10):
 
 
 class FsrunSummaryTest(unittest.TestCase):
+    def test_graphics_counters_and_stage_check(self):
+        lines = log("vertex 0", 0, 10).replace("rt=0", "rt=1").splitlines()
+        row = [0, 10] + [0] * 512
+        row[136], row[194] = 60, 42
+        raw = RECORD.pack(*row)
+        with self.assertRaises(ValueError):
+            summarize(lines, io.BytesIO(raw))
+        result = summarize(lines, io.BytesIO(raw), graphics=True)
+        counts = result["medians"][0]["per_pass"]
+        self.assertEqual(counts["TRIANGLES"], 10)
+        self.assertEqual(counts["PRIMASSY_POS_SHADER_WAIT"], 7)
+        with self.assertRaises(ValueError):
+            summarize(log("compute 0", 0, 10).splitlines(), io.BytesIO(raw), graphics=True)
+
     def test_counter_indices_match_g2_layout(self):
         path = Path(__file__).resolve().parents[1] / "references/libGPUCounters-2.5.0/Mali G2.xml"
         if not path.is_file():
