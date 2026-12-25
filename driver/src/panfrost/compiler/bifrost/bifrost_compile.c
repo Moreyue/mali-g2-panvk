@@ -5002,6 +5002,66 @@ g2_merge_tls(bi_context *ctx)
 }
 
 static void
+g2_coalesce_word_copies(bi_context *ctx)
+{
+   bi_foreach_block(ctx, block) {
+      bi_foreach_instr_in_block_safe(block, mov) {
+         if (mov->op != BI_OPCODE_MOV_I32 || !g2_is_word_copy(mov) ||
+             mov->src[0].type != BI_INDEX_REGISTER ||
+             mov->dest[0].swizzle != BI_SWIZZLE_H01)
+            continue;
+
+         const uint64_t src = BITFIELD64_BIT(mov->src[0].value);
+         const uint64_t dst = BITFIELD64_BIT(mov->dest[0].value);
+         unsigned distance = 0;
+         bool killed = false;
+         bi_foreach_instr_in_block_from(block, I, bi_next_op(mov)) {
+            if (++distance > 32 || bi_is_branch(I) || (bi_instr_read_mask(I, false) & src))
+               break;
+            if (!(bi_instr_write_mask(I) & src))
+               continue;
+            killed = I->nr_dests == 1 && I->dest[0].type == BI_INDEX_REGISTER &&
+                     I->dest[0].swizzle == BI_SWIZZLE_H01 && !I->dest[0].offset &&
+                     bi_count_write_registers(I, 0) == 1;
+            break;
+         }
+         if (!killed)
+            continue;
+
+         distance = 0;
+         bi_foreach_instr_in_block_from_rev(block, I, bi_prev_op(mov)) {
+            if (++distance > 32 || bi_is_branch(I))
+               break;
+
+            uint64_t read = bi_instr_read_mask(I, false);
+            uint64_t write = bi_instr_write_mask(I);
+            if ((read | write) & dst)
+               break;
+            if (!(write & src)) {
+               if (read & src)
+                  break;
+               continue;
+            }
+
+            const struct va_opcode_info *op = &valhall_opcodes[I->op];
+            if (op->unit > VA_UNIT_SFU || !op->has_dest || op->nr_staging_dests ||
+                op->nr_staging_srcs || bi_get_opcode_props(I)->message || bi_side_effects(I) ||
+                I->nr_dests != 1 || I->dest[0].type != BI_INDEX_REGISTER ||
+                I->dest[0].swizzle != BI_SWIZZLE_H01 || I->dest[0].offset ||
+                bi_count_write_registers(I, 0) != 1 || I->op == BI_OPCODE_MMUL_F32 ||
+                I->op == BI_OPCODE_MMUL_V2F16 || I->op == BI_OPCODE_MMUL_V4S8 ||
+                I->op == BI_OPCODE_MMUL_V4U8)
+               break;
+
+            I->dest[0].value = mov->dest[0].value;
+            bi_remove_instruction(mov);
+            break;
+         }
+      }
+   }
+}
+
+static void
 bi_opt_post_ra(bi_context *ctx)
 {
    bi_foreach_instr_global_safe(ctx, ins) {
@@ -5022,6 +5082,10 @@ bi_opt_post_ra(bi_context *ctx)
 
    if (ctx->arch >= 15 && ctx->info.tls_size && (pan_g2_isel() & BITFIELD_BIT(24)))
       g2_merge_tls(ctx);
+
+   if (ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE &&
+       (pan_g2_gcm_vn() & BITFIELD_BIT(5)))
+      g2_coalesce_word_copies(ctx);
 }
 
 /* Dead code elimination for branches at the end of a block - only one branch
