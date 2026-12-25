@@ -1,6 +1,6 @@
 """Stage one GFXReconstruct raw dispatch dump for vulkan_fsrun.
 
-For 2D dispatches with UBOs, read-only storage buffers, mip-zero textures
+For 2D dispatches with UBOs, storage buffers, mip-zero textures
 and storage images. Indirect counts are replayed as a direct dispatch.
 Supply the original SPIR-V separately. Check the shader for sampler state,
 push constants, device addresses, view swizzles and specialization before
@@ -30,7 +30,9 @@ def positive(n):
     return n
 
 
-def prepare(manifest, index, dest):
+def prepare(manifest, index, dest, *, buffer_output=None):
+    if buffer_output == "":
+        raise ValueError("Empty storage buffer selection")
     entries = json.loads(manifest.read_text(encoding="utf-8"))
     opts = entries[0]["header"]["DumpResourcesOptions"]
     if not all(opts[k] for k in ("DumpBeforeCommand", "DumpAllDescriptors", "DumpRawImages")):
@@ -52,6 +54,7 @@ def prepare(manifest, index, dest):
     sources = {}
     seen = set()
     images = set()
+    buffers = set()
 
     def resource(filename, size):
         # Use adjacent files only, even when the dump records absolute paths.
@@ -76,12 +79,25 @@ def prepare(manifest, index, dest):
         if d.get("file") in other_files:
             raise ValueError(f"{key}: shared buffer dump, export this dispatch separately")
         if kind == "VK_DESCRIPTOR_TYPE_STORAGE_BUFFER":
+            if buffer_output and d["bufferId"] in buffers:
+                raise ValueError(f"{key}: aliased storage buffers are unsupported")
+            buffers.add(d.get("bufferId"))
             name = stage(f"{key}.bin", d["beforeFile"], d["size"])
             after = resource(d["file"], d["size"])
             with sources[name].open("rb") as a, after.open("rb") as bfile:
                 while block := a.read(65536):
                     if block != bfile.read(len(block)):
-                        raise ValueError(f"{key}: modified storage buffer")
+                        if not buffer_output:
+                            raise ValueError(f"{key}: modified storage buffer")
+                        env[f"FSRUN_RESET_{key}"] = 1
+                        break
+            if buffer_output:
+                if key == buffer_output:
+                    env["FSRUN_OUTPUT"] = key
+                    env["TARGET_W"] = env["TARGET_H"] = 1
+                    stage("reference.bin", d["file"], d["size"])
+                else:
+                    stage(f"reference-{key}.bin", d["file"], d["size"])
             env[f"FSRUN_SSBO_{key}"] = name
             continue
         if kind in ("VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER", "VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC"):
@@ -109,6 +125,8 @@ def prepare(manifest, index, dest):
         env[f"FSRUN_TEX_FORMAT_{key}"] = fmt
         env[f"FSRUN_TEX_SIZE_{key}"] = f"{w}x{h}"
         if target:
+            if buffer_output:
+                raise ValueError("Mixed storage image and buffer outputs are unsupported")
             if r["beforeSize"] != size:
                 raise ValueError(f"{key}: storage image size changed")
             if "FSRUN_OUTPUT" not in env:
@@ -122,6 +140,8 @@ def prepare(manifest, index, dest):
         else:
             env[f"FSRUN_TEX_FILE_{key}"] = stage(f"{key}.bin", r["file"], size)
     if "reference.bin" not in sources:
+        if buffer_output is not None:
+            raise ValueError(f"Missing storage buffer {buffer_output}")
         raise ValueError("Missing storage image")
     dest.mkdir()
     for name, src in sources.items():
@@ -136,8 +156,9 @@ if __name__ == "__main__":
     parser.add_argument("manifest", type=Path)
     parser.add_argument("dispatch_index", type=int)
     parser.add_argument("new_directory", type=Path)
+    parser.add_argument("--buffer-output", help="choose a storage buffer (e.g. s0b9) instead of an image")
     args = parser.parse_args()
     try:
-        prepare(args.manifest, args.dispatch_index, args.new_directory)
+        prepare(args.manifest, args.dispatch_index, args.new_directory, buffer_output=args.buffer_output)
     except (OSError, KeyError, ValueError, TypeError, IndexError) as err:
         parser.error(f"cannot stage dump: {err}")

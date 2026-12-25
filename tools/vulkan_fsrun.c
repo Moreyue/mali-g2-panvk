@@ -19,7 +19,8 @@
  * and FSRUN_..._s<S>b<N> applies to binding N of set S only and wins when both are present):
  *   FSRUN_TEX_SIZE=WxH        size of every sampled image (default: the target size)
  *   FSRUN_TEX_SIZE_b<N>=WxH   override one sampled or storage 2D image's size
- *   FSRUN_OUTPUT=s<S>b<N>     select a compute storage image for readback
+ *   FSRUN_OUTPUT=s<S>b<N>     select a compute storage image or file-backed SSBO for readback
+ *   FSRUN_RESET_s<S>b<N>=1    restore this file-backed SSBO before each repeat (e.g. counters)
  *   FSRUN_TEX_FILE_b<N>=file  raw tightly packed mip 0 of a single 2D image
  *   FSRUN_GROUPS=XxY          explicit compute group counts, independent of output size
  *   FSRUN_INDIRECT=1          submit FSRUN_GROUPS through a host-filled indirect buffer
@@ -33,6 +34,7 @@
  *                             0.5, 2 depth-like: ramp across x with steps
  *   FSRUN_UBO_b<N>=file       contents of that uniform buffer (default zero)
  *   FSRUN_SSBO_b<N>=file      storage buffer bytes, descriptor range equals file size
+ *   FSRUN_TEX_STORAGE_b<N>=1  add STORAGE usage to this sampled image, e.g. for layout tests
  *   FSRUN_NEAREST_b<N>=1      nearest filtering for a non-comparison sampler (default linear)
  *   FSRUN_DYN_UBO=off         uniform buffers are UNIFORM_BUFFER_DYNAMIC: the contents start at
  *                             byte off of the buffer and off is the dynamic offset
@@ -712,6 +714,11 @@ main(int argc, char **argv)
    VkImage out_image = compute ? VK_NULL_HANDLE : rt[0];
    VkFormat out_format = compute ? VK_FORMAT_UNDEFINED : rt_format[0];
    const char *output = getenv("FSRUN_OUTPUT");
+   uint8_t *out_ssbo = NULL;
+   size_t out_ssbo_bytes = 0;
+   struct reset_buffer { uint8_t *dst, *src; size_t bytes; };
+   struct reset_buffer resets[MAX_BINDINGS];
+   unsigned reset_count = 0;
    uint32_t out_w = w, out_h = h;
 
    /* Descriptors. */
@@ -843,8 +850,11 @@ main(int argc, char **argv)
                fprintf(stderr, "set %u binding %u: format %u requires raw texels\n", b->set, b->binding, f);
                return 2;
             }
+            const char *storage = env_sb("FSRUN_TEX_STORAGE", b->set, b->binding);
+            const VkImageUsageFlags extra = storage && atoi(storage) ? VK_IMAGE_USAGE_STORAGE_BIT : 0;
             IMAGE_EX(image, dii[e].imageView, f, tw, th,
                   VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                  extra |
                   (b->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
                       ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
                   layers, cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0, vtype, aspect);
@@ -914,6 +924,21 @@ main(int argc, char **argv)
             memset(mapped, 0xa5, lead);
             memset(mapped + lead, 0, size);
             if (data) memcpy(mapped + lead, data, file_size);
+            if (ssbo && compute) {
+               char key[32];
+               snprintf(key, sizeof(key), "s%ub%u", b->set, b->binding);
+               const char *reset = env_sb("FSRUN_RESET", b->set, b->binding);
+               if ((reset || (output && !strcmp(output, key))) && b->count != 1) {
+                  fprintf(stderr, "SSBO array readback/reset unsupported: %s\n", key);
+                  return 2;
+               }
+               if (reset && atoi(reset))
+                  resets[reset_count++] = (struct reset_buffer){mapped, data, file_size};
+               if (output && !strcmp(output, key)) {
+                  out_ssbo = mapped;
+                  out_ssbo_bytes = file_size;
+               }
+            }
             dbi[e] = (VkDescriptorBufferInfo){buffer, 0,
                ubo && getenv("FSRUN_UBO_RANGE") ? strtoull(getenv("FSRUN_UBO_RANGE"), NULL, 10)
                : ssbo ? file_size : lead ? size : VK_WHOLE_SIZE};
@@ -926,8 +951,8 @@ main(int argc, char **argv)
       free(dii);
       free(dbi);
    }
-   if (output && (!compute || !out_image)) {
-      fprintf(stderr, "FSRUN_OUTPUT: missing compute storage image %s\n", output);
+   if (output && (!compute || (!out_image && !out_ssbo))) {
+      fprintf(stderr, "FSRUN_OUTPUT: missing compute storage image or file-backed SSBO %s\n", output);
       return 2;
    }
    CHECK(vkEndCommandBuffer(cmds[0]));
@@ -1066,10 +1091,17 @@ main(int argc, char **argv)
    }
    CHECK(vkEndCommandBuffer(cmds[1]));
 
-   const VkDeviceSize rt_bytes = out_image ? (VkDeviceSize)out_w * out_h * bytes_per_texel(out_format) : 0;
-   BUFFER(readback, pixels, rt_bytes ? rt_bytes : 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+   const VkDeviceSize rt_bytes = out_image ? (VkDeviceSize)out_w * out_h * bytes_per_texel(out_format)
+                                           : out_ssbo_bytes;
+   BUFFER(readback, pixels, out_image ? rt_bytes : 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
    CHECK(vkBeginCommandBuffer(cmds[2], &cbbi));
-   if (rt_bytes) {
+   if (out_ssbo) {
+      pixels = out_ssbo;
+      VkMemoryBarrier host = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+         .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+      vkCmdPipelineBarrier(cmds[2], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                           0, 1, &host, 0, NULL, 0, NULL);
+   } else if (rt_bytes) {
       VkMemoryBarrier to_copy = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
          .srcAccessMask = compute ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
          .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT};
@@ -1094,6 +1126,9 @@ main(int argc, char **argv)
    double *times = calloc(frames, sizeof(*times));
    struct timespec start = {0}, end = {0};
    for (uint32_t f = 0; f < frames + 2; f++) {
+      if (f > 1 && f <= frames)
+         for (unsigned j = 0; j < reset_count; j++)
+            memcpy(resets[j].dst, resets[j].src, resets[j].bytes);
       /* f == 0: setup; 1..frames: the shader; frames + 1: readback. */
       VkCommandBuffer cmd = cmds[f == 0 ? 0 : f <= frames ? 1 : 2];
       VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1,
