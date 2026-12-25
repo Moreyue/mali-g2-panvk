@@ -14,6 +14,47 @@ def record(idx, start, end, grid="16x4x1", flags="sd"):
 
 
 class ComputeSummaryTests(unittest.TestCase):
+    def fragments(self, suffixes, extra=""):
+        log = event(0, "pprof begin freq=1000000000") + event(1, "frame_boundary 1")
+        for slot, suffix in enumerate(suffixes, 2):
+            log += event(1, f"draw slot={slot} vs=01234567 bytes=128 {suffix}")
+            log += event(1, f"pprofjob slot={slot} why=0 passes=1 draws=1")
+            log += f" pprof {32768+slot} 32x16 t256 rt1 d1 p1 1000000 2100000 0 0\n"
+        log += event(1, "dispatch_id 1 precomp=0") + record(1, 1, 900000)
+        log += event(2, "frame_boundary 2") + extra
+        counters = bytearray()
+        for i in range(24):
+            data = [100000*i, 100000*(i+1)] + [0]*512
+            data[34], data[50] = int(i < 9), int(10 <= i < 21)
+            data[412], data[498] = 500, 35
+            counters.extend(struct.pack("<514Q", *data))
+        profile = {}
+        frames = analyze(log, counters=counters, profile=profile)
+        return frames[0], profile
+
+    def test_overlapping_fragment_jobs_share_samples(self):
+        tag = "fs=deadbeef fbytes=128 fregs=32 ftls=0 finstrs=12 ftex=3"
+        frame, profile = self.fragments([tag, tag])
+        self.assertEqual(frame["fragment_draws"][2][0]["texture"], 3)
+        group, = profile["fragment_groups"]
+        self.assertEqual([job["position"] for job in group["jobs"]], [1, 2])
+        self.assertEqual(group["jobs"][0]["shaders"], ("deadbeef",))
+        self.assertEqual((group["samples"], group["tex_per_kcycle"]), (9, 70))
+
+    def test_legacy_and_incomplete_fragment_identities(self):
+        frame, profile = self.fragments([""])
+        self.assertNotIn("fragment_draws", frame)
+        self.assertIsNone(profile["fragment_groups"][0]["jobs"][0]["shaders"])
+        _, profile = self.fragments(["fs=truncated"])
+        self.assertNotIn("fragment_groups", profile)
+
+    def test_fragment_samples_exclude_other_stages_and_partial_overlaps(self):
+        for extra in (record(9, 1300000, 1400000),
+                      " pprof 7 32x16 t256 rt1 d1 p1 0 0 1300000 1400000\n",
+                      " pprof 7 32x16 t256 rt1 d1 p1 1300000 1400000 0 0\n"):
+            _, profile = self.fragments([""], extra)
+            self.assertFalse(profile.get("fragment_groups"))
+
     def test_stalls_count_each_sample_once_even_across_stages(self):
         def row(t, active, tex, lsc):
             data = [t, t+1] + [0]*512

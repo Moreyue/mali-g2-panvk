@@ -777,7 +777,7 @@ g2_pprof_stamp(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b, unsigned w
  * come with the vertices. */
 static void
 g2_pprof_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader_variant *vs,
-              const struct panvk_draw_info *draw)
+              const struct panvk_shader_variant *fs, const struct panvk_draw_info *draw)
 {
    const struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
    struct g2_pprof *prof = dev->g2_pprof;
@@ -795,11 +795,17 @@ g2_pprof_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader_variant
    d->flags = vs->info.writes_global | (cmdbuf->state.gfx.fs.shader == NULL) << 1 |
               cmdbuf->state.g2_idvs_early_hw << 2;
    d->draw = *draw;
-   if (panvk_g2_profile_pid)
-      panvk_g2_trace("draw slot=%u vs=%08x bytes=%u flags=%u indirect=%u count=%u instances=%u",
+   if (panvk_g2_profile_pid) {
+      const uint32_t hash = fs && fs->bin_ptr ? _mesa_hash_data(fs->bin_ptr, fs->bin_size) : 0;
+      panvk_g2_trace("draw slot=%u vs=%08x bytes=%u flags=%u indirect=%u count=%u instances=%u "
+                     "fs=%08x fbytes=%u fregs=%u ftls=%u finstrs=%u ftex=%u",
                      d->slot, d->hash, d->bytes, d->flags, !!draw->indirect.buffer_dev_addr,
                      draw->indirect.buffer_dev_addr ? draw->indirect.draw_count : draw->vertex.count,
-                     draw->indirect.buffer_dev_addr ? 0 : draw->instance.count);
+                     draw->indirect.buffer_dev_addr ? 0 : draw->instance.count, hash,
+                     fs ? fs->bin_size : 0, fs ? fs->info.work_reg_count : 0,
+                     fs ? fs->info.tls_size : 0, fs ? fs->info.stats.valhall.instrs : 0,
+                     fs ? (unsigned)fs->info.stats.valhall.t : 0);
+   }
 
    if (prof->draw_bo) {
       struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER);
@@ -6983,7 +6989,7 @@ panvk_cmd_draw_one(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
       if (unlikely(panvk_g2_diagnostics)) {
          panvk_g2_rec_stat(PANVK_G2_REC_DRAW);
          cmdbuf->state.g2_pprof.draws++;
-         g2_pprof_draw(cmdbuf, vs, &draw);
+         g2_pprof_draw(cmdbuf, vs, fs_var, &draw);
          if (fs_var && fs_var->info.fs.g2_no_atest) {
             panvk_g2_rec_stat(PANVK_G2_REC_NOATEST);
             if (cmdbuf->vk.dynamic_graphics_state.ms.alpha_to_coverage_enable)

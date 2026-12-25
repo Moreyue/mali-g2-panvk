@@ -62,7 +62,7 @@ def solo_ticks(gpu):
     return ticks
 
 
-def counter_profile(gpu, shaders, freq, counters):
+def counter_profile(gpu, shaders, freq, counters, fragments=None):
     """Attribute only complete, isolated samples on a shared nanosecond clock."""
     if freq != 1_000_000_000 or not counters or len(counters) % (514 * 8):
         return {"skipped": "unknown clock or counter layout"}
@@ -77,7 +77,7 @@ def counter_profile(gpu, shaders, freq, counters):
                 if 0 < a < b:
                     starts[stage].append(a)
                     ends[stage].append(b)
-                    jobs.append((a, b, shaders[idx] if kind == "pprofcs" else None))
+                    jobs.append((a, b, stage, idx))
     for k in stages:
         starts[k].sort()
         ends[k].sort()
@@ -85,6 +85,7 @@ def counter_profile(gpu, shaders, freq, counters):
     predicted = {k: [] for k in stages}
     measured = {k: [] for k in stages}
     samples = collections.defaultdict(collections.Counter)
+    groups = collections.defaultdict(collections.Counter)
     active = []
     j = previous = 0
     guard = 25_000
@@ -104,12 +105,18 @@ def counter_profile(gpu, shaders, freq, counters):
             active.append(jobs[j])
             j += 1
         active = [job for job in active if job[1] > a - guard]
-        if len(active) != 1:
+        if not active or not all(x <= a - guard and y >= b + guard for x, y, _, _ in active):
             continue
-        start, end, shader = active[0]
-        if shader is None or start > a - guard or end < b + guard:
+        if len(active) == 1 and active[0][2] == stages[0]:
+            x = samples[shaders[active[0][3]]]
+        elif fragments and all(stage == stages[1] and idx in fragments
+                               for _, _, stage, idx in active):
+            keys = [fragments[idx] for _, _, _, idx in active]
+            if len({seq for seq, _ in keys}) != 1:
+                continue
+            x = groups[tuple(sorted(key for _, key in keys))]
+        else:
             continue
-        x = samples[shader]
         x.update(samples=1, ns=b - a, core=row[COUNTERS["EXEC_CORE_ACTIVE"]],
                  lsc=row[COUNTERS["EXEC_MSG_STALLED_LSC"]], tex=row[COUNTERS["EXEC_MSG_STALLED_TEX"]],
                  beats=row[COUNTERS["L2_EXT_READ_BEATS"]] + row[COUNTERS["L2_EXT_WRITE_BEATS"]])
@@ -131,6 +138,15 @@ def counter_profile(gpu, shaders, freq, counters):
         for k, v in sorted(samples.items(), key=lambda pair: -pair[1]["ns"])[:8]
         if v["samples"] >= 8 and v["core"]
     }
+    if groups and correlations.get(stages[1], 0) >= 0.7:
+        report["fragment_groups"] = [
+            dict(jobs=[dict(position=p, draws=n, shaders=hashes) for p, n, hashes in keys],
+                 samples=v["samples"], ms=round(v["ns"] / 1e6, 3),
+                 lsc_per_kcycle=round(1000 * v["lsc"] / v["core"], 1),
+                 tex_per_kcycle=round(1000 * v["tex"] / v["core"], 1))
+            for keys, v in sorted(groups.items(), key=lambda pair: -pair[1]["ns"])[:8]
+            if v["samples"] >= 8 and v["core"]
+        ]
     return report
 
 
@@ -138,6 +154,7 @@ def analyze(text, pid=None, *, counters=None, profile=None):
     gpu = {"pprof": {}, "pprofcs": {}}
     shaders = {}
     shapes = {}
+    fragments = {}
     frames = []
     current = None
     processes = set()
@@ -201,6 +218,32 @@ def analyze(text, pid=None, *, counters=None, profile=None):
         deps = values(r"cdep (\d+) ")
         jobs = values(r"pprofjob slot=(\d+)")
         draws = values(r"pprofjob .* draws=(\d+)")
+        by_slot = collections.defaultdict(list)
+        tagged = False
+        for e in events:
+            if not e.startswith("draw ") or " fs=" not in e:
+                continue
+            tagged = True
+            if m := re.fullmatch(r"draw slot=(\d+) vs=([0-9a-f]{8}) .* fs=([0-9a-f]{8}) "
+                                 r"fbytes=(\d+) fregs=(\d+) ftls=(\d+) finstrs=(\d+) ftex=(\d+)", e):
+                slot, vs, fs, *stats = m.groups()
+                by_slot[int(slot)].append((vs, fs, *map(int, stats)))
+        for position, (slot, count) in enumerate(zip(jobs, draws), 1):
+            idx = slots.get(slot)
+            if idx is None:
+                continue
+            if idx in fragments:
+                raise ValueError("Repeated render slot in present intervals")
+            records = by_slot.get(slot, [])
+            if tagged and len(records) != count:
+                continue
+            hashes = tuple(sorted({row[1] for row in records if row[2]})) if records else None
+            fragments[idx] = (f["seq"], (position, count, hashes))
+            if records:
+                f.setdefault("fragment_draws", {})[slot] = [
+                    dict(vs=v, fs=h if size else None, bytes=size, registers=regs, tls=tls,
+                         instructions=ins, texture=tex)
+                    for v, h, size, regs, tls, ins, tex in records]
         kinds = collections.Counter(e.split()[0] for e in events if e)
         intervals = collections.defaultdict(list)
         by_shader = collections.defaultdict(list)
@@ -256,7 +299,7 @@ def analyze(text, pid=None, *, counters=None, profile=None):
         if any(f["missing_gpu"] for f in output):
             profile["skipped"] = "missing GPU records"
         else:
-            profile.update(counter_profile(gpu, shaders, freq, counters))
+            profile.update(counter_profile(gpu, shaders, freq, counters, fragments))
     return output
 
 
