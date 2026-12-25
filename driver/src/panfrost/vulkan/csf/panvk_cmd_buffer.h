@@ -557,6 +557,10 @@ struct panvk_tls_state {
    uint64_t empty_compute_tsd;
    struct pan_tls_info info;
    unsigned max_wg_count;
+#if PAN_ARCH == 15
+   unsigned patch_count;
+   struct mali_local_storage_packed *patch[16];
+#endif
 };
 
 struct panvk_cond_render_state {

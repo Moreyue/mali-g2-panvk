@@ -14,6 +14,42 @@ static struct panvk_device dev;
 static struct panvk_cmd_buffer cmd;
 static struct panvk_shader shader;
 
+static void check_tls_desc(void)
+{
+   struct panvk_tls_state tls = {0};
+   struct mali_local_storage_packed global, expected, jobs[ARRAY_SIZE(tls.patch)];
+   struct pan_tls_info inputs[ARRAY_SIZE(jobs)] = {0};
+   tls.desc.cpu = &global;
+   for (unsigned count = 0; count <= ARRAY_SIZE(jobs); count++) {
+      tls.patch_count = count;
+      tls.info.tls.ptr = 0x123456780000ull + count * 4096;
+      tls.info.tls.size = 16u << (count % 6);
+      for (unsigned i = 0; i < ARRAY_SIZE(jobs); i++) {
+         struct pan_tls_info info = {.tls.size = 16};
+         if (i & 1) {
+            info.wls.size = 1024u << (i % 4);
+            info.wls.instances = 1u << (i % 5);
+            info.wls.ptr = 0x234500000000ull + i * 0x100000;
+         }
+         inputs[i] = info;
+         GENX(pan_emit_tls)(&info, &jobs[i]);
+         tls.patch[i] = &jobs[i];
+      }
+      emit_tls_desc(&tls);
+      GENX(pan_emit_tls)(&tls.info, &expected);
+      if (memcmp(&global, &expected, sizeof(global)))
+         abort();
+      for (unsigned i = 0; i < ARRAY_SIZE(jobs); i++) {
+         struct pan_tls_info info = inputs[i];
+         if (i < count)
+            info.tls = tls.info.tls;
+         GENX(pan_emit_tls)(&info, &expected);
+         if (memcmp(&jobs[i], &expected, sizeof(expected)))
+            abort();
+      }
+   }
+}
+
 static void check(bool secondary, unsigned active, uint64_t bytes, bool wls, bool meta,
                   bool nested, bool cond, bool defer)
 {
@@ -76,6 +112,7 @@ static void check(bool secondary, unsigned active, uint64_t bytes, bool wls, boo
 }
 int main(void)
 {
+   check_tls_desc();
    const char *budget = getenv("PANVK_G2_WLS_BUDGET_MB");
    if (!budget || !getenv("PANVK_G2_VT_TRACK"))
       return 2;

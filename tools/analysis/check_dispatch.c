@@ -25,8 +25,9 @@ static struct pan_ptr test_desc(void)
 #define panvk_priv_bo_create(...) VK_ERROR_OUT_OF_DEVICE_MEMORY
 #include "csf/panvk_vX_cmd_dispatch.c"
 
-static void check_tsd(bool cache)
+static void check_tsd(unsigned flags)
 {
+   const bool cache = flags & 2;
    static struct panvk_cmd_buffer cmd;
    static struct panvk_device dev;
    static struct panvk_physical_device phys;
@@ -46,6 +47,7 @@ static void check_tsd(bool cache)
       memset(&cmd.state, 0, sizeof(cmd.state));
       uint64_t empty = 0;
       unsigned first = next_desc;
+      unsigned patched = 0;
       struct mali_local_storage_packed zero;
       GENX(pan_emit_tls)(&(struct pan_tls_info){0}, &zero);
       for (unsigned i = 0; i < 1024; i++) {
@@ -53,12 +55,21 @@ static void check_tsd(bool cache)
          shader.info.tls_size = (code & 1) ? 64 : 0;
          shader.info.wls_size = (code & 2) ? 2304 : 0;
          uint64_t before = cmd.wls.active_bytes;
-         uint64_t id = panvk_per_arch(cmd_dispatch_prepare_tls)(&cmd, &shader,
-                                                                &dim, code & 4);
+         bool copy_tls = !(code & 1);
+         uint64_t id = panvk_per_arch(cmd_dispatch_prepare_tls)(
+            &cmd, &shader, &dim, code & 4, &copy_tls);
          if (cmd.wls.active_bytes != before + ((code & 2) ? 27 * 16 * 8192 : 0))
             abort();
          if (!id || id == cmd.state.tls.desc.gpu || id % 64 ||
              id / 64 <= first || id / 64 > next_desc)
+            abort();
+         if ((flags & 8) && (code & 1) && patched < ARRAY_SIZE(cmd.state.tls.patch)) {
+            if (copy_tls || cmd.state.tls.patch[patched] != &descs[id / 64])
+               abort();
+            patched++;
+         } else if (copy_tls != !!(code & 1))
+            abort();
+         if (cmd.state.tls.patch_count != patched)
             abort();
          if ((code & 3) == 0) {
             if (memcmp(&descs[id / 64], &zero, sizeof(zero)))
@@ -216,7 +227,7 @@ int main(void)
    const char *setting = getenv("PANVK_G2_DISPATCH_PACK");
    if (!setting)
       return 2;
-   check_tsd(atoi(setting) & 2);
+   check_tsd(atoi(setting));
    check_sequence(atoi(setting));
    bool pack = atoi(setting) & 1;
    unsigned limits[] = {0, 1, 65535, 65536, UINT32_MAX};

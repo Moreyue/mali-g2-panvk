@@ -61,16 +61,18 @@ panvk_per_arch(dispatch_precomp)(struct panvk_precomp_ctx *ctx,
                                  .y = grid.count[1],
                                  .z = grid.count[2]};
 
+   bool copy_tls;
    uint64_t tsd = panvk_per_arch(cmd_dispatch_prepare_tls)(
-      cmdbuf, shader, &dim, grid.csf.dynamic_count);
-   assert(tsd);
+      cmdbuf, shader, &dim, grid.csf.dynamic_count, &copy_tls);
+   if (!tsd)
+      return;
 
    struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
    const struct cs_tracing_ctx *tracing_ctx =
       &cmdbuf->state.cs[PANVK_SUBQUEUE_COMPUTE].tracing;
 
    /* Copy the global TLS pointer and size to the per-job TSD. */
-   if (shader->info.tls_size) {
+   if (copy_tls) {
       cs_move64_to(b, cs_scratch_reg64(b, 0), cmdbuf->state.tls.desc.gpu);
       cs_load32_to(b, cs_scratch_reg32(b, 4), cs_scratch_reg64(b, 0), 0);
       cs_load64_to(b, cs_scratch_reg64(b, 2), cs_scratch_reg64(b, 0), 8);

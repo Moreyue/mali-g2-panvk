@@ -591,8 +591,9 @@ g2_wls_size(unsigned size)
 uint64_t
 panvk_per_arch(cmd_dispatch_prepare_tls)(
    struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader_variant *cs,
-   const struct pan_compute_dim *dim, bool indirect)
+   const struct pan_compute_dim *dim, bool indirect, bool *copy_tls)
 {
+   *copy_tls = cs->info.tls_size != 0;
    struct panvk_physical_device *phys_dev =
       to_panvk_physical_device(cmdbuf->vk.base.device->physical);
 
@@ -648,8 +649,14 @@ panvk_per_arch(cmd_dispatch_prepare_tls)(
 
    GENX(pan_emit_tls)(&tlsinfo, tsd.cpu);
 #if PAN_ARCH == 15
+   struct panvk_tls_state *tls = &cmdbuf->state.tls;
+   if (*copy_tls && (debug_get_option_g2_dispatch_pack() & 8) &&
+       tls->patch_count < ARRAY_SIZE(tls->patch)) {
+      tls->patch[tls->patch_count++] = tsd.cpu;
+      *copy_tls = false;
+   }
    if (empty)
-      cmdbuf->state.tls.empty_compute_tsd = tsd.gpu;
+      tls->empty_compute_tsd = tsd.gpu;
 #endif
 
    return tsd.gpu;
@@ -1014,8 +1021,9 @@ cmd_dispatch_record(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info 
    };
    bool indirect = info->indirect.buffer_dev_addr != 0;
 
-   uint64_t tsd =
-      panvk_per_arch(cmd_dispatch_prepare_tls)(cmdbuf, cs, &dim, indirect);
+   bool copy_tls;
+   uint64_t tsd = panvk_per_arch(cmd_dispatch_prepare_tls)(
+      cmdbuf, cs, &dim, indirect, &copy_tls);
    if (!tsd)
       return;
 
@@ -1060,7 +1068,7 @@ cmd_dispatch_record(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info 
 #endif
 
    /* Copy the global TLS pointer and size to the per-job TSD. */
-   if (cs->info.tls_size) {
+   if (copy_tls) {
       cs_move64_to(b, cs_scratch_reg64(b, 0), cmdbuf->state.tls.desc.gpu);
       cs_load32_to(b, cs_scratch_reg32(b, 4), cs_scratch_reg64(b, 0), 0);
       cs_load64_to(b, cs_scratch_reg64(b, 2), cs_scratch_reg64(b, 0), 8);

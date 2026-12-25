@@ -92,9 +92,15 @@ struct panvk_dispatch_info {
 void panvk_per_arch(cmd_prepare_dispatch_sysvals)(
    struct panvk_cmd_buffer *cmdbuf, const struct panvk_dispatch_info *info);
 
+#if PAN_ARCH >= 10
+uint64_t panvk_per_arch(cmd_dispatch_prepare_tls)(
+   struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader_variant *shader,
+   const struct pan_compute_dim *dim, bool indirect, bool *copy_tls);
+#else
 uint64_t panvk_per_arch(cmd_dispatch_prepare_tls)(
    struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader_variant *shader,
    const struct pan_compute_dim *dim, bool indirect);
+#endif
 
 #if PAN_ARCH == 9
 void panvk_per_arch(jm_pack_compute_payload)(

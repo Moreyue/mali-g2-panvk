@@ -48,6 +48,26 @@
 #include "compiler/pan_compiler.h"
 
 static void
+emit_tls_desc(struct panvk_tls_state *tls)
+{
+#if PAN_ARCH == 15
+   if (tls->patch_count) {
+      struct mali_local_storage_packed packed;
+      GENX(pan_emit_tls)(&tls->info, &packed);
+      memcpy(tls->desc.cpu, &packed, sizeof(packed));
+      for (unsigned i = 0; i < tls->patch_count; i++) {
+         struct mali_local_storage_packed *dst = tls->patch[i];
+         dst->opaque[0] = packed.opaque[0];
+         dst->opaque[2] = packed.opaque[2];
+         dst->opaque[3] = packed.opaque[3];
+      }
+      return;
+   }
+#endif
+   GENX(pan_emit_tls)(&tls->info, tls->desc.cpu);
+}
+
+static void
 emit_tls(struct panvk_cmd_buffer *cmdbuf)
 {
    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
@@ -88,9 +108,8 @@ emit_tls(struct panvk_cmd_buffer *cmdbuf)
 
    assert(!cmdbuf->state.tls.info.wls.size);
 
-   if (cmdbuf->state.tls.desc.cpu) {
-      GENX(pan_emit_tls)(&cmdbuf->state.tls.info, cmdbuf->state.tls.desc.cpu);
-   }
+   if (cmdbuf->state.tls.desc.cpu)
+      emit_tls_desc(&cmdbuf->state.tls);
 }
 
 #if PAN_ARCH == 15
