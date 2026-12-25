@@ -1,7 +1,7 @@
 """Stage one GFXReconstruct raw dispatch dump for vulkan_fsrun.
 
-For direct 2D dispatches with UBOs, mip-zero texel fetches and a single
-storage image. Supply the original SPIR-V separately. Check the shader for
+For direct 2D dispatches with UBOs, mip-zero texel fetches and storage
+images. Supply the original SPIR-V separately. Check the shader for
 push constants, device addresses, view swizzles and specialization before
 use. Validate a single invocation against reference.bin on the replay ICD.
 """
@@ -88,14 +88,19 @@ def prepare(manifest, index, dest):
         if r["size"] != size:
             raise ValueError(f"{key}: expected tightly packed pixels")
         env[f"FSRUN_TEX_FORMAT_{key}"] = fmt
+        env[f"FSRUN_TEX_SIZE_{key}"] = f"{w}x{h}"
         if target:
-            if "reference.bin" in sources or r["beforeSize"] != size:
-                raise ValueError("Need one storage image with before and after data")
-            env["TARGET_W"], env["TARGET_H"] = w, h
-            stage("reference.bin", r["file"], size)
+            if r["beforeSize"] != size:
+                raise ValueError(f"{key}: storage image size changed")
+            if "FSRUN_OUTPUT" not in env:
+                env["TARGET_W"], env["TARGET_H"] = w, h
+                env["FSRUN_OUTPUT"] = key
+                reference = "reference.bin"
+            else:
+                reference = f"reference-{key}.bin"
+            stage(reference, r["file"], size)
             env[f"FSRUN_TEX_FILE_{key}"] = stage(f"{key}.bin", r["beforeFile"], size)
         else:
-            env[f"FSRUN_TEX_SIZE_{key}"] = f"{w}x{h}"
             env[f"FSRUN_TEX_FILE_{key}"] = stage(f"{key}.bin", r["file"], size)
     if "reference.bin" not in sources:
         raise ValueError("Missing storage image")

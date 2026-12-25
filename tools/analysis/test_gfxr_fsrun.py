@@ -49,6 +49,16 @@ class DispatchDump(unittest.TestCase):
             self.stage()
         self.assertFalse(self.dest.exists())
 
+    def test_two_storage_extents(self):
+        second = dict(self.output, binding=2, imageId=5, extent=[1, 2, 1],
+                      subresources=[dict(self.output["subresources"][0], dimensions=[1, 2, 1])])
+        self.cmd["descriptors"]["compute"].append(second)
+        self.stage()
+        self.assertEqual((self.dest / "reference-s0b2.bin").read_bytes(), b"ab")
+        env = (self.dest / "env.sh").read_text()
+        self.assertIn("FSRUN_OUTPUT=s0b1", env)
+        self.assertIn("FSRUN_TEX_SIZE_s0b2=1x2", env)
+
     def test_reject_partial_subresource(self):
         self.output["subresources"][0]["mipLevel"] = 1
         with self.assertRaises(ValueError):

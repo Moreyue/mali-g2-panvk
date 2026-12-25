@@ -9,9 +9,8 @@
  * usage: vulkan_fsrun <driver.so> <shader.spv> <w> <h> <frames> [rt0 VkFormat [rt1 ...]]
  *   Fragment: colour targets default to 97 (R16G16B16A16_SFLOAT). The shader may only read
  *   gl_FragCoord (no varyings); images must be 2D.
- *   Compute: every storage image is w x h (format from FSRUN_TEX_FORMAT_b<N>), the first one is
- *   the target that is hashed, and each pass dispatches ceil(w / local x) by ceil(h / local y)
- *   groups.
+ *   Compute defaults: storage images are w x h, the first one is hashed, and each pass
+ *   dispatches ceil(w / local x) by ceil(h / local y) groups.
  * Descriptors: every variable in every descriptor set (0..7) is reflected. One layout is made per
  *   set index up to the highest used one (unused indices are empty), one descriptor set per
  *   non-empty set, and all of them are written and bound. Arrays are written for every element.
@@ -19,7 +18,8 @@
  * Environment (b<N> is the binding number; the per-binding variables apply to binding N of any set,
  * and FSRUN_..._s<S>b<N> applies to binding N of set S only and wins when both are present):
  *   FSRUN_TEX_SIZE=WxH        size of every sampled image (default: the target size)
- *   FSRUN_TEX_SIZE_b<N>=WxH   override one sampled 2D image's size
+ *   FSRUN_TEX_SIZE_b<N>=WxH   override one sampled or storage 2D image's size
+ *   FSRUN_OUTPUT=s<S>b<N>     select a compute storage image for readback
  *   FSRUN_TEX_FILE_b<N>=file  raw tightly packed mip 0 of a single 2D image
  *   FSRUN_GROUPS=XxY          explicit compute group counts, independent of output size
  *   FSRUN_ROBUST=1            require robustBufferAccess
@@ -66,10 +66,10 @@
  *                             clear comes before the draws; 2: the pass loads and the clear comes
  *                             before the draws; 3: the pass clears to zero and the clear comes after
  *                             the draws (the whole image is the clear colour)
- *   FSRUN_DUMP=file           write target 0 of the last frame to a file (raw texels)
+ *   FSRUN_DUMP=file           write the selected target of the last frame (raw texels)
  * At start-up one line on stderr lists what was reflected (bindings, push size, colour outputs,
  * varying locations read).
- * Prints FSRUN_RESULT ... frame_us=<median wall time of submit + wait> hash=<FNV of target 0>.
+ * Prints FSRUN_RESULT ... frame_us=<median wall time of submit + wait> hash=<FNV of selected target>.
  */
 #define _POSIX_C_SOURCE 200809L
 #define VK_NO_PROTOTYPES
@@ -699,9 +699,11 @@ main(int argc, char **argv)
    VkFramebuffer fb = VK_NULL_HANDLE;
    if (!compute)
       CHECK(vkCreateFramebuffer(device, &fi, NULL, &fb));
-   /* What is read back: colour target 0, or the first storage image of a compute shader. */
+   /* Read back colour target 0 or the selected compute storage image. */
    VkImage out_image = compute ? VK_NULL_HANDLE : rt[0];
    VkFormat out_format = compute ? VK_FORMAT_UNDEFINED : rt_format[0];
+   const char *output = getenv("FSRUN_OUTPUT");
+   uint32_t out_w = w, out_h = h;
 
    /* Descriptors. */
    VkSamplerCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -802,12 +804,11 @@ main(int argc, char **argv)
             const uint32_t bc = bc_block_bytes(f);
             if (!bytes_per_texel(f) && !bc) { fprintf(stderr, "binding %u: format %d unsupported\n", b->binding, f); return 1; }
             VkImage image;
-            /* A compute shader's storage images are its targets: they get the target size. */
             const int target = compute && b->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             uint32_t tw = target ? w : cube ? 256 : tex_w, th = target ? h : cube ? 256 : tex_h;
             const char *extent = env_sb("FSRUN_TEX_SIZE", b->set, b->binding);
             const char *file = env_sb("FSRUN_TEX_FILE", b->set, b->binding);
-            if ((extent && (target || cube || !parse_extent(extent, &tw, &th))) ||
+            if ((extent && (cube || !parse_extent(extent, &tw, &th))) ||
                 tw > props.limits.maxImageDimension2D || th > props.limits.maxImageDimension2D ||
                 (file && (layers != 1 || b->count != 1))) {
                fprintf(stderr, "set %u binding %u: invalid image size or raw image shape\n", b->set, b->binding);
@@ -823,7 +824,16 @@ main(int argc, char **argv)
                   (b->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
                       ? VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
                   layers, cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0, vtype, aspect);
-            if (target && !out_image) { out_image = image; out_format = f; }
+            if (target && !out_image) {
+               char key[32];
+               snprintf(key, sizeof(key), "s%ub%u", b->set, b->binding);
+               if (!output || !strcmp(output, key)) {
+                  out_image = image;
+                  out_format = f;
+                  out_w = tw;
+                  out_h = th;
+               }
+            }
             const VkDeviceSize layer_bytes = bc ? (VkDeviceSize)(tw / 4) * (th / 4) * bc
                                                 : (VkDeviceSize)tw * th * bytes_per_texel(f);
             BUFFER(staging, texels, layer_bytes * layers, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
@@ -888,6 +898,10 @@ main(int argc, char **argv)
       vkUpdateDescriptorSets(device, 1, &wds, 0, NULL);
       free(dii);
       free(dbi);
+   }
+   if (output && (!compute || !out_image)) {
+      fprintf(stderr, "FSRUN_OUTPUT: missing compute storage image %s\n", output);
+      return 2;
    }
    CHECK(vkEndCommandBuffer(cmds[0]));
 
@@ -1015,8 +1029,7 @@ main(int argc, char **argv)
    }
    CHECK(vkEndCommandBuffer(cmds[1]));
 
-   /* Readback of target 0. */
-   const VkDeviceSize rt_bytes = out_image ? (VkDeviceSize)w * h * bytes_per_texel(out_format) : 0;
+   const VkDeviceSize rt_bytes = out_image ? (VkDeviceSize)out_w * out_h * bytes_per_texel(out_format) : 0;
    BUFFER(readback, pixels, rt_bytes ? rt_bytes : 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
    CHECK(vkBeginCommandBuffer(cmds[2], &cbbi));
    if (rt_bytes) {
@@ -1027,7 +1040,7 @@ main(int argc, char **argv)
                                             : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &to_copy, 0, NULL, 0, NULL);
       VkBufferImageCopy region = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-         .imageExtent = {w, h, 1}};
+         .imageExtent = {out_w, out_h, 1}};
       vkCmdCopyImageToBuffer(cmds[2], out_image, VK_IMAGE_LAYOUT_GENERAL, readback, 1, &region);
       VkMemoryBarrier to_host = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
          .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
