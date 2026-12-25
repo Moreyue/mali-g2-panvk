@@ -1336,6 +1336,97 @@ g2_short_circuit_gather(nir_shader *nir)
    return nir_progress(progress, impl, nir_metadata_none);
 }
 
+static bool
+g2_same_tex_input(nir_src a, nir_src b)
+{
+   if (a.ssa == b.ssa)
+      return true;
+   if ((nir_src_is_const(a) && nir_src_is_const(b)) ||
+       (nir_src_is_alu(a) && nir_src_is_alu(b) && nir_op_is_vec(nir_src_as_alu(a)->op) &&
+        nir_op_is_vec(nir_src_as_alu(b)->op)))
+      return nir_instrs_equal(nir_def_instr(a.ssa), nir_def_instr(b.ssa));
+   return false;
+}
+
+static bool
+g2_same_explicit_tex(nir_tex_instr *a, nir_tex_instr *b)
+{
+   if (a->num_srcs != b->num_srcs || a->def.bit_size != b->def.bit_size)
+      return false;
+   for (unsigned i = 0; i < a->num_srcs; i++) {
+      if (a->src[i].src_type != b->src[i].src_type ||
+          !g2_same_tex_input(a->src[i].src, b->src[i].src))
+         return false;
+   }
+   nir_tex_instr other = *b;
+   other.src = a->src;
+   return nir_instrs_equal(&a->instr, &other.instr);
+}
+
+static bool
+g2_reuse_guarded_tex(nir_shader *nir)
+{
+   if (nir->info.writes_memory || nir->info.uses_memory_barrier ||
+       nir->info.uses_control_barrier)
+      return false;
+
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   bool progress = false;
+   struct {
+      nir_def *cond, *result;
+      nir_tex_instr *tex;
+      nir_phi_src *fallback;
+      unsigned channel;
+   } seen[16];
+   unsigned count = 0;
+
+   nir_metadata_require(impl, nir_metadata_dominance);
+   nir_foreach_block(block, impl) {
+      nir_cf_node *prev = nir_cf_node_prev(&block->cf_node);
+      if (!prev || prev->type != nir_cf_node_if || !nir_first_phi_in_block(block))
+         continue;
+      nir_if *branch = nir_cf_node_as_if(prev);
+      nir_block *yes = nir_if_first_then_block(branch);
+      nir_block *no = nir_if_first_else_block(branch);
+      if (yes != nir_if_last_then_block(branch) || no != nir_if_last_else_block(branch) ||
+          nir_block_ends_in_jump(yes) || nir_block_ends_in_jump(no))
+         continue;
+
+      nir_foreach_phi(phi, block) {
+         if (phi->def.num_components != 1)
+            continue;
+         nir_alu_instr *mov = nir_src_as_alu(nir_phi_get_src_from_block(phi, yes)->src);
+         if (!mov || mov->op != nir_op_mov)
+            continue;
+         nir_tex_instr *tex = nir_src_as_tex(mov->src[0].src);
+         if (!tex || tex->instr.block != yes || tex->op != nir_texop_txl ||
+             tex->is_sparse || tex->texture_non_uniform || tex->sampler_non_uniform)
+            continue;
+         int handle = nir_tex_instr_src_index(tex, nir_tex_src_texture_handle);
+         if (handle < 0 || !nir_src_is_const(tex->src[handle].src))
+            continue;
+         nir_phi_src *fallback = nir_phi_get_src_from_block(phi, no);
+         unsigned channel = mov->src[0].swizzle[0];
+         unsigned i;
+         for (i = 0; i < count; i++) {
+            if (seen[i].cond == branch->condition.ssa && seen[i].channel == channel &&
+                seen[i].result->bit_size == phi->def.bit_size &&
+                nir_block_dominates(nir_def_block(seen[i].result), block) &&
+                g2_same_tex_input(seen[i].fallback->src, fallback->src) &&
+                g2_same_explicit_tex(seen[i].tex, tex)) {
+               nir_def_rewrite_uses(&phi->def, seen[i].result);
+               progress = true;
+               break;
+            }
+         }
+         if (i == count && count < ARRAY_SIZE(seen))
+            seen[count++] = (__typeof__(seen[0])){branch->condition.ssa, &phi->def, tex,
+                                                  fallback, channel};
+      }
+   }
+   return nir_progress(progress, impl, nir_metadata_control_flow);
+}
+
 /* The rest of the late optimizations, from global code motion on. With value_number, equal
  * values computed in sibling blocks are also merged at the nearest block that dominates them.
  * This has to run before booleans are lowered to their bit size: the loop analysis global code
@@ -1344,6 +1435,15 @@ static void
 bi_optimize_late_gcm(nir_shader *nir, unsigned arch, bool value_number)
 {
    bool late_algebraic = false, uniform_select = false;
+
+   if (arch == 15 && nir->info.stage == MESA_SHADER_FRAGMENT && !bi_use_kraid(nir, arch)) {
+      bool reused = false;
+      NIR_PASS(reused, nir, g2_reuse_guarded_tex);
+      if (reused) {
+         NIR_PASS(_, nir, nir_opt_dce);
+         NIR_PASS(_, nir, nir_opt_dead_cf);
+      }
+   }
 
    /* Hoist loop-invariant code out of loops */
    NIR_PASS(_, nir, nir_opt_gcm, value_number);
