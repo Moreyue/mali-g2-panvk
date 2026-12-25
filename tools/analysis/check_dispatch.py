@@ -1,0 +1,52 @@
+"""Exercise the v15 CSF grid emitter and local storage descriptors in a native Mesa build."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import tempfile
+
+
+def build_test(build, exe):
+    entries = json.loads((build / "compile_commands.json").read_text())
+    entry = next(e for e in entries
+                 if "libpanvk_v15.a.p/csf_panvk_vX_cmd_dispatch.c.o" in e["command"])
+    flags = shlex.split(entry["command"].split(" -MD ")[0])
+    if "-c" in flags or "-o" in flags:
+        raise ValueError("unrecognized Meson compile command")
+    libs = ["panfrost/lib/libpan-arch-v15.a", "panfrost/lib/libpanfrost_lib.a",
+            "vulkan/runtime/libvulkan_runtime.a", "vulkan/runtime/libvulkan_lite_runtime.a",
+            "util/libmesa_util.a", "vulkan/util/libvulkan_util.a"]
+    source = Path(__file__).with_name("check_dispatch.c").resolve()
+    subprocess.run([*flags, "-DNDEBUG", "-fno-strict-aliasing", "-Wl,--gc-sections",
+                    "-o", exe, source, "-Wl,--start-group", *("src/" + f for f in libs),
+                    "-Wl,--end-group", "-lm", "-lz", "-lzstd"], cwd=build, check=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("build", type=Path, help="native, built Mesa tree with PanVK v15")
+    p.add_argument("--events", type=Path, help="optional uncompressed PANVK_G2_TRACE log")
+    args = p.parse_args()
+    grids = []
+    if args.events:
+        with args.events.open() as log:
+            for line in log:
+                m = re.search(r" dispatch (\d+)x(\d+)x(\d+) sh=", line)
+                if m:
+                    grids.append(" ".join(m.groups()) + "\n")
+        if not grids:
+            p.error("no direct dispatches in the trace")
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "check_dispatch"
+        build_test(args.build.resolve(), exe)
+        for cfg in range(4):
+            print(f"PANVK_G2_DISPATCH_PACK={cfg}", flush=True)
+            subprocess.run([exe], input="".join(grids), text=True, check=True,
+                           env=dict(os.environ, PANVK_G2_DISPATCH_PACK=str(cfg)))
+
+
+if __name__ == "__main__":
+    main()

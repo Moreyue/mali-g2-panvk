@@ -1,0 +1,156 @@
+/* Compile against the actual CSF emitter. Only the backing allocations are
+ * synthetic. Non-empty descriptors must stay unique, even across resets.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "panvk_cmd_alloc.h"
+#include "panvk_priv_bo.h"
+
+static struct mali_local_storage_packed descs[4096];
+static unsigned next_desc;
+static uint64_t wls_gpu = 0x200000000ull;
+
+static struct pan_ptr test_desc(void)
+{
+   if (++next_desc >= ARRAY_SIZE(descs))
+      abort();
+   return (struct pan_ptr){.cpu = &descs[next_desc], .gpu = next_desc * 64ull};
+}
+#undef panvk_cmd_alloc_desc
+#undef panvk_cmd_alloc_dev_mem
+#define panvk_cmd_alloc_desc(c, type) test_desc()
+#define panvk_cmd_alloc_dev_mem(c, pool, size, align)                          \
+   ((struct pan_ptr){.gpu = (wls_gpu += 0x4000000ull)})
+#define panvk_priv_bo_create(...) VK_ERROR_OUT_OF_DEVICE_MEMORY
+#include "csf/panvk_vX_cmd_dispatch.c"
+
+static void check_tsd(bool cache)
+{
+   static struct panvk_cmd_buffer cmd;
+   static struct panvk_device dev;
+   static struct panvk_physical_device phys;
+   static struct pan_kmod_dev kmod;
+   phys.kmod.dev = &kmod;
+   kmod.props.shader_present = 0x4000001;
+   kmod.props.max_threads_per_core = 1024;
+   kmod.props.max_tasks_per_core = 4;
+   kmod.props.max_threads_per_wg = 1024;
+   dev.vk.physical = &phys.vk;
+   cmd.vk.base.device = &dev.vk;
+   cmd.vk.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
+   const struct pan_compute_dim dim = {32, 1, 1};
+   struct panvk_shader_variant shader = {.cs.local_size = {64, 1, 1}};
+   uint64_t last = 0;
+   for (unsigned pass = 0; pass < 3; pass++) {
+      memset(&cmd.state, 0, sizeof(cmd.state));
+      uint64_t empty = 0;
+      unsigned first = next_desc;
+      struct mali_local_storage_packed zero;
+      GENX(pan_emit_tls)(&(struct pan_tls_info){0}, &zero);
+      for (unsigned i = 0; i < 1024; i++) {
+         unsigned code = (i * 5) % 8;
+         shader.info.tls_size = (code & 1) ? 64 : 0;
+         shader.info.wls_size = (code & 2) ? 2304 : 0;
+         uint64_t id = panvk_per_arch(cmd_dispatch_prepare_tls)(&cmd, &shader,
+                                                                &dim, code & 4);
+         if (!id || id == cmd.state.tls.desc.gpu || id % 64 ||
+             id / 64 <= first || id / 64 > next_desc)
+            abort();
+         if ((code & 3) == 0) {
+            if (memcmp(&descs[id / 64], &zero, sizeof(zero)))
+               abort();
+            if (cache && empty && id != empty)
+               abort();
+            empty = id;
+         } else if (id == empty)
+            abort();
+         if (id <= last && !(cache && id == empty && !(code & 3)))
+            abort();
+         last = MAX2(last, id);
+         if (empty && memcmp(&descs[empty / 64], &zero, sizeof(zero)))
+            abort();
+      }
+      if (cmd.state.tls.info.tls.size != 64)
+         abort();
+   }
+   if (next_desc != 3 * (1 + (cache ? 769 : 1024)))
+      abort();
+   printf("mixed TSD descriptors %u\n", next_desc);
+}
+
+static unsigned check(const struct pan_compute_dim *dim, bool pack)
+{
+   uint64_t buf[16];
+   struct cs_builder b;
+   struct cs_builder_conf conf = {.nr_registers = 96};
+   cs_builder_init(&b, &conf,
+                   (struct cs_buffer){
+                       .cpu = buf, .gpu = 4096, .capacity = ARRAY_SIZE(buf)});
+   panvk_per_arch(cmd_emit_compute_grid)(&b, dim);
+   unsigned count = b.cur_chunk.pos;
+   unsigned expected = dim ? 6 : 3;
+   if (pack) {
+      expected--;
+      if (dim)
+         expected -= (dim->x <= UINT16_MAX) + (dim->z <= UINT16_MAX);
+   }
+   if (!cs_is_valid(&b) || count != expected)
+      abort();
+
+   uint32_t regs[96], want[96];
+   for (unsigned r = 0; r < ARRAY_SIZE(regs); r++)
+      want[r] = regs[r] = 0xdead0000u + r;
+   want[34] = want[35] = want[36] = 0;
+   if (dim) {
+      want[37] = dim->x;
+      want[38] = dim->y;
+      want[39] = dim->z;
+   }
+   for (unsigned n = 0; n < count; n++) {
+      pan_cast_and_unpack(&buf[n], CS_BASE, base);
+      if (base.opcode == MALI_CS_OPCODE_MOVE48) {
+         pan_cast_and_unpack(&buf[n], CS_MOVE48, move);
+         if (move.destination >= 95 || move.destination % 2)
+            abort();
+         regs[move.destination] = move.immediate;
+         regs[move.destination + 1] = move.immediate >> 32;
+      } else if (base.opcode == MALI_CS_OPCODE_MOVE32) {
+         pan_cast_and_unpack(&buf[n], CS_MOVE32, move);
+         if (move.destination >= 96)
+            abort();
+         regs[move.destination] = move.immediate;
+      } else {
+         abort();
+      }
+   }
+   if (memcmp(want, regs, sizeof(regs)))
+      abort();
+   cs_builder_fini(&b);
+   return count;
+}
+
+int main(void)
+{
+   const char *setting = getenv("PANVK_G2_DISPATCH_PACK");
+   if (!setting)
+      return 2;
+   check_tsd(atoi(setting) & 2);
+   bool pack = atoi(setting) & 1;
+   unsigned limits[] = {0, 1, 65535, 65536, UINT32_MAX};
+   unsigned count = 0, moves = 0;
+   printf("dynamic %u\n", check(NULL, pack));
+   for (unsigned i = 0; i < ARRAY_SIZE(limits); i++)
+      for (unsigned j = 0; j < ARRAY_SIZE(limits); j++)
+         for (unsigned k = 0; k < ARRAY_SIZE(limits); k++)
+            check(&(struct pan_compute_dim){limits[i], limits[j], limits[k]},
+                  pack);
+   struct pan_compute_dim dim;
+   while (scanf("%u %u %u", &dim.x, &dim.y, &dim.z) == 3) {
+      moves += check(&dim, pack);
+      count++;
+   }
+   printf("125 boundary grids passed, trace direct dispatches %u moves %u\n",
+          count, moves);
+   return 0;
+}
