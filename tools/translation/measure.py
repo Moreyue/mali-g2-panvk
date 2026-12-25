@@ -24,7 +24,7 @@ def parse(text):
     if not identity or not int(identity[1], 16):
         raise ValueError("missing GPU identity")
     sig = re.fullmatch(r"verified words=(\d+) hash=([0-9a-f]{8})", lines[2])
-    cpu = re.fullmatch(r"process_ns=(\d+)", lines[3])
+    cpu = re.fullmatch(r"process_ns=(\d+)(?: caller_ns=(\d+))?", lines[3])
     words = groups * 64 * (dispatches if mode == "split" else 1)
     if not sig or int(sig[1]) != words or not cpu or len(lines) != count + 4 or not count:
         raise ValueError("incomplete output or invalid verification")
@@ -38,7 +38,12 @@ def parse(text):
             raise ValueError("empty timing interval")
         rows.append((record, submit, wait, gpu, record + submit + wait, record + submit))
     key = abi, mode, groups, dispatches, count, warmup, sig[2], identity[1], shared
-    return key, api, rows, int(cpu[1])
+    process, caller = int(cpu[1]), int(cpu[2] or 0)
+    # The process clock brackets the caller clock. Coarse or inconsistent
+    # counters cannot reliably split this interval across threads.
+    other = process - caller if 0 < caller <= process else None
+    return key, api, rows, {"process": process or None, "caller": caller or None,
+                            "other_threads": other}
 
 
 def summarize(runs, dx_gcm_ab=False):
@@ -71,10 +76,13 @@ def summarize(runs, dx_gcm_ab=False):
                              round(vals[(95 * len(vals) - 1) // 100] / 1000, 3)]
         metrics["run_batch_medians"] = [
             round(statistics.median(row[4] for row in r[2]) / 1000, 3) for r in pair]
-        if all(r[3] for r in pair):
-            cpu_ns[api] = sum(r[3] for r in pair)
-        metrics["process_mean"] = (round(cpu_ns[api] / len(rows) / 1000, 3)
-                                   if api in cpu_ns else None)
+        cpu_ns[api] = {}
+        for clock in pair[0][3]:
+            values = [r[3][clock] for r in pair]
+            total = None if None in values else sum(values)
+            cpu_ns[api][clock] = total
+            metrics[clock + "_mean"] = (round(total / len(rows) / 1000, 3)
+                                        if total is not None else None)
         result[api] = metrics
 
     def compare(label, lhs, rhs):
@@ -86,9 +94,11 @@ def summarize(runs, dx_gcm_ab=False):
         # Pair APIs within each sweep so opposite signs are visible after pooling.
         result[label + "_run_batch_medians_us"] = [
             round(x - y, 3) for x, y in zip(a["run_batch_medians"], b["run_batch_medians"])]
-        result[label + "_process_mean_us"] = (
-            round((cpu_ns[lhs] - cpu_ns[rhs]) / (2 * count * 1000), 3)
-            if lhs in cpu_ns and rhs in cpu_ns else None)
+        for clock, x in cpu_ns[lhs].items():
+            y = cpu_ns[rhs][clock]
+            result[f"{label}_{clock}_mean_us"] = (
+                round((x - y) / (2 * count * 1000), 3)
+                if x is not None and y is not None else None)
 
     compare("dx_minus_vk", "d3d12", "vulkan")
     if dx_gcm_ab:

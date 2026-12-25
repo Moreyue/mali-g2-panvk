@@ -47,35 +47,47 @@ struct timing {
    uint64_t record, submit, wait, gpu;
 };
 static struct timing timings[256];
-static uint64_t cpu_start, cpu_end;
+static uint64_t cpu_start, cpu_end, caller_start, caller_end;
 
 /* Process time includes driver/translation workers in this process. A
  * separate server (Wine or a Vulkan bridge) isn't charged to this clock. */
 static uint64_t
-process_ns(void)
+cpu_ns(int caller)
 {
 #ifdef _WIN32
    FILETIME created, exited, kernel, user;
-   if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
-      return 0;
+   BOOL ok = caller ? GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)
+                    : GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+   if (!ok)
+      return UINT64_MAX;
    return ((((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime) +
            (((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime)) * 100;
 #else
    struct timespec t;
-   if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t))
-      return 0;
+   if (clock_gettime(caller ? CLOCK_THREAD_CPUTIME_ID : CLOCK_PROCESS_CPUTIME_ID, &t))
+      return UINT64_MAX;
    return t.tv_sec * 1000000000ull + t.tv_nsec;
 #endif
+}
+
+static uint64_t
+elapsed_cpu_ns(uint64_t start, uint64_t end)
+{
+   return end != UINT64_MAX && end > start ? end - start : 0;
 }
 
 static void
 sample(const struct config *c, unsigned frame, uint64_t record_ns,
        uint64_t submit_ns, uint64_t wait_ns, uint64_t gpu_ns)
 {
-   if (frame + 1 == c->warmup)
-      cpu_start = process_ns();
-   if (frame + 1 == c->warmup + c->samples)
-      cpu_end = process_ns();
+   if (frame + 1 == c->warmup) {
+      cpu_start = cpu_ns(0);
+      caller_start = cpu_ns(1);
+   }
+   if (frame + 1 == c->warmup + c->samples) {
+      caller_end = cpu_ns(1);
+      cpu_end = cpu_ns(0);
+   }
    if (frame >= c->warmup)
       timings[frame - c->warmup] = (struct timing){record_ns, submit_ns, wait_ns, gpu_ns};
 }
@@ -189,7 +201,8 @@ main(int argc, char **argv)
              (c.warmup + c.samples) * c.dispatches);
       return 0;
    }
-   printf("process_ns=%" PRIu64 "\n", cpu_start && cpu_end > cpu_start ? cpu_end - cpu_start : 0);
+   printf("process_ns=%" PRIu64 " caller_ns=%" PRIu64 "\n",
+          elapsed_cpu_ns(cpu_start, cpu_end), elapsed_cpu_ns(caller_start, caller_end));
    for (unsigned i = 0; i < c.samples; i++) {
       const struct timing *t = &timings[i];
       printf("ns %u %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",

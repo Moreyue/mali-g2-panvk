@@ -124,6 +124,26 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual(result["d3d12"]["process_mean"], 4.0)
         self.assertEqual(result["d3d12"]["gpu"], [6.0, 6.0])
         self.assertIsNone(result["dx_minus_vk_median_us"]["gpu"])
+        self.assertIsNone(result["dx_minus_vk_caller_mean_us"])
+        self.assertIsNone(result["vulkan"]["other_threads_mean"])
+
+    def test_thread_cpu_split(self):
+        def timed(api, process, caller):
+            return parse(probe(api).replace("process_ns=8000",
+                                            f"process_ns={process} caller_ns={caller}"))
+        vk = timed("vulkan", 8000, 8000)
+        dx = timed("d3d12", 13000, 7000)
+        dx2 = timed("d3d12", 15000, 5000)
+        report = summarize([vk, dx, dx2, vk])
+        self.assertEqual(report["vulkan"]["other_threads_mean"], 0)
+        self.assertEqual(report["dx_minus_vk_process_mean_us"], 3)
+        self.assertEqual(report["dx_minus_vk_caller_mean_us"], -1)
+        self.assertEqual(report["dx_minus_vk_other_threads_mean_us"], 4)
+        for invalid in (timed("d3d12", 8000, 9000), timed("d3d12", 8000, 0),
+                        timed("d3d12", 0, 7000), parse(probe("d3d12"))):
+            report = summarize([vk, dx, invalid, vk])
+            self.assertIsNone(report["d3d12"]["other_threads_mean"])
+            self.assertIsNone(report["dx_minus_vk_other_threads_mean_us"])
 
     def test_reject_incomparable_runs(self):
         vk = parse(probe("vulkan"))
