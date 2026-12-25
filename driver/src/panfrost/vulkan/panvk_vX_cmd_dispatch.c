@@ -36,6 +36,24 @@ panvk_per_arch(cmd_prepare_dispatch_sysvals)(
    set_compute_sysval(cmdbuf, dirty_sysvals, base.x, info->wg_base.x);
    set_compute_sysval(cmdbuf, dirty_sysvals, base.y, info->wg_base.y);
    set_compute_sysval(cmdbuf, dirty_sysvals, base.z, info->wg_base.z);
+#if PAN_ARCH == 15
+   if (unlikely(shader_uses_sysval(cs, compute, g2_tile_mask))) {
+      /* Swap bits 2:3 of X with bits 0:1 of Y only in complete
+       * 16x4 regions. A single bit needs just an 8x2 region.
+       */
+      uint32_t mask = 0;
+      if (!info->indirect.buffer_dev_addr && info->direct.wg_count.z == 1) {
+         const unsigned x = info->direct.wg_count.x, y = info->direct.wg_count.y;
+         if (!(x & 15) && !(y & 3))
+            mask = 3;
+         else if (!(x & 7) && !(y & 1))
+            mask = 1;
+      }
+      /* In pixel coordinates the bits to exchange start above the local ID. */
+      set_compute_sysval(cmdbuf, dirty_sysvals, g2_tile_mask,
+                         mask * cs->cs.local_size.x);
+   }
+#endif
    set_compute_sysval(cmdbuf, dirty_sysvals, local_group_size.x,
                       cs->cs.local_size.x);
    set_compute_sysval(cmdbuf, dirty_sysvals, local_group_size.y,

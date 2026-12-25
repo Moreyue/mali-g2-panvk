@@ -74,6 +74,9 @@ g2_promo_imm_slots(void)
 struct panvk_lower_sysvals_context {
    struct panvk_shader_variant *shader;
    const struct vk_graphics_pipeline_state *state;
+#if PAN_ARCH == 15
+   bool tile_groups;
+#endif
 };
 
 static bool
@@ -89,6 +92,28 @@ panvk_lower_sysvals(nir_builder *b, nir_instr *instr, void *data)
    b->cursor = nir_before_instr(instr);
 
    switch (intr->intrinsic) {
+#if PAN_ARCH == 15
+   case nir_intrinsic_load_global_invocation_id: {
+      if (!ctx->tile_groups)
+         return false;
+
+      /* The raw IDs start at zero. nir_lower_compute_system_values
+       * adds the dispatch base outside this expression. Swapping bits
+       * above the local ID preserves every lane's workgroup membership.
+       */
+      b->cursor = nir_after_instr(instr);
+      nir_def *x = nir_channel(b, &intr->def, 0);
+      nir_def *y = nir_channel(b, &intr->def, 1);
+      nir_def *z = nir_channel(b, &intr->def, 2);
+      nir_def *mask = load_sysval(b, compute, 32, g2_tile_mask);
+      nir_def *diff = nir_ixor(b, nir_ushr_imm(b, x, 2), y);
+      nir_def *delta = nir_iand(b, diff, mask);
+      val = nir_vec3(b, nir_ixor(b, x, nir_ishl_imm(b, delta, 2)),
+                     nir_ixor(b, y, delta), z);
+      nir_def_rewrite_uses_after(&intr->def, val);
+      return true;
+   }
+#endif
    case nir_intrinsic_load_base_workgroup_id:
       val = load_sysval(b, compute, bit_size, base);
       break;
@@ -2560,6 +2585,60 @@ g2_nir_writes_buffers(nir_shader *nir)
    return false;
 }
 
+#if PAN_ARCH == 15
+/* PAN_G2_ISEL bit 27: visit a 4x4 or 4x2 rectangle of workgroups
+ * consecutively in image filters. Leave buffer and atomic workloads alone.
+ */
+static bool
+g2_tile_groups(nir_shader *nir)
+{
+   unsigned size = nir->info.workgroup_size[0];
+   if (nir->info.internal || nir->info.workgroup_size_variable ||
+       size < 4 || size > 16 || !util_is_power_of_two_nonzero(size) ||
+       nir->info.workgroup_size[1] != size || nir->info.workgroup_size[2] != 1)
+      return false;
+
+   unsigned samples = 0, instructions = 0;
+   bool stores = false, global_id = false;
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            /* Avoid perturbing allocation in large, spill-prone kernels. */
+            if (++instructions > 1024)
+               return false;
+            if (instr->type == nir_instr_type_tex) {
+               nir_tex_instr *tex = nir_instr_as_tex(instr);
+               if (tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
+                   !nir_tex_instr_is_query(tex))
+                  samples++;
+            }
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+            /* pan_nir_lower_image lowers compute image stores to this op. */
+            if (intr->intrinsic == nir_intrinsic_store_global_cvt_pan) {
+               stores = true;
+               continue;
+            }
+            const char *name = nir_intrinsic_infos[intr->intrinsic].name;
+            if (strstr(name, "atomic") || strstr(name, "store_global") ||
+                strstr(name, "store_ssbo") ||
+                intr->intrinsic == nir_intrinsic_load_workgroup_id ||
+                intr->intrinsic == nir_intrinsic_load_workgroup_index)
+               return false;
+            if (intr->intrinsic == nir_intrinsic_load_global_invocation_id) {
+               if (intr->def.bit_size != 32 || intr->def.num_components != 3)
+                  return false;
+               global_id = true;
+            }
+         }
+      }
+   }
+   /* Count samples after unrolling. Copies can't amortize the ID arithmetic. */
+   return samples >= 8 && stores && global_id;
+}
+#endif
+
 static VkResult
 panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
                   VkShaderCreateFlagsEXT shader_flags,
@@ -2586,6 +2665,10 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
    struct panvk_lower_sysvals_context lower_sysvals_ctx = {
       .shader = shader,
       .state = state,
+#if PAN_ARCH == 15
+      .tile_groups = nir->info.stage == MESA_SHADER_COMPUTE && !shader->gs.poly &&
+                     (pan_g2_isel() & BITFIELD_BIT(27)) && g2_tile_groups(nir),
+#endif
    };
 
    NIR_PASS(_, nir, nir_shader_instructions_pass, panvk_lower_sysvals,

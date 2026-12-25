@@ -245,6 +245,11 @@ struct panvk_compute_sysvals {
       uint32_t x, y, z;
    } local_group_size;
 
+#if PAN_ARCH == 15
+   /* Keep a separate FAU so base.z alone never requests tiling state. */
+   uint32_t g2_tile_mask __attribute__((aligned(FAU_WORD_SIZE)));
+#endif
+
 #if PAN_ARCH < 9
    struct {
       aligned_u64 sets[PANVK_DESC_TABLE_COMPUTE_COUNT];
