@@ -17,6 +17,15 @@ import time
 RECORD = struct.Struct("<514Q")
 SLOT = 6 * 4
 ORDER = (0, 1, 1, 0, 1, 0, 0, 1)
+# Mali G2.xml block indices plus two timestamps. Per-core events are summed
+# over all cores and can overlap. They are not elapsed GPU cycles.
+COUNTERS = {
+    "gpu_per_frame": 6, "compute_per_frame": 34, "fragment_per_frame": 50,
+    "core_active_per_frame": 412, "tex_starved_per_frame": 424,
+    "tex_stalled_per_frame": 498, "lsc_stalled_per_frame": 502,
+    "tex_external_read_beats_per_frame": 445, "l2_external_read_beats_per_frame": 290,
+    "l2_external_write_beats_per_frame": 305,
+}
 
 
 def mark():
@@ -91,7 +100,7 @@ def summarize(folder):
     if tuple(w[0] for w in windows) != ORDER:
         raise ValueError("Incomplete A/B sequence")
     # Midpoint in twice raw ns. Keep only the counters we will sum.
-    counts = [(v[0]+v[1], v[6], v[34]) for v in
+    counts = [(v[0]+v[1], *(v[i] for i in COUNTERS.values())) for v in
               RECORD.iter_unpack((folder / "perf.bin").read_bytes())]
     status = re.search(r"(\d+) samples, (\d+) lost", (folder / "perf.log").read_text())
     if not counts or not status or tuple(map(int, status.groups())) != (len(counts), 0):
@@ -116,9 +125,9 @@ def summarize(folder):
         n = len(d)
         runs.append(dict(mode=mode, intervals=n, fps=n*1e9/(t[-1]-t[0]),
                          p95_ms=d[int(.95*(n-1))], over20_pct=100*sum(x > 20 for x in d)/n,
-                         gpu_per_frame=sum(v[1] for v in c)/n, compute_per_frame=sum(v[2] for v in c)/n,
-                         cpu_max_khz=[a[2], b[2]], battery_deci_c=[a[3], b[3]]))
-    keys = ("fps", "p95_ms", "over20_pct", "gpu_per_frame", "compute_per_frame")
+                         cpu_max_khz=[a[2], b[2]], battery_deci_c=[a[3], b[3]],
+                         **{key: sum(v[i] for v in c)/n for i, key in enumerate(COUNTERS, 1)}))
+    keys = ("fps", "p95_ms", "over20_pct", *COUNTERS)
     medians = [{k: statistics.median(r[k] for r in runs if r["mode"] == m) for k in keys}
                for m in (0, 1)]
     return dict(medians=medians, runs=runs, samples=len(counts))
