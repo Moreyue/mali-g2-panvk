@@ -27,6 +27,8 @@ opt_bool_bitwise = [
 ]
 
 algebraic_late = [
+    (('isub@32', a, ('iand(is_used_once)', a, '#b')),
+     ('iand', a, ('inot', b)), 'gpu_arch == 15'),
     # Canonical form. The scheduler will convert back if it makes sense.
     (('fmul', a, 2.0), ('fadd', a, a)),
 
@@ -148,6 +150,13 @@ for isz in [8, 16, 32, 64]:
             ((f'b2i{isz}', f'a@{bsz}'),
              ('bcsel_pan', bcast, 1, 0), 'is_kraid'),
         ]
+
+for shift in (1, 2, 3, 4, 8, 16):
+    low = ('iand', b, (1 << shift) - 1)
+    algebraic_late += [
+        (('iadd@32', ('ishl(is_used_once)', a, shift), low),
+         ('ior', ('ishl', a, shift), low), 'gpu_arch == 15'),
+    ]
 
 LOPS = ['and', 'or', 'xor']
 SHIFTS = [

@@ -1,0 +1,21 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) writeonly buffer Results {
+    uvec4 values[];
+};
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+#ifdef SUBTRACT_BASE
+    uint x = 0xffffffffu - i * 0x9e3779b9u;
+#else
+    uint x = (i * 0x9e3779b9u) ^ 0xa53e10f7u;
+#endif
+    uint y = i * 0x85ebca6bu;
+    values[2 * i] = uvec4(x - (x & 1u), x - (x & 0x800055aau),
+                          (x << 1) + (y & 1u), (x << 2) + (y & 3u));
+    values[2 * i + 1] = uvec4((x << 3) + (y & 7u), (x << 4) + (y & 15u),
+                              (x << 8) + (y & 255u), (x << 16) + (y & 65535u));
+}
