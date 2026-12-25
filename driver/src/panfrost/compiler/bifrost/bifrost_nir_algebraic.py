@@ -41,6 +41,9 @@ algebraic_late = [
      ('ige_pan', b, 0), 'gpu_arch == 15'),
     (('ige_pan', ('u2u32', 'a@16'), 0), -1, 'gpu_arch == 15'),
 
+    (('iadd', 'a@32', ('ishl(is_used_once)', a, '#b')),
+     ('imul', a, ('iadd', ('ishl', 1, b), 1)), 'gpu_arch == 15 && !is_kraid'),
+
     # We don't have an 8-bit CSEL, so this is the best we can do.
     # Note that we use 8-bit booleans internally to preserve vectorization.
     (('imin@8', a, b), ('bcsel_pan', ('ilt_pan', a, b), a, b)),

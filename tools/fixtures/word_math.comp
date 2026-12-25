@@ -1,0 +1,31 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) writeonly buffer Output {
+   uvec4 words[];
+};
+
+void main()
+{
+   uint i = gl_GlobalInvocationID.x;
+   uint x = ((i ^ 0x5a5au) * 0x9e3779b9u) ^ 0xb9e16a53u;
+   uint y = ((i + 17u) * 0x85ebca6bu) ^ 0xa61b433bu;
+   uint a = x & 65535u, b = x >> 16;
+   uint c = y & 65535u, d = y >> 16;
+   uint e = x & 255u, f = (y >> 8) & 255u;
+   uint g = (x >> 16) & 255u, h = y >> 24;
+   uint s = y << 9;
+   uint z = x ^ y, w = x + y;
+   uint base = 8u * i;
+   words[base] = uvec4(a * c, b * d, b * y, x * d);
+   words[base + 1] = uvec4(a + d, b + c, b + y, x + c);
+   words[base + 2] = uvec4(e * f, g * h, f + x, y + g);
+   words[base + 3] = uvec4(x + (x << 3), (y << 15) + y,
+                           x + (x << 31), y + (y << (i & 31u)));
+   words[base + 4] = uvec4(s, s + y, x + (y << 3), x - (x << 7));
+   words[base + 5] = uvec4(uint(int(x) >> 16) * c, uint(int(y) >> 24) + a,
+                           x + (x << 10), (x + (x << 5)) * (y + (y << 7)));
+   words[base + 6] = uvec4((z >> 16) * (w & 65535u), (z & 65535u) + (w >> 16),
+                           (z & 255u) * ((w >> 8) & 255u), ((z >> 16) & 255u) + (w >> 24));
+   words[base + 7] = uvec4(((z >> 8) & 255u) + 0x81234567u, (w & 255u) + x,
+                           ((w >> 16) & 255u) * y, (z >> 24) * (z >> 24));
+}

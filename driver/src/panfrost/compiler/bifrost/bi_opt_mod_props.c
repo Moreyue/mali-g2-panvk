@@ -452,6 +452,43 @@ bi_optimizer_var_tex(bi_context *ctx, bi_instr *var, bi_instr *tex)
    return true;
 }
 
+static void
+bi_fuse_unsigned_widen(const bi_instr *conv, bi_instr *use)
+{
+   if (use->op != BI_OPCODE_IMUL_I32 && use->op != BI_OPCODE_IADD_S32 &&
+       use->op != BI_OPCODE_IADD_U32)
+      return;
+
+   bi_index x = conv->src[0];
+   if (!bi_is_ssa(x) || x.abs || x.neg)
+      return;
+
+   if (conv->op == BI_OPCODE_U16_TO_U32) {
+      if (x.swizzle != BI_SWIZZLE_H0 && x.swizzle != BI_SWIZZLE_H1)
+         return;
+   } else if (x.swizzle < BI_SWIZZLE_B0 || x.swizzle > BI_SWIZZLE_B3) {
+      return;
+   }
+
+   bi_foreach_ssa_src(use, s) {
+      if (!bi_is_value_equiv(use->src[s], conv->dest[0]))
+         continue;
+
+      bi_index other = use->src[1 - s];
+      if (use->op != BI_OPCODE_IMUL_I32 && other.type == BI_INDEX_CONSTANT)
+         continue;
+
+      if (use->op == BI_OPCODE_IADD_S32) {
+         if (use->saturate || other.swizzle != BI_SWIZZLE_H01)
+            continue;
+
+         bi_set_opcode(use, BI_OPCODE_IADD_U32);
+      }
+
+      use->src[s] = x;
+   }
+}
+
 void
 bi_opt_mod_prop_backward(bi_context *ctx)
 {
@@ -497,6 +534,12 @@ bi_opt_mod_prop_backward(bi_context *ctx)
             continue;
 
          /* Destination has a single use, try to propagate */
+         if (ctx->arch == 15 &&
+             (I->op == BI_OPCODE_U16_TO_U32 || I->op == BI_OPCODE_U8_TO_U32)) {
+            bi_fuse_unsigned_widen(I, use);
+            continue;
+         }
+
          bool propagated =
             bi_optimizer_clamp(ctx->arch, I, use) ||
             bi_optimizer_f2f16(ctx->arch, I, use) ||
