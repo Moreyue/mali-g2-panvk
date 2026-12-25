@@ -226,7 +226,11 @@ DroidDeck 0.9.0 中，Tiny Glade Demo 的“请检查显卡驱动程序”对应
 
    仅当完整区间内出现 `wls_wait` 事件时，板端和离线摘要才含 `wls_waits`。`intervals` 是含事件的区间数，`count` 是事件总数，`max_per_interval` 是单区间最多次数，`max_active_bytes` 是触发时累计 WLS 申请字节数的最大值。不能据此推算等待时长或常驻内存。
 
-   `profile` 把计算、片元、tiling 的时间戳覆盖情况与同一时刻的硬件活动计数对照。要求 1 GHz 时间戳，计算和至少一项图形活动的相关系数都达到 0.7。缺记录或时钟不匹配时查看 `skipped`。只统计完整落在一次计算派发内的计数器样本，两端各留 25 微秒且期间没有其他已记录作业，一个着色器至少 8 个样本。按累计采样时长最多列出 8 个。`ms` 是采样时长，`lsc_per_kcycle` 和 `tex_per_kcycle` 分别是每千个 EXEC_CORE_ACTIVE 周期的 EXEC_MSG_STALLED_LSC 和 EXEC_MSG_STALLED_TEX 计数，不能当百分比。`ext_GBps` 按每个外存读写 beat 32 字节估算，包含其他 GPU 活动。主机用 `python tools/analysis/frame_capture.py read events.log --counters counters.bin` 复查，两个文件均可用 gzip 压缩。
+   `profile` 把计算、片元、tiling 的时间戳覆盖情况与同一时刻的硬件活动计数对照。要求 1 GHz 时间戳，计算和至少一项图形活动的相关系数都达到 0.7。缺记录或时钟不匹配时查看 `skipped`。每个计数器样本两端各留 25 微秒，所有与这段时间重叠的作业都必须完整覆盖它。`solo_compute` 只收期间恰有一次计算派发、没有其他已记录作业的样本。`ext_GBps` 按每个外存读写 beat 32 字节估算，包含其他 GPU 活动。
+
+   `profile.fragment_groups` 还要求片元活动相关系数达到 0.7。只收同一完整 present 区间内的片元作业，排除计算或 tiler 重叠。每个样本只计一次。按同时活跃的作业组合汇总，每项含区间内从 1 开始的作业序号 `position`、绘制数 `draws` 和片元程序哈希集合 `shaders`。旧日志没有片元标识时 `shaders` 为 `null`。新日志中，某个作业的片元记录数和绘制数对不上时，排除涉及该作业的样本。用 `job_slots[position-1]` 到 `frames.json` 的 `fragment_draws` 查对应槽内各次绘制的顶点和片元哈希、片元字节数、寄存器档、TLS、静态指令数及纹理操作数。程序列表只能缩小排查范围，无法把组内等待分摊到单个着色器。
+
+   两类统计各按累计采样时长最多列出 8 项，每项至少 8 个样本且核心活跃计数非零。`ms` 是采样时长，`lsc_per_kcycle` 和 `tex_per_kcycle` 分别是每千个 EXEC_CORE_ACTIVE 周期的 EXEC_MSG_STALLED_LSC 和 EXEC_MSG_STALLED_TEX 计数，不能当百分比。主机用 `python tools/analysis/frame_capture.py read events.log --counters counters.bin` 复查，两个文件均可用 gzip 压缩。
 
    保留平板上的原始 trace 和 `meta.json` 所列的计数器文件。断线后用 `report` 重新解析同一段，工具按已记录的起止字节读取，允许日志继续增长。加 `--archive` 才将压缩包写入 `shots/`，取回后比对 `archive_sha256`。包内含逐帧的 `frames.json`、`events.log`、`counters.bin`、摘要和元数据。可用 `python tools/analysis/frame_capture.py read events.log` 离线查看。确认不再复用之后可清理对应的临时计数器和压缩包。
 
