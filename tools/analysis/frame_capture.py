@@ -241,6 +241,11 @@ def analyze(text, pid=None, *, counters=None, profile=None):
                            tiling_ms=duration(intervals["tiling"], freq),
                            compute_by_hash_ms=shader_ms, solo_by_hash_ms=solo_ms))
         output[-1]["missing_compute_gpu"] = missing_compute
+        if kinds["wls_wait"]:
+            sizes = values(r"wls_wait bytes=(\d+)$")
+            if len(sizes) != kinds["wls_wait"]:
+                raise ValueError("Malformed WLS wait record")
+            output[-1]["wls_wait_bytes"] = sizes
         output[-1]["compute_shapes_by_hash"] = {
             key: [dict(local=list(map(int, local)), grid=list(map(int, grid)),
                        indirect=flags[1] == "i", precompiled=flags[0] == "p", dispatches=count)
@@ -316,7 +321,13 @@ def summarize(frames, counters):
             shapes=[dict(local=local, grid=grid, indirect=indirect, precompiled=precompiled,
                          dispatches=count)
                     for (local, grid, indirect, precompiled), count in shape_counts.most_common(3)])
-    return dict(intervals=len(frames), first=frames[0]["seq"], last=frames[-1]["seq"],
+    wls = [f["wls_wait_bytes"] for f in frames if f.get("wls_wait_bytes")]
+    extra = {}
+    if wls:
+        extra["wls_waits"] = dict(intervals=len(wls), count=sum(map(len, wls)),
+                                  max_per_interval=max(map(len, wls)),
+                                  max_active_bytes=max(map(max, wls)))
+    return dict(**extra, intervals=len(frames), first=frames[0]["seq"], last=frames[-1]["seq"],
                 missing_gpu=sum(f["missing_gpu"] for f in frames),
                 missing_deps=sum(f["unmatched_deps"] for f in frames),
                 draw_mismatches=sum(f["draws"] != f["expected_draws"] for f in frames),

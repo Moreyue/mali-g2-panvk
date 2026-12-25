@@ -59,6 +59,19 @@ class ComputeSummaryTests(unittest.TestCase):
         log += event(2, "frame_boundary 2") + record(1, 10, 20)
         self.assertEqual(self.summary(log)["top_compute_details"], {})
 
+    def test_wls_waits_only_in_complete_intervals(self):
+        start = event(1, "frame_boundary 1")
+        end = event(2, "frame_boundary 2")
+        self.assertNotIn("wls_waits", self.summary(start + end))
+        log = event(0, "wls_wait bytes=999999999") + start
+        log += event(1, "wls_wait bytes=113246208") * 2 + end
+        log += event(3, "frame_boundary 3") + event(3, "wls_wait bytes=226492416")
+        log += event(4, "frame_boundary 4") + event(4, "wls_wait bytes=999999999")
+        self.assertEqual(self.summary(log)["wls_waits"], {
+            "intervals": 2, "count": 3, "max_per_interval": 2, "max_active_bytes": 226492416})
+        with self.assertRaisesRegex(ValueError, "Malformed WLS"):
+            self.summary(start + event(1, "wls_wait bytes=") + end)
+
 
 if __name__ == "__main__":
     unittest.main()
