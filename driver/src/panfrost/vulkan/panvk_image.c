@@ -192,6 +192,25 @@ panvk_image_supports_tiled_block_copies(struct panvk_image *image)
           !panvk_bc_emu_format(phys_dev, image->vk.format);
 }
 
+/* PANVK_G2_AFBC_ZS_LAYERS (default 0: Tiny Glade writes 4% less to memory with 1, and takes 2-3%
+ * more GPU cycles): compress depth images with several layers, such as
+ * shadow map cascades, too. Not those with 24 bits of depth, which copies read as R8G8B8: that has
+ * faulted on compressed ones. */
+DEBUG_GET_ONCE_BOOL_OPTION(g2_afbc_zs_layers, "PANVK_G2_AFBC_ZS_LAYERS", false)
+
+static bool
+g2_afbc_zs_layers(VkFormat format)
+{
+   switch (format) {
+   case VK_FORMAT_D16_UNORM:
+   case VK_FORMAT_D32_SFLOAT:
+   case VK_FORMAT_D32_SFLOAT_S8_UINT:
+      return debug_get_option_g2_afbc_zs_layers();
+   default:
+      return false;
+   }
+}
+
 static bool
 panvk_image_can_use_mod(struct panvk_image *image,
                         const struct pan_image_usage *iusage, uint64_t mod,
@@ -246,7 +265,8 @@ panvk_image_can_use_mod(struct panvk_image *image,
       /* AFBC explicitly disabled. */
       if (PANVK_DEBUG(NO_AFBC) ||
           (arch >= 15 && vk_format_is_depth_or_stencil(image->vk.format) &&
-           (image->vk.mip_levels > 1 || image->vk.array_layers > 1)))
+           (image->vk.mip_levels > 1 ||
+            (image->vk.array_layers > 1 && !g2_afbc_zs_layers(image->vk.format)))))
          return false;
 
       /* The application asked for an uncompressed image. */

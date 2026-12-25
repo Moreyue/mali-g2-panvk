@@ -1462,6 +1462,9 @@ panvk_per_arch(g2_track_fill_begin)(struct panvk_cmd_buffer *cmdbuf, uint64_t lo
 
    if (!panvk_per_arch(g2_vt_track)())
       return;
+   if (panvk_g2_diagnostics && to_panvk_device(cmdbuf->vk.base.device)->g2_cprof)
+      panvk_g2_trace("cdep fill w=%" PRIx64 "/%" PRIx64 ", a=", lo >> 6,
+                     DIV_ROUND_UP(hi, 64) - (lo >> 6));
    ah->active = panvk_per_arch(g2_ahead_on)(cmdbuf);
    ah->valid = false;
    ah->args = ah->cond = 0;

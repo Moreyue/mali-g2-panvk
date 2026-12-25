@@ -796,6 +796,61 @@ panvk_per_arch(cmd_dispatch_shader)(
    clear_dirty_after_dispatch(cmdbuf);
 }
 
+#if PAN_ARCH == 15
+/* Diagnostics with PANVK_G2_PASS_PROF: the memory a dispatch writes (w) and touches at all (a), as start/length in
+ * 64 bytes, under the number its pprofcs line will have. For tools/analysis/cdep.py. */
+static void
+g2_trace_dep(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *shader,
+             const struct panvk_dispatch_info *info)
+{
+   struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   const struct panvk_descriptor_state *ds = &cmdbuf->state.compute.desc_state;
+   const struct panvk_g2_mem_info *m = &shader->desc_info.g2_mem;
+   struct g2_ranges w = {0}, a = {0};
+   char text[860];
+   int n = 0;
+
+   /* A few frames in a row, now and then: the log is only so long. */
+   if (p_atomic_read(&dev->g2_cprof->next) % 8192 >= 1500)
+      return;
+
+   if (cmdbuf->state.g2_meta_compute) {
+      w.all = a.all = !cmdbuf->state.g2_xfer_known;
+      if (cmdbuf->state.g2_xfer_known) {
+         g2_ranges_add(&w, cmdbuf->state.g2_xfer_w[0], cmdbuf->state.g2_xfer_w[1]);
+         g2_ranges_add(&a, cmdbuf->state.g2_xfer_r[0], cmdbuf->state.g2_xfer_r[1]);
+      }
+   } else {
+      g2_track_add_shader(&w, &a, ds, m);
+      if (!g2_track_image_reads(dev, &cmdbuf->g2_view_cache, &a, ds, m))
+         a.all = true;
+      for (uint32_t k = 0; k < m->simg_count; k++) {
+         uint64_t lo, hi;
+
+         if (!g2_track_desc_view(dev, &cmdbuf->g2_view_cache, ds, m->simg[k].set,
+                                 m->simg[k].index, &lo, &hi)) {
+            a.all = true;
+            w.all |= m->simg[k].write;
+         } else {
+            g2_ranges_add(m->simg[k].write ? &w : &a, lo, hi);
+         }
+      }
+      if (info->indirect.buffer_dev_addr)
+         g2_ranges_add(&a, info->indirect.buffer_dev_addr, info->indirect.buffer_dev_addr + 12);
+   }
+   for (unsigned i = 0; i < 2; i++) {
+      const struct g2_ranges *r = i ? &a : &w;
+
+      n += snprintf(text + n, sizeof(text) - n, "%s=%s", i ? " a" : "w", r->all ? "all" : "");
+      for (uint32_t k = 0; !r->all && k < r->count && n < (int)sizeof(text) - 32; k++)
+         n += snprintf(text + n, sizeof(text) - n, "%" PRIx64 "/%" PRIx64 ",", r->r[k].lo >> 6,
+                       DIV_ROUND_UP(r->r[k].hi, 64) - (r->r[k].lo >> 6));
+   }
+   panvk_g2_trace("cdep %u g=%d%d%d%d %s", p_atomic_read(&dev->g2_cprof->next), m->valid,
+                  m->unknown_r, m->unknown_w, m->global_r, text);
+}
+#endif
+
 static void
 cmd_dispatch_record(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
 {
@@ -815,6 +870,8 @@ cmd_dispatch_record(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info 
    const bool g2_tracking = panvk_per_arch(g2_vt_track)();
    if (g2_tracking) {
       panvk_per_arch(g2_track_dispatch)(cmdbuf, cmdbuf->state.compute.shader);
+      if (panvk_g2_diagnostics && to_panvk_device(cmdbuf->vk.base.device)->g2_cprof)
+         g2_trace_dep(cmdbuf, cmdbuf->state.compute.shader, info);
       if (info->indirect.buffer_dev_addr)
          g2_ranges_add(&cmdbuf->state.g2_track.a[PANVK_SUBQUEUE_COMPUTE][1],
                        info->indirect.buffer_dev_addr, info->indirect.buffer_dev_addr + 12);

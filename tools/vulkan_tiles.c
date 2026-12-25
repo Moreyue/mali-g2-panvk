@@ -183,6 +183,10 @@ main(int argc, char **argv)
       strtoul(getenv("MALI_G2_TILES_DEPTH_FORMAT"), NULL, 10) : VK_FORMAT_UNDEFINED;
    int depth_roundtrip = getenv("MALI_G2_TILES_DEPTH_ROUNDTRIP") != NULL;
    int depth_readback = depth_roundtrip || getenv("MALI_G2_TILES_DEPTH_READBACK") != NULL;
+   /* MALI_G2_TILES_DEPTH_LAYERS: the depth image has that many layers, the last one is used. */
+   uint32_t depth_layers = getenv("MALI_G2_TILES_DEPTH_LAYERS") ?
+      strtoul(getenv("MALI_G2_TILES_DEPTH_LAYERS"), NULL, 10) : 1;
+   if (!depth_layers) return 2;
    if (depth_readback && (!graphics || !depth_format)) return 2;
    int reverse_depth = getenv("MALI_G2_TILES_REVERSE_DEPTH") != NULL;
    int reject_depth = getenv("MALI_G2_TILES_REJECT_DEPTH") != NULL;
@@ -521,6 +525,7 @@ main(int argc, char **argv)
       CHECK(vkCreateImageView(device, &rv, NULL, &render_view));
       if (depth_format) {
          ri.format = depth_format;
+         ri.arrayLayers = depth_layers;
          ri.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
          if (depth_readback) ri.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
          if (depth_roundtrip) ri.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -552,6 +557,7 @@ main(int argc, char **argv)
          rv.image = depth_image;
          rv.format = depth_format;
          rv.subresourceRange.aspectMask = depth_aspects;
+         rv.subresourceRange.baseArrayLayer = depth_layers - 1;
          CHECK(vkCreateImageView(device, &rv, NULL, &depth_view));
       }
       VkAttachmentDescription attachments[2] = {{.format = render_format, .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -984,7 +990,7 @@ main(int argc, char **argv)
                   VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) : VK_IMAGE_LAYOUT_UNDEFINED,
                .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-               .image = depth_image, .subresourceRange = {depth_aspects, 0, 1, 0, 1}};
+               .image = depth_image, .subresourceRange = {depth_aspects, 0, 1, 0, depth_layers}};
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                0, 0, NULL, 0, NULL, 1, &db);
@@ -1167,12 +1173,12 @@ main(int argc, char **argv)
                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                .image = depth_image,
-               .subresourceRange = {depth_aspects, 0, 1, 0, 1},
+               .subresourceRange = {depth_aspects, 0, 1, 0, depth_layers},
             };
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &db);
             VkBufferImageCopy depth_region = {
-               .imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+               .imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, depth_layers - 1, 1},
                .imageExtent = {w, h, 1},
             };
             vkCmdCopyImageToBuffer(command, depth_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -1203,11 +1209,11 @@ main(int argc, char **argv)
                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
                   VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &db);
                VkBufferImageCopy copies[2] = {{
-                  .imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1},
+                  .imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, depth_layers - 1, 1},
                   .imageExtent = {w, h, 1},
                }, {
                   .bufferOffset = pixels * 4,
-                  .imageSubresource = {VK_IMAGE_ASPECT_STENCIL_BIT, 0, 0, 1},
+                  .imageSubresource = {VK_IMAGE_ASPECT_STENCIL_BIT, 0, depth_layers - 1, 1},
                   .imageExtent = {w, h, 1},
                }};
                uint32_t count = depth_aspects & VK_IMAGE_ASPECT_STENCIL_BIT ? 2 : 1;
