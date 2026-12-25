@@ -24,7 +24,7 @@ class LiveFramesTest(unittest.TestCase):
         with (self.d / "perf.bin").open("wb") as f:
             for t in range(1000, 1900, 10):
                 row = [t, t+10] + [0]*512
-                row[6], row[34] = 100, 50
+                row[6], row[34], row[35], row[51] = 100, 50, 10, 2
                 f.write(live.RECORD.pack(*row))
         (self.d / "perf.log").write_text("90 samples, 0 lost")
 
@@ -40,6 +40,17 @@ class LiveFramesTest(unittest.TestCase):
         (self.win / "list").write_text("game#1\ngame#2\n")
         with self.assertRaisesRegex(ValueError, "layer"):
             live.summarize(self.d)
+
+    def test_fixed_view_rejects_inconsistent_work_per_present(self):
+        self.assertEqual(live.summarize(self.d, fixed_view=True)["medians"][0]["compute_jobs_per_present"], 10)
+        perf = self.d / "perf.bin"
+        rows = [list(r) for r in live.RECORD.iter_unpack(perf.read_bytes())]
+        for row in rows[:10]:
+            row[35] = 2
+        perf.write_bytes(b"".join(live.RECORD.pack(*r) for r in rows))
+        self.assertEqual(live.summarize(self.d)["runs"][0]["compute_jobs_per_present"], 2)
+        with self.assertRaisesRegex(ValueError, "compute_jobs_per_present"):
+            live.summarize(self.d, fixed_view=True)
 
     def test_missing_history(self):
         (self.win / "1.sf").write_text("8333333\n1 800 0\n")

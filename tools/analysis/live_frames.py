@@ -20,6 +20,8 @@ ORDER = (0, 1, 1, 0, 1, 0, 0, 1)
 # over all cores and can overlap. They are not elapsed GPU cycles.
 COUNTERS = {
     "gpu_per_frame": 6, "compute_per_frame": 34, "fragment_per_frame": 50,
+    "compute_jobs_per_present": 35, "fragment_jobs_per_present": 51,
+    "tiler_jobs_per_present": 67, "tiler_active_per_present": 134,
     "core_active_per_frame": 412, "tex_starved_per_frame": 424,
     "tex_stalled_per_frame": 498, "lsc_stalled_per_frame": 502,
     "tex_external_read_beats_per_frame": 445, "l2_external_read_beats_per_frame": 290,
@@ -95,7 +97,7 @@ def presents(folder):
     return sorted(seen)
 
 
-def summarize(folder):
+def summarize(folder, *, fixed_view=False):
     times = presents(folder / "win")
     windows = json.loads((folder / "windows.json").read_text())
     if tuple(w[0] for w in windows) != ORDER:
@@ -128,6 +130,13 @@ def summarize(folder):
                          p95_ms=d[int(.95*(n-1))], over20_pct=100*sum(x > 20 for x in d)/n,
                          cpu_max_khz=[a[2], b[2]], battery_deci_c=[a[3], b[3]],
                          **{key: sum(v[i] for v in c)/n for i, key in enumerate(COUNTERS, 1)}))
+    # Compositor updates may continue at display rate even while the game
+    # renders fewer frames. Reject the whole comparison, never just one mode.
+    if fixed_view:
+        for key in ("compute_jobs_per_present", "fragment_jobs_per_present"):
+            typical = statistics.median(r[key] for r in runs)
+            if typical >= 1 and any(abs(r[key] - typical) > 0.2 * typical for r in runs):
+                raise ValueError(f"Unstable fixed view: {key} differs by more than 20%")
     keys = ("fps", "p95_ms", "over20_pct", *COUNTERS)
     medians = [{k: statistics.median(r[k] for r in runs if r["mode"] == m) for k in keys}
                for m in (0, 1)]
@@ -145,9 +154,12 @@ if __name__ == "__main__":
     record.add_argument("pid", type=int)
     record.add_argument("sampler", type=Path)
     record.add_argument("--slot", type=int, choices=(6, 7), default=6)
-    sub.add_parser("read").add_argument("folder", type=Path)
+    read = sub.add_parser("read")
+    read.add_argument("folder", type=Path)
+    read.add_argument("--fixed-view", action="store_true",
+                      help="reject runs with inconsistent GPU job counts per present")
     args = parser.parse_args()
     if args.op == "sample":
         sample(args.folder, args.live, args.pid, args.sampler.resolve(), args.slot)
     else:
-        print(json.dumps(summarize(args.folder), indent=2))
+        print(json.dumps(summarize(args.folder, fixed_view=args.fixed_view), indent=2))
