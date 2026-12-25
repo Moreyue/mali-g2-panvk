@@ -1,0 +1,64 @@
+"""Offline checks for the compact compute summary. Run with python -m unittest discover."""
+import struct
+import unittest
+
+from frame_capture import analyze, summarize
+
+
+def event(stamp, message):
+    return f"PANVK_G2_V1 pid=7 tid=9 t={stamp} {message}\n"
+
+
+def record(idx, start, end, grid="16x4x1", flags="sd"):
+    return f" pprofcs {idx} abcdef01 512 8x8x1 {grid} {flags} {start} {end}\n"
+
+
+class ComputeSummaryTests(unittest.TestCase):
+    def summary(self, log):
+        return summarize(analyze(log), struct.pack("<514Q", 0, 1, *([0]*512)))
+
+    def test_only_complete_present_intervals_and_complete_timings(self):
+        log = event(0, "pprofcs begin freq=1000")
+        log += event(0, "dispatch_id 99 precomp=0")
+        log += event(1, "frame_boundary 1")
+        log += event(1, "dispatch_id 1 precomp=0")
+        log += event(1, "dispatch_id 2 precomp=0")
+        log += event(2, "frame_boundary 2")
+        log += event(2, "dispatch_id 3 precomp=0")  # Missing, excluded from tails.
+        log += event(3, "frame_boundary 3")  # No shader dispatch, contributes zero.
+        log += event(4, "frame_boundary 4")
+        log += event(4, "dispatch_id 4 precomp=0")
+        log += event(5, "frame_boundary 5")
+        log += event(5, "dispatch_id 98 precomp=0")  # Incomplete final interval.
+        log += record(99, 1, 900) + record(98, 1, 999)
+        log += record(1, 10, 12) + record(2, 11, 13) + record(4, 30, 31, "8x2x1", "si")
+        summary = self.summary(log)
+        self.assertEqual(summary["intervals"], 4)
+        self.assertEqual(summary["missing_gpu"], 1)
+        details = summary["top_compute_details"]["abcdef01"]
+        self.assertEqual((details["timed_intervals"], details["excluded_intervals"]), (3, 1))
+        self.assertEqual((details["median_ms"], details["p95_ms"], details["max_ms"]), (1, 3, 3))
+        self.assertEqual(details["shapes"][0]["dispatches"], 2)
+        self.assertEqual(details["shapes"][0]["local"], (8, 8, 1))
+        self.assertFalse(details["shapes"][0]["indirect"])
+        self.assertTrue(details["shapes"][1]["indirect"])
+
+    def test_shape_limit_and_precompiled_flags(self):
+        log = event(0, "pprofcs begin freq=1000") + event(1, "frame_boundary 1")
+        for i in range(1, 6):
+            log += event(1, f"dispatch_id {i} precomp=1") + record(i, 10*i, 10*i+1, f"{i}x1x1", "pi")
+        log += event(2, "frame_boundary 2")
+        shapes = self.summary(log)["top_compute_details"]["abcdef01"]["shapes"]
+        self.assertEqual(len(shapes), 3)
+        self.assertTrue(all(s["precompiled"] and s["indirect"] for s in shapes))
+        detail = self.summary(log)["top_compute_details"]["abcdef01"]
+        self.assertEqual((detail["matched_dispatches"], detail["shape_variants"]), (5, 5))
+
+    def test_unknown_clock_keeps_existing_behavior(self):
+        log = event(1, "frame_boundary 1") + event(1, "dispatch_id 1 precomp=0")
+        log += event(2, "frame_boundary 2") + record(1, 10, 20)
+        self.assertEqual(self.summary(log)["top_compute_details"], {})
+
+
+if __name__ == "__main__":
+    unittest.main()

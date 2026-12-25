@@ -137,6 +137,7 @@ def counter_profile(gpu, shaders, freq, counters):
 def analyze(text, pid=None, *, counters=None, profile=None):
     gpu = {"pprof": {}, "pprofcs": {}}
     shaders = {}
+    shapes = {}
     frames = []
     current = None
     processes = set()
@@ -154,6 +155,12 @@ def analyze(text, pid=None, *, counters=None, profile=None):
             gpu[kind][idx] = list(map(int, words[-n:]))
             if kind == "pprofcs":
                 shaders[idx] = words[2]
+                local = re.fullmatch(r"(\d+)x(\d+)x(\d+)", words[4])
+                grid = re.fullmatch(r"(\d+)x(\d+)x(\d+)", words[5])
+                # Driver flags are shader/precompiled, then direct/indirect.
+                # Grid dimensions are read back from the dispatch registers.
+                if local and grid and words[6] in ("sd", "si", "pd", "pi"):
+                    shapes[idx] = (local.groups(), grid.groups(), words[6])
             continue
         m = re.match(r"PANVK_G2_V1 pid=(\d+) tid=\d+ t=([0-9.]+) (.*)", line)
         if not m:
@@ -197,6 +204,8 @@ def analyze(text, pid=None, *, counters=None, profile=None):
         kinds = collections.Counter(e.split()[0] for e in events if e)
         intervals = collections.defaultdict(list)
         by_shader = collections.defaultdict(list)
+        by_shape = collections.defaultdict(collections.Counter)
+        missing_compute = 0
         missing = 0
         for kind, ids in (("pprofcs", cs), ("pprof", [slots.get(i) for i in jobs])):
             for idx in ids:
@@ -209,7 +218,10 @@ def analyze(text, pid=None, *, counters=None, profile=None):
                         intervals[stage].append((a, b))
                         if stage == "compute":
                             by_shader[shaders[idx]].append((a, b))
+                            if idx in shapes:
+                                by_shape[shaders[idx]][shapes[idx]] += 1
                 missing += not found
+                missing_compute += kind == "pprofcs" and not found
         combined = [pair for group in intervals.values() for pair in group]
         shader_ms = {key: duration(group, freq) for key, group in by_shader.items()}
         alone = collections.Counter()
@@ -228,6 +240,13 @@ def analyze(text, pid=None, *, counters=None, profile=None):
                            fragment_ms=duration(intervals["fragment"], freq),
                            tiling_ms=duration(intervals["tiling"], freq),
                            compute_by_hash_ms=shader_ms, solo_by_hash_ms=solo_ms))
+        output[-1]["missing_compute_gpu"] = missing_compute
+        output[-1]["compute_shapes_by_hash"] = {
+            key: [dict(local=list(map(int, local)), grid=list(map(int, grid)),
+                       indirect=flags[1] == "i", precompiled=flags[0] == "p", dispatches=count)
+                  for (local, grid, flags), count in counts.items()]
+            for key, counts in by_shape.items()
+        }
     if counters is not None and profile is not None:
         if any(f["missing_gpu"] for f in output):
             profile["skipped"] = "missing GPU records"
@@ -275,6 +294,28 @@ def summarize(frames, counters):
     for f in frames:
         shaders.update({k: v for k, v in f["compute_by_hash_ms"].items() if v is not None})
         solo.update(f["solo_by_hash_ms"])
+    details = {}
+    for key, _ in shaders.most_common(8):
+        shape_counts = collections.Counter()
+        times = []
+        for f in frames:
+            for shape in f.get("compute_shapes_by_hash", {}).get(key, []):
+                shape_counts[(tuple(shape["local"]), tuple(shape["grid"]),
+                              shape["indirect"], shape["precompiled"])] += shape["dispatches"]
+            # A missing compute record could belong to any shader. Exclude that
+            # whole interval from tail statistics, and count absent shaders as zero.
+            if not f.get("missing_compute_gpu", f["missing_gpu"]):
+                times.append(f["compute_by_hash_ms"].get(key, 0))
+        times.sort()
+        details[key] = dict(
+            timed_intervals=len(times), excluded_intervals=len(frames)-len(times),
+            matched_dispatches=sum(shape_counts.values()), shape_variants=len(shape_counts),
+            median_ms=round(statistics.median(times), 4) if times else None,
+            p95_ms=times[max(0, (95 * len(times) + 99) // 100 - 1)] if times else None,
+            max_ms=times[-1] if times else None,
+            shapes=[dict(local=local, grid=grid, indirect=indirect, precompiled=precompiled,
+                         dispatches=count)
+                    for (local, grid, indirect, precompiled), count in shape_counts.most_common(3)])
     return dict(intervals=len(frames), first=frames[0]["seq"], last=frames[-1]["seq"],
                 missing_gpu=sum(f["missing_gpu"] for f in frames),
                 missing_deps=sum(f["unmatched_deps"] for f in frames),
@@ -283,6 +324,7 @@ def summarize(frames, counters):
                                                      for k, v in shaders.most_common(8)},
                 top_solo_mean_ms={k: round(v/len(frames), 4)
                                   for k, v in solo.most_common(8) if v > 0},
+                top_compute_details=details,
                 samples=samples, counter_ms=round((row[1]-start)/1e6, 3), counter_totals=totals)
 
 
