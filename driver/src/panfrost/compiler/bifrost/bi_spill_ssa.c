@@ -14,6 +14,7 @@
 #include "bi_builder.h"
 #include "bifrost_nir.h"
 #include "compiler.h"
+#include "panfrost/compiler/pan_nir.h"
 
 /*
  * An implementation of "Register Spilling and Live-Range Splitting for SSA-Form
@@ -319,9 +320,14 @@ only_const_sources(bi_instr *I)
 }
 
 static bool
-can_remat(bi_instr *I)
+can_remat(bi_instr *I, bool uniform_convert)
 {
    switch (I->op) {
+   case BI_OPCODE_S32_TO_F32:
+   case BI_OPCODE_U32_TO_F32:
+      return uniform_convert && I->src[0].type == BI_INDEX_FAU &&
+             (I->src[0].value & BIR_FAU_UNIFORM) && !I->dest[0].memory &&
+             I->dest[0].swizzle == BI_SWIZZLE_H01;
    case BI_OPCODE_IADD_IMM_I32:
    case BI_OPCODE_IADD_IMM_V2I16:
       return only_const_sources(I);
@@ -348,9 +354,17 @@ remat_to(bi_builder *b, bi_index dst, struct spill_ctx *ctx, unsigned node)
    assert(dst.type == BI_INDEX_NORMAL);
    assert(node < ctx->spill_max);
    bi_instr *I = ctx->remat[node];
-   assert(can_remat(I));
+   assert(can_remat(I, true));
 
    switch (I->op) {
+   case BI_OPCODE_S32_TO_F32:
+   case BI_OPCODE_U32_TO_F32: {
+      bi_instr *J = I->op == BI_OPCODE_U32_TO_F32
+                       ? bi_u32_to_f32_to(b, dst, I->src[0])
+                       : bi_s32_to_f32_to(b, dst, I->src[0]);
+      J->round = I->round;
+      return J;
+   }
    case BI_OPCODE_IADD_IMM_I32: {
       bi_instr *J = bi_iadd_imm_i32_to(b, dst, I->src[0], I->index);
       J->patch_imm_const_offset = I->patch_imm_const_offset;
@@ -1486,12 +1500,14 @@ bi_spill_ssa(bi_context *ctx, unsigned k)
    bi_instr **remat = rzalloc_array(memctx, bi_instr *, ctx->ssa_alloc);
    uint32_t *sizes = rzalloc_array(memctx, uint32_t, ctx->ssa_alloc);
 
+   const bool uniform_convert = ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE &&
+                                (pan_g2_spill() & BITFIELD_BIT(7));
    /* now record instructions that can be easily re-materialized */
    bi_foreach_instr_global(ctx, I) {
       if (I->nr_dests == 0 || I->dest[0].type != BI_INDEX_NORMAL)
          continue;
       unsigned idx = I->dest[0].value;
-      if (can_remat(I))
+      if (can_remat(I, uniform_convert))
          remat[idx] = I;
    }
 

@@ -52,6 +52,9 @@ def main():
         exe = Path(tmp) / "check_spill_runs"
         build_test(args.build.resolve(), exe, "bifrost")
         subprocess.run([exe], check=True)
+        exe = Path(tmp) / "check_uniform_remat"
+        build_test(args.build.resolve(), exe, "bifrost")
+        subprocess.run([exe], check=True)
         exe = Path(tmp) / "check_dispatch"
         build_test(args.build.resolve(), exe, "dispatch")
         for cfg in range(32):
