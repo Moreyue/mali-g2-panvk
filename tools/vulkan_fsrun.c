@@ -22,7 +22,9 @@
  *   FSRUN_TEX_SIZE_b<N>=WxH   override one sampled 2D image's size
  *   FSRUN_TEX_FILE_b<N>=file  raw tightly packed mip 0 of a single 2D image
  *   FSRUN_GROUPS=XxY          explicit compute group counts, independent of output size
- *   FSRUN_ROBUST=1            require robust buffers and images (Vulkan 1.3)
+ *   FSRUN_ROBUST=1            require robustBufferAccess
+ *   FSRUN_ROBUST_IMAGE=1      require robustImageAccess (Vulkan 1.3)
+ *   FSRUN_WINDOW=1            print submit loop bounds in CLOCK_MONOTONIC_RAW ns
  *   FSRUN_TEX_FORMAT_b<N>=F   VkFormat of that image: 97 RGBA16F (default), 100 R32F, 37 RGBA8,
  *                             109 RGBA32F, 103 RG32F, 131-146 BC1-BC7 (random blocks; the mode
  *                             setting does not apply, width and height must be multiples of 4)
@@ -359,6 +361,8 @@ main(int argc, char **argv)
       return 2;
    }
    const int robust = getenv("FSRUN_ROBUST") && atoi(getenv("FSRUN_ROBUST"));
+   const int robust_image = getenv("FSRUN_ROBUST_IMAGE") && atoi(getenv("FSRUN_ROBUST_IMAGE"));
+   const int window = getenv("FSRUN_WINDOW") && atoi(getenv("FSRUN_WINDOW"));
 
    size_t spv_size;
    spv = read_file(argv[2], &spv_size);
@@ -488,7 +492,7 @@ main(int argc, char **argv)
       create = (PFN_vkCreateInstance)get(NULL, "vkCreateInstance");
    VkApplicationInfo application = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
       .pApplicationName = "g2_fsrun",
-      .apiVersion = robust ? VK_API_VERSION_1_3 : bda ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1};
+      .apiVersion = robust_image ? VK_API_VERSION_1_3 : bda ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1};
    VkInstanceCreateInfo instance_info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
       .pApplicationInfo = &application};
    VkInstance instance;
@@ -513,8 +517,12 @@ main(int argc, char **argv)
    vkGetPhysicalDeviceMemoryProperties(physical, &mp);
    VkPhysicalDeviceFeatures features;
    vkGetPhysicalDeviceFeatures(physical, &features);
-   if (robust && (props.apiVersion < VK_API_VERSION_1_3 || !features.robustBufferAccess)) {
-      fprintf(stderr, "FSRUN_ROBUST requires Vulkan 1.3 and robustBufferAccess\n");
+   if (robust && !features.robustBufferAccess) {
+      fprintf(stderr, "FSRUN_ROBUST requires robustBufferAccess\n");
+      return 1;
+   }
+   if (robust_image && props.apiVersion < VK_API_VERSION_1_3) {
+      fprintf(stderr, "FSRUN_ROBUST_IMAGE requires Vulkan 1.3\n");
       return 1;
    }
    features.robustBufferAccess = robust != 0;
@@ -528,7 +536,7 @@ main(int argc, char **argv)
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_ROBUSTNESS_FEATURES,
       .pNext = bda ? &bda_features : NULL, .robustImageAccess = VK_TRUE};
    VkDeviceCreateInfo device_info = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-      .pNext = robust ? (void *)&image_features : bda ? &bda_features : NULL,
+      .pNext = robust_image ? (void *)&image_features : bda ? &bda_features : NULL,
       .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info, .pEnabledFeatures = &features};
    VkDevice device;
    CHECK(vkCreateDevice(physical, &device_info, NULL, &device));
@@ -1034,16 +1042,25 @@ main(int argc, char **argv)
    VkFence fence;
    CHECK(vkCreateFence(device, &fci, NULL, &fence));
    double *times = calloc(frames, sizeof(*times));
+   struct timespec start = {0}, end = {0};
    for (uint32_t f = 0; f < frames + 2; f++) {
       /* f == 0: setup; 1..frames: the shader; frames + 1: readback. */
       VkCommandBuffer cmd = cmds[f == 0 ? 0 : f <= frames ? 1 : 2];
       VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1,
          .pCommandBuffers = &cmd};
       struct timespec t0, t1;
+      if (window && f == 1 && clock_gettime(CLOCK_MONOTONIC_RAW, &start)) {
+         perror("CLOCK_MONOTONIC_RAW");
+         return 1;
+      }
       clock_gettime(CLOCK_MONOTONIC, &t0);
       CHECK(vkQueueSubmit(queue, 1, &si, fence));
       CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_C(60000000000)));
       clock_gettime(CLOCK_MONOTONIC, &t1);
+      if (window && f == frames && clock_gettime(CLOCK_MONOTONIC_RAW, &end)) {
+         perror("CLOCK_MONOTONIC_RAW");
+         return 1;
+      }
       CHECK(vkResetFences(device, 1, &fence));
       if (f >= 1 && f <= frames)
          times[f - 1] = (double)(t1.tv_sec - t0.tv_sec) * 1e6 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e3;
@@ -1053,6 +1070,10 @@ main(int argc, char **argv)
    if (trace_snapshot)
       trace_snapshot();
    double first = times[0];
+   if (window)
+      printf("FSRUN_WINDOW start_ns=%llu end_ns=%llu\n",
+             start.tv_sec * 1000000000ULL + start.tv_nsec,
+             end.tv_sec * 1000000000ULL + end.tv_nsec);
    qsort(times, frames, sizeof(*times), compare_double);
    uint64_t hash = UINT64_C(0xcbf29ce484222325);
    uint64_t zero_bytes = 0;
