@@ -180,9 +180,11 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
 
 exp470a 起，预建应用可读写的 `$LIVE`（64 个 int32 全填 −1）。备份游戏配置，Steam READY 后以应用 UID 在 `game-environment.json` 设置 `PANVK_G2_LIVE` 指向该文件，保持 `droiddeck-env` 不变。启动游戏后核对映射的驱动和 live 文件，固定镜头，保持系统调频，关闭补帧、抓帧层和诊断。
 
+DroidDeck 0.9.0 中，Tiny Glade Demo 若显示 `PrimaryUnsupported`，在 3408×2272 横屏、未滚动时点左侧蓝条（1432, 2084）继续。无需更改厂商号。`dev.skip_splash` 和 `dev.skip_welcome` 单独启用均未跳过提示。
+
 1. 新建结果目录 `$RUN`。以 shell 用户从 `dumpsys SurfaceFlinger --list` 取带编号的完整图层名，运行 [`sh live_present.sh "$RUN/win" "$LAYER"`](../device/live_present.sh)，由脚本创建 `win`。
-2. `0.sf` 出现后立即并行以应用 UID 运行 [`python3 live_frames.py sample "$RUN" "$LIVE" "$PID" "$COUNTER"`](../analysis/live_frames.py)。`$COUNTER` 指向 `counter_timeline`。槽 6 按 `01101001` 切换，每段过渡 0.45 秒、计时 2 秒，结束恢复原值。若两用户目录分开，汇总前将上屏记录放到 `$RUN/win`。
-3. 两端采完后在平板或电脑运行 `python3 live_frames.py read "$RUN"`。脚本检查上屏历史重叠、顺序和计数器覆盖，按窗口内完整上屏间隔归一，分别取每档四段的中位数。可从原采样复算 GPU、计算和片元活跃量、TEX/LSC 等待与显存读写。正常退出后还原临时库和游戏配置。
+2. `0.sf` 出现后立即并行以应用 UID 运行 [`python3 live_frames.py sample "$RUN" "$LIVE" "$PID" "$COUNTER"`](../analysis/live_frames.py)。`$COUNTER` 指向 `counter_timeline`。默认切换槽 6 的间接计算任务，exp475a 起加 `--slot 7` 改测跳过零实例间接绘制。另一个开关保持默认。所选槽按 `01101001` 切换，每段过渡 0.45 秒、计时 2 秒，结束恢复原值。`slot.json` 记录槽号，旧目录默认为 6。若两用户目录分开，汇总前将上屏记录放到 `$RUN/win`。
+3. 两端采完后在平板或电脑运行 `python3 live_frames.py read "$RUN" --fixed-view`。除上屏历史重叠、顺序和计数器覆盖外，固定视角还按段检查每次上屏的计算和片元作业数。任一项的八段中位数至少为 1 且有段偏离该值超过 20%，整轮拒绝，防止把合成器刷新当成游戏帧。移动视角时省略此参数。按窗口内完整上屏间隔归一，分别取每档四段的中位数。正常退出后还原临时库和游戏配置。
 
 ### 同一场景保留连续帧
 
@@ -415,6 +417,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 只改了跨队列等待时，先跑 [vq.sh](../device/chains/vq.sh) `<标签> [属性=值]...`，约 8 分钟：`vulkan_vtdep` 的四种事件方式（0 / 2 / 5 / 6）、合并开和关、push 绑定、Eden 在拷贝前后用的屏障（`VTDEP_COPYBAR=1`）、强制提前着色、8 个进程同时跑。最后是五组负对照（见脚本末尾），指定的用例必须出错，没出错也算进 `bad`。看到 `bad=0 dmesg 0` 再上游戏，收尾仍要跑 `gates.sh`。
 - 合并通道后几何数据特别多的情况：`vulkan_bigtiler <驱动.so> [轮数] [MB]`（`tools/bigtiler-build.sh`），108 个用例，结尾 `BIGTILER_RESULT bad=0`。改了通道合并、tiler heap 或顶点提前着色之后跑。
 - 顶点输入和绘制之间的状态变化：`vulkan_vinput <驱动.so> [程序数=200] [种子=1] [每个程序的绘制数=400]`（`tools/vinput-build.sh`），随机程序，顶点着色器把读到的属性（location 0–31）、push 常量、push 描述符、动态偏移的缓冲算成一个散列画成一个像素，CPU 算出应有的值来比；每次绘制前只改一部分状态，偶尔插入驱动自己的清屏和拷贝。结尾 `VINPUT_RESULT programs=<n> bad=0`。改了描述符表、顶点缓冲、push 常量或 meta 的保存还原之后跑。
+- **零实例间接绘制（2.72 §69）。** 用新版 `VINPUT_EMPTY=1 vulkan_vinput "$DRIVER" 6 475 96` 循环检查索引与非索引三条绘制中首条、中间、末条或全部为空的情况。至少需要 8 次绘制。分别取消设置 `VINPUT_COUNT` 和设为 1，交叉对照 `PANVK_G2_IND_FAU`、`PANVK_G2_INDIRECT_SKIP_EMPTY` 各 0/1。每组应为 `programs=6 bad=0`。`VINPUT_EMPTY` 和 `VINPUT_COUNT` 即使取 0 也会启用。
 - **图形着色器等待重排短测（2.72 §29）**。用普通用户将 `quick446.zip` 解压到可写且允许执行文件的目录，进入该目录，确认 `vulkan_vinput` 和 `vulkan_fsrun` 有执行权限。运行 `sh gfx_wait_check.sh <Android驱动绝对路径>`，无需 root。[脚本](../device/gfx_wait_check.sh) 对照 `PAN_G2_ISEL` 3899647 和 272335103。两组都应得到 `VINPUT_RESULT programs=4 bad=0`，随后看到 `dual matched` 和 `shadow matched`。若顶点测试失败，保留原结果，再用 `VINPUT_REBIND_STRIDES=1 sh gfx_wait_check.sh <Android驱动绝对路径>` 隔离动态步长状态复用。此时仅在启用动态步长的绘制前重绑全部顶点缓冲，随机输入与 CPU 参考不变。默认不设置该变量，设为 0 也会触发重绑。
 - 几何着色器和细分着色器：`vulkan_gstess <驱动.so> <输出文件> [用例]`（`tools/gstess-build.sh`），我们的 Android 库要带 `PANVK_G2_GS=1 PANVK_G2_TESS=1`；再对原厂跑一次，`vulkan_gstess cmp <a> <b>` 逐像素比。预期只有 `count` 用例不同，那是原厂和它自己的 `multi` 不一致（2.72 §7）。
 - Transform feedback：`vulkan_xfb <驱动.so> <输出文件>`（`tools/xfb-build.sh`），我们的 Android 库再加 `PANVK_G2_XFB=1 PANVK_G2_ROBUST_IMAGE2=1`；对原厂也跑一次，`vulkan_xfb cmp <原厂> <我们的>`。预期 `bad=12/220`，都是原厂不合规范（2.72 第 13 条）。

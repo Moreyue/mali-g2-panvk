@@ -123,6 +123,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_TASK_THREADS` | **0**（exp467b 起） | v15，0 沿用原任务划分，128/256 直接指定每任务线程预算，受寄存器容量和 256 线程上限约束。仅对读取图像、不用 WLS/TLS 的二维直接派发尝试增大 X 轴每任务工作组数，排除 meta 和 poly。要求工作组 X、Y 均 ≥2，增大后完整任务数仍至少为计算核心数的 4 倍，否则回退（2.72 §56） |
 | `PANVK_G2_TASK_THREADS=1` | 关（exp467e 起） | 在上述限制内自动选择 256 线程预算。要求 Valhall 统计中总指令数非零，纹理指令 ≥8 且占比 ≥10%，访存指令数不超过纹理指令数，`work_reg_count > 32`，无屏障和着色器时钟指令。不满足时沿用原划分（2.72 §57） |
 | `PANVK_G2_INDIRECT_REG_TASK` | **0**（exp469b 起） | 1 仅对 v15 使用 WLS 且工作寄存器数 >32 的间接计算派发生效，排除 meta、poly 和着色器时钟。沿用直接派发的寄存器约束估算每任务线程预算，将 X 轴每任务工作组数限制在 1 至原值之间。网格、内存分配与着色器不变。exp470a 起可用 `PANVK_G2_LIVE` 槽 6 做[同进程对照](BUILD_AND_TEST.md#同进程对照间接计算任务)（2.72 §60–61） |
+| `PANVK_G2_INDIRECT_SKIP_EMPTY` | **0**（exp475a 起） | 1 仅对 v15 间接多绘制（`draw_count > 1`）生效，排除 poly、变换反馈和遮挡查询。GPU 读到 `INSTANCE_COUNT == 0` 时跳过 FAU 修补和 IDVS，仍递增 DrawID 并推进地址。可用 live 槽 7 对照（2.72 §69） |
 | `PANVK_G2_FRAG_IMPLICIT_INV` | 0 | 1 时片元队列在屏障处不再显式失效只读缓存，依赖 RUN_FRAGMENT 自带的失效（2.3） |
 | `PANVK_G2_FLUSH_DEDUP` | 0 | 1 时连续屏障之间没有新指令、也没有新的自等时，跳过已经做过的缓存刷新（2.3） |
 | `PANVK_G2_LAZY_WAITS` | 0 | 1 时 VT 对 FRAG 的等待和计算队列的等待推迟到可能读到结果的 draw/dispatch 前再发（2.4） |
@@ -189,7 +190,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_ADPF_THREADS` | 0 | 和 `PANVK_G2_ADPF` 一起用：每约 4 s 把本进程最忙的 k 个线程（最多 6）放进会话。LOR 979 MHz 锁频约 +19%，不锁频 19.7 → 36.5 fps（2.20） |
 | `PANVK_G2_TRACE_AFTER_S` | 0 | 诊断日志在启动多少秒后才开始写逐条事件（`submitstat`/`recstat` 不受影响）。开诊断量帧率时一定要设大（如 100000），否则逐条事件让录制慢约三倍（卡比掉到 23 fps） |
 | `PANVK_G2_TRACE_FILE` | — | 诊断日志路径；TOTK 要指向应用自己的外部目录并预先建好文件（见 `tools/work/chain-rec.sh`） |
-| `PANVK_G2_LIVE` | 空 | 仅测量用，指定应用可读写的映射文件。64 个 int32，槽号从 0 开始，−1 沿用原值。槽 0 覆盖 `ZS_EXP`，槽 4 控制 `VT_TRACK` 位 14，槽 5 选择采集进程。槽 6 以 0/1 关闭或开启 `INDIRECT_REG_TASK`，只影响新录制的命令 |
+| `PANVK_G2_LIVE` | 空 | 仅测量用，指定应用可读写的映射文件。64 个 int32，槽号从 0 开始，−1 沿用原值。槽 0 覆盖 `ZS_EXP`，槽 4 控制 `VT_TRACK` 位 14，槽 5 选择采集进程。槽 6、7 以 0/1 分别控制 `INDIRECT_REG_TASK`、`INDIRECT_SKIP_EMPTY`，只影响新录制的命令 |
 | `PANVK_G2_TRACE_WINDOW` | 0 | 与 `PANVK_G2_DIAGNOSTICS=1`、`PANVK_G2_PASS_PROF=2`、`PANVK_G2_LIVE` 和预建的 `PANVK_G2_TRACE_FILE` 配合。槽 5 写目标 PID 记录连续事件及 present 边界，写 0 暂停，写负 PID 导出 GPU 时间戳，结束后恢复原值。exp439b 起逐事件日志阈值从 8 MiB 提至 64 MiB，仅此模式生效。用 [frame_capture.py](../analysis/frame_capture.py) 采集及离线核对（2.72 §17） |
 | `PANVK_G2_DUMP_BIN` | 0 | 1：把加载的着色器写到 `Download/panvk-bin`，用 `tools/v15_bin_stats.py` 解码（2.2） |
 | `PAN_G2_RESCHED` | 1 | 编译器的重新调度开关，进编译器 key（151c40e 修了 key 漏掉它的问题，见 2.18） |
