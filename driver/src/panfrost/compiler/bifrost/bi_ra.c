@@ -118,61 +118,43 @@ lcra_add_node_interference(struct lcra_state *l, unsigned i, unsigned cmask_i,
    nodearray_orr(&l->linear[i], j, constraint_bw, 256, l->node_count);
 }
 
-static bool
-lcra_test_linear(struct lcra_state *l, unsigned *solutions, unsigned i)
+static inline uint64_t
+lcra_blocked(nodearray_value constraint, unsigned reg)
 {
-   signed constant = solutions[i];
+   if (reg == ~0u)
+      return 0;
 
-   if (nodearray_is_sparse(&l->linear[i])) {
-      nodearray_sparse_foreach(&l->linear[i], elem) {
+   return reg < 7 ? constraint >> (7 - reg)
+                  : (uint64_t)constraint << (reg - 7);
+}
+
+static uint64_t
+lcra_noninterfering(const struct lcra_state *l, unsigned node)
+{
+   nodearray *row = &l->linear[node];
+   uint64_t blocked = 0;
+
+   if (nodearray_is_sparse(row)) {
+      nodearray_sparse_foreach(row, elem) {
          unsigned j = nodearray_sparse_key(elem);
-         nodearray_value constraint = nodearray_sparse_value(elem);
-
-         if (solutions[j] == ~0)
-            continue;
-
-         signed lhs = constant - solutions[j];
-
-         if (lhs < -7 || lhs > 7)
-            continue;
-
-         if (constraint & (1 << (lhs + 7)))
-            return false;
+         blocked |= lcra_blocked(nodearray_sparse_value(elem), l->solutions[j]);
       }
-
-      return true;
+   } else {
+      for (unsigned j = 0; j < l->node_count; ++j)
+         blocked |= lcra_blocked(row->dense[j], l->solutions[j]);
    }
 
-   nodearray_value *row = l->linear[i].dense;
-
-   for (unsigned j = 0; j < l->node_count; ++j) {
-      if (solutions[j] == ~0)
-         continue;
-
-      signed lhs = constant - solutions[j];
-
-      if (lhs < -7 || lhs > 7)
-         continue;
-
-      if (row[j] & (1 << (lhs + 7)))
-         return false;
-   }
-
-   return true;
+   return ~blocked;
 }
 
 static bool
-lcra_try_hint(struct lcra_state *l, unsigned node, signed reg)
+lcra_try_hint(struct lcra_state *l, unsigned node, uint64_t available, signed reg)
 {
-   if (reg < 0 || reg >= 64 || !(l->affinity[node] & BITFIELD64_BIT(reg)))
+   if (reg < 0 || reg >= 64 || !(available & BITFIELD64_BIT(reg)))
       return false;
 
    l->solutions[node] = reg;
-   if (lcra_test_linear(l, l->solutions, node))
-      return true;
-
-   l->solutions[node] = ~0;
-   return false;
+   return true;
 }
 
 /* Try registers that turn a move touching this node into a self-move, which
@@ -182,12 +164,12 @@ lcra_try_hint(struct lcra_state *l, unsigned node, signed reg)
  * loads, stores, blending) land next to each other before the vector itself
  * is placed. */
 static bool
-lcra_solve_hinted(struct lcra_state *l, unsigned node)
+lcra_solve_hinted(struct lcra_state *l, unsigned node, uint64_t available)
 {
    for (unsigned h = l->hint_start[node]; h < l->hint_start[node + 1]; ++h) {
       unsigned p = l->hints[h].partner;
       if (l->solutions[p] != ~0 &&
-          lcra_try_hint(l, node, l->solutions[p] + l->hints[h].delta))
+          lcra_try_hint(l, node, available, l->solutions[p] + l->hints[h].delta))
          return true;
    }
 
@@ -202,7 +184,7 @@ lcra_solve_hinted(struct lcra_state *l, unsigned node)
          if (q == node || l->solutions[q] == ~0)
             continue;
 
-         if (lcra_try_hint(l, node, l->solutions[q] + l->hints[g].delta +
+         if (lcra_try_hint(l, node, available, l->solutions[q] + l->hints[g].delta +
                                        l->hints[h].delta))
             return true;
       }
@@ -218,13 +200,13 @@ lcra_solve_hinted(struct lcra_state *l, unsigned node)
          if (l->solutions[p] != ~0 || l->affinity[p] == l->affinity[node])
             continue;
 
-         u_foreach_bit64(r, l->affinity[node]) {
+         u_foreach_bit64(r, available) {
             signed preg = (signed)r - l->hints[h].delta;
             if (preg < 0 || preg >= 64 ||
                 !(l->affinity[p] & BITFIELD64_BIT(preg)))
                continue;
-            if (lcra_try_hint(l, node, r))
-               return true;
+            l->solutions[node] = r;
+            return true;
          }
       }
    }
@@ -241,29 +223,20 @@ lcra_solve(struct lcra_state *l, bool hinted)
       if (l->affinity[step] == 0)
          continue;
 
-      if (hinted && l->pref && l->pref[step] >= 0 &&
-          lcra_try_hint(l, step, l->pref[step]))
-         continue;
-
-      if (hinted && l->hint_start && lcra_solve_hinted(l, step))
-         continue;
-
-      bool succ = false;
-
-      u_foreach_bit64(r, l->affinity[step]) {
-         l->solutions[step] = r;
-
-         if (lcra_test_linear(l, l->solutions, step)) {
-            succ = true;
-            break;
-         }
-      }
-
-      /* Out of registers - prepare to spill */
-      if (!succ) {
+      uint64_t available = l->affinity[step] & lcra_noninterfering(l, step);
+      if (!available) {
          l->spill_node = step;
          return false;
       }
+
+      if (hinted && l->pref && l->pref[step] >= 0 &&
+          lcra_try_hint(l, step, available, l->pref[step]))
+         continue;
+
+      if (hinted && l->hint_start && lcra_solve_hinted(l, step, available))
+         continue;
+
+      l->solutions[step] = ffsll(available) - 1;
    }
 
    return true;
@@ -671,12 +644,9 @@ bi_allocate_registers(bi_context *ctx, bool *success, unsigned reg_limit)
       }
 
       /* Try to coalesce */
-      if (affinity & BITFIELD64_BIT(reg)) {
+      if ((affinity & BITFIELD64_BIT(reg)) &&
+          (lcra_noninterfering(l, node) & BITFIELD64_BIT(reg)))
          l->solutions[node] = reg;
-
-         if (!lcra_test_linear(l, l->solutions, node))
-            l->solutions[node] = ~0;
-      }
    }
 
    /* Collect move hints between register-allocated nodes */
