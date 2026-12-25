@@ -7,11 +7,13 @@ from pathlib import Path
 import struct
 
 
-def check(path, groups, branch=False, half=False):
+def check(path, groups, branch=False, half=False, reloads=False):
     loop = path.name == "spill_loop.spv.out"
     if loop and half:
         raise ValueError("spill_loop uses full words")
     branch = branch or half or loop
+    if branch and reloads:
+        raise ValueError("SPILL_RELOAD is a straight-line check")
     words = 60 if loop else int(path.name.removesuffix(".spv.out"))
     count = groups * 32
     if not 0 < count * words <= 1024**2:
@@ -30,7 +32,10 @@ def check(path, groups, branch=False, half=False):
                 state = (((state + x) ^ (i * 1777)) * (i + 11)) & 0xffffffff
                 taps.append(state)
             for step in range(1 + (lane & 3) if branch else 1):
-                if branch and (step + lane) & 1:
+                if reloads:
+                    for x in taps:
+                        state = (x - state) & 0xffffffff
+                elif branch and (step + lane) & 1:
                     for x in reversed(taps):
                         if half:
                             x = (x >> 16) | ((state & 0xffff) << 16)
@@ -50,7 +55,8 @@ if __name__ == "__main__":
     parser.add_argument("--groups", type=int, required=True)
     parser.add_argument("--branch", action="store_true", help="check the SPILL_BRANCH variant")
     parser.add_argument("--half", action="store_true", help="check the SPILL_HALF branch variant")
+    parser.add_argument("--reloads", action="store_true", help="check SPILL_RELOAD subtraction")
     parser.add_argument("dumps", type=Path, nargs="+")
     args = parser.parse_args()
-    total = sum(check(path, args.groups, args.branch, args.half) for path in args.dumps)
+    total = sum(check(path, args.groups, args.branch, args.half, args.reloads) for path in args.dumps)
     print(f"{len(args.dumps)} shaders, {total} outputs OK")

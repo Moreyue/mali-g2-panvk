@@ -17,7 +17,10 @@ for source in tools/shaders/incoming_const.comp tools/shaders/branch_load.comp t
    glslangValidator -V --target-env vulkan1.1 "$source" -o "$stage/$name.spv"
 done
 glslangValidator -V --target-env vulkan1.1 -DWORDS=62 tools/shaders/spill_pressure.comp -o "$stage/62.spv"
-spirv-opt --target-env=vulkan1.1 -O --loop-unroll -O "$stage/62.spv" -o "$stage/62.spv"
+glslangValidator -V --target-env vulkan1.1 -DSPILL_RELOAD=1 -DWORDS=84 tools/shaders/spill_pressure.comp -o "$stage/84.spv"
+for n in 62 84; do
+   spirv-opt --target-env=vulkan1.1 -O --loop-unroll -O "$stage/$n.spv" -o "$stage/$n.spv"
+done
 glslangValidator -V -DSPILL_BRANCH=1 -DWORDS=75 tools/shaders/spill_pressure.comp -o "$stage/75.spv"
 for n in 64 80 96; do
    glslangValidator -V -DSPILL_BRANCH=1 -DWORDS="$n" tools/shaders/spill_pressure.comp -o "$stage/$n.spv"

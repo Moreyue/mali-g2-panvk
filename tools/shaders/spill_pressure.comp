@@ -41,6 +41,9 @@ void main()
 #endif
       }
    }
+#elif defined(SPILL_RELOAD)
+   [[unroll]] for (uint i = 0; i < WORDS; ++i)
+      acc = taps[i] - acc;
 #else
    [[unroll]] for (uint i = 0; i < WORDS; ++i)
       acc = (acc ^ taps[i]) * 2654435769u;

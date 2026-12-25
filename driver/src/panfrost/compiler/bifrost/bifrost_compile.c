@@ -5007,7 +5007,7 @@ static void
 g2_merge_fill_run(bi_block *block, bi_instr *tail, uint64_t busy, unsigned limit)
 {
    bi_instr *fill[4], *use[4];
-   unsigned count = 0, reg = 0;
+   unsigned count = 0, reg = 0, base = 0;
    bi_instr *alu = tail;
    while (count < ARRAY_SIZE(fill) && alu->link.prev != &block->instructions) {
       bi_instr *load = bi_prev_op(alu);
@@ -5018,7 +5018,7 @@ g2_merge_fill_run(bi_block *block, bi_instr *tail, uint64_t busy, unsigned limit
 
       if (!count)
          reg = load->dest[0].value;
-      if ((reg & 1) || load->dest[0].value != reg || reg + count >= limit ||
+      if (load->dest[0].value != reg || reg >= limit ||
           (count && load->byte_offset + 4 != fill[count - 1]->byte_offset) ||
           (load->byte_offset & 15) + (count + 1) * 4 > 16)
          break;
@@ -5043,8 +5043,18 @@ g2_merge_fill_run(bi_block *block, bi_instr *tail, uint64_t busy, unsigned limit
             return;
       }
       busy |= bi_instr_write_mask(alu) | (read & ~BITFIELD64_BIT(reg));
-      if (busy & (BITFIELD64_MASK(count + 1) << reg))
+      if (busy & BITFIELD64_BIT(reg))
          break;
+
+      if (count) {
+         uint64_t available = BITFIELD64_MASK(limit) & ~busy;
+         uint64_t starts = available & UINT64_C(0x5555555555555555);
+         for (unsigned i = 1; i <= count; i++)
+            starts &= available >> i;
+         if (!starts)
+            break;
+         base = (starts & BITFIELD64_BIT(reg)) ? reg : ffsll(starts) - 1;
+      }
 
       fill[count] = load;
       use[count++] = alu;
@@ -5056,13 +5066,15 @@ g2_merge_fill_run(bi_block *block, bi_instr *tail, uint64_t busy, unsigned limit
    if (count < 2)
       return;
    fill[count - 1]->op = g2_tls_loads[count - 1];
-   for (unsigned i = 0; i < count - 1; i++) {
+   fill[count - 1]->dest[0].value = base;
+   for (unsigned i = 0; i < count; i++) {
       bi_foreach_src(use[i], s) {
          bi_index *src = &use[i]->src[s];
          if (src->type == BI_INDEX_REGISTER && src->value == reg)
-            src->value += count - 1 - i;
+            src->value = base + count - 1 - i;
       }
-      bi_remove_instruction(fill[i]);
+      if (i != count - 1)
+         bi_remove_instruction(fill[i]);
    }
 }
 

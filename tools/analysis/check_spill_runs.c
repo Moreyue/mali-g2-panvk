@@ -3,7 +3,7 @@
 
 enum hazard {
    NONE, READ_EXTRA, WRITE_EXTRA, LIVE_EXTRA, LIVE_BASE, PARTIAL, MMUL, GAP,
-   CROSS_BLOCK, DIFFERENT_REG, LIMIT, TRUNCATED, STORE, NOT_TLS,
+   CROSS_BLOCK, DIFFERENT_REG, LIMIT, TRUNCATED, STORE, NOT_TLS, FULL,
 };
 
 static void
@@ -11,7 +11,7 @@ check(unsigned reg, unsigned offset, unsigned count, enum hazard hazard, bool me
 {
    bi_context *ctx = rzalloc(NULL, bi_context);
    ctx->arch = 15;
-   ctx->info.work_reg_count = hazard == LIMIT ? reg + 1 : 64;
+   ctx->info.work_reg_count = hazard == LIMIT ? 32 : 64;
    ctx->num_blocks = 2;
    list_inithead(&ctx->blocks);
    bi_block blocks[2] = {0};
@@ -49,24 +49,34 @@ check(unsigned reg, unsigned offset, unsigned count, enum hazard hazard, bool me
    }
    if (hazard == LIVE_EXTRA || hazard == LIVE_BASE || hazard == PARTIAL)
       bi_mov_i32_to(&b, bi_register(16), bi_register(reg + (hazard != LIVE_BASE)));
+   if (hazard == FULL) {
+      for (unsigned i = 1; i < 64; i += 2)
+         bi_mov_i32_to(&b, bi_register(16), bi_register(i));
+   }
 
    g2_merge_interleaved_fills(ctx);
+   unsigned base = reg;
    unsigned loads = 0;
    bi_foreach_instr_global(ctx, I) {
       if (I->op == BI_OPCODE_LOAD_I32 || I->op == BI_OPCODE_LOAD_I64 ||
           I->op == BI_OPCODE_LOAD_I96 || I->op == BI_OPCODE_LOAD_I128) {
          loads++;
-         if (merge && (va_direct_tls_words(I) != count || I->dest[0].value != reg ||
-                       I->byte_offset != offset))
+         base = I->dest[0].value;
+         if (merge && (va_direct_tls_words(I) != count || base % 2 ||
+                       base + count > ctx->info.work_reg_count || I->byte_offset != offset))
+            abort();
+         if (merge && (hazard == READ_EXTRA || hazard == WRITE_EXTRA ||
+                       hazard == LIVE_EXTRA || hazard == PARTIAL) &&
+             base <= reg + 1 && reg + 1 < base + count)
             abort();
       }
    }
    if (loads != (merge ? 1 : count))
       abort();
    for (unsigned i = 0; i < count && consumers[i]; i++) {
-      const unsigned expected = reg + (merge ? i : (i && hazard == DIFFERENT_REG));
+      const unsigned expected = merge ? base + i : reg + (i && hazard == DIFFERENT_REG);
       if (consumers[i]->src[0].value != expected ||
-          consumers[i]->src[1].value != expected + (!i && hazard == READ_EXTRA) ||
+          consumers[i]->src[1].value != (!i && hazard == READ_EXTRA ? reg + 1 : expected) ||
           !consumers[i]->src[1].neg)
          abort();
    }
@@ -112,9 +122,14 @@ int main(void)
       check(4, 0, n, NONE, true);
       check(60, 16 - n * 4, n, NONE, true);
    }
-   check(5, 0, 2, NONE, false);
+   check(5, 0, 2, NONE, true);
+   check(31, 0, 4, LIMIT, true);
+   check(4, 0, 2, FULL, false);
    check(4, 12, 2, NONE, false);
-   for (unsigned hazard = READ_EXTRA; hazard <= NOT_TLS; hazard++)
-      check(4, 0, 2, hazard, false);
+   for (unsigned hazard = READ_EXTRA; hazard <= NOT_TLS; hazard++) {
+      if (hazard != LIMIT)
+         check(4, 0, 2, hazard, hazard == READ_EXTRA || hazard == WRITE_EXTRA ||
+               hazard == LIVE_EXTRA || hazard == PARTIAL);
+   }
    puts("v15 interleaved TLS loads passed");
 }
