@@ -632,6 +632,9 @@ panvk_per_arch(cmd_dispatch_prepare_tls)(
       tlsinfo.wls.ptr = alloc_wls(cmdbuf, wls_total_size);
       if (!tlsinfo.wls.ptr)
          return 0;
+#if PAN_ARCH == 15
+      cmdbuf->wls.active_count++;
+#endif
    }
 
    cmdbuf->state.tls.info.tls.size =

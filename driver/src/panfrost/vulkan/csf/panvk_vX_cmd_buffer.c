@@ -1505,6 +1505,7 @@ g2_cc_waited(struct panvk_cmd_buffer *cmdbuf)
    for (uint32_t w = 0; w < cmdbuf->wls.count; w++)
       cmdbuf->wls.blocks[w].busy = false;
    cmdbuf->wls.shared_busy = 0;
+   cmdbuf->wls.active_count = 0;
 
    if (!g2_cc_on(cmdbuf))
       return;
@@ -1658,11 +1659,24 @@ g2_cc_add_dispatch(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *s
    return hit || !known;
 }
 
+DEBUG_GET_ONCE_NUM_OPTION(g2_wls_batch, "PANVK_G2_WLS_BATCH", 0)
+
 void
 panvk_per_arch(g2_cc_dispatch)(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *shader,
                                uint64_t args, uint64_t cond, bool wls)
 {
    struct g2_cc *cc = &cmdbuf->state.g2_cc;
+
+   if (wls && cmdbuf->wls.active_count && !cmdbuf->state.g2_meta_compute) {
+      const unsigned limit = debug_get_option_g2_wls_batch();
+      if (limit && limit <= PANVK_WLS_CACHE_SIZE &&
+          cmdbuf->wls.active_count >= limit &&
+          !cs_cur_block(&cmdbuf->state.cs[PANVK_SUBQUEUE_COMPUTE].builder)) {
+         if (panvk_g2_diagnostics)
+            panvk_g2_trace("wls_wait active=%u", cmdbuf->wls.active_count);
+         g2_cc_emit(cmdbuf);
+      }
+   }
 
    if (!g2_cc_on(cmdbuf))
       return;
@@ -3765,6 +3779,7 @@ panvk_reset_cmdbuf(struct vk_command_buffer *vk_cmdbuf,
    panvk_pool_reset(&cmdbuf->tls_pool);
    cmdbuf->wls.count = 0;
    cmdbuf->wls.shared_busy = 0;
+   cmdbuf->wls.active_count = 0;
    simple_mtx_lock(&pool->push_sets_lock);
    list_splicetail(&cmdbuf->push_sets, &pool->push_sets);
    simple_mtx_unlock(&pool->push_sets_lock);
