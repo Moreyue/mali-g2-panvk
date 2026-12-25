@@ -328,3 +328,10 @@ Policy marker: biblioklept
    - 两版构建通过。电脑端 Resilio `drv/panvk-mali-g2-droiddeck-exp448a-113e215-04f7eda9.zip` 的 SHA256 为 `cd24e44dca87c7ac811a69355ef2f73a0829336a9040029b242f85732ae3b34c`。平板离线，整包未安装、未发布。
    - 提交 `0de86ab` 增加 [record.py](../translation/record.py)。exp446b 与 exp448a 五种模式的 `record.json` 中 `cases` 完全一致，只核对命令计数，不反映等待时长。另在 Windows RX 9070 XT 和 WSL llvmpipe 各重跑 §30 的 20 个计时进程，每次预热 3 批、测量 7 批。四组输出哈希跨平台一致，5 个 Python 测试通过。
    - 用 `BIFROST_MESA_DEBUG=shaders,shaderdb` 检查 ARM64 的 chain 录制。同一计算式在 DX12 路径用设备地址和 `SHADDX.s64`，共 14 条指令，Vulkan 用 `LD_PKA` 和 `LEA_PKA`，共 11 条。两边均无溢出。Linux 的 `PAN_G2_ISEL` 从 12288255 改为 79397119（§27 位 26）后，DX12 的 `LOAD` 和等待之间多执行一条独立的 `IADD_IMM`，两边指令总数不变。这个开关仍默认关闭。测两条路径时还要看 GPU 时间，不能把全部差值归给 CPU 转译。
+
+32. **SHADDX 直接读取 64 位 uniform 基址（exp449a，2026-12-25）**。提交 `30aee28` 增加 v15 的 `PAN_G2_BDA_PUSH` 位 4，默认 5，试验值 21。ARM64 QEMU 下用原生 vkd3d-proton 录制 §31 的 DX12 chain，`SHADDX.s64` 源 0 从 `r4:r5` 变为 `u2`，少两条 MOV，14 → 12 条，256 → 128 字节。原生 Vulkan 仍为 11 条。
+   - `record.py` 复核五组录制。默认 5 的 `cases` 与 exp448a 一致。改为 21 后，DX12 chain 和 split 各 512 次测试派发都用新着色器 `711e261c`，原生 Vulkan 三组的 `cases` 不变。五组的屏障和 `lazywait` 计数均不变。
+   - 另用 v15 编码器和 ISA 解码器覆盖全部 128 个 uniform 槽、两种符号和 8 个移位量。2048 组 `SHADD` 的源 0 和页号与原先两条 `MOV` 的低高字位置相符，源 1 与移位量不变。以上只核对编码。
+   - 主机编译 4221 个旧 NIR，LOR、TOTK、顶点集分别改变 1/4000、10/157、0/64，寄存器档位和 TLS 不变，FLOW 与 SPILL 检查通过。Tiny Glade 的 134 个计算样本两组完全相同，不能据此推断帧率收益。
+   - 提交 `a8851e7` 的 [边界用例](../fixtures/shadd_base.comp) 每次派发 1024 个调用，各算 4 个 64 位和，覆盖进位、负偏移、倒序和跨槽。QEMU 下用 Linux 库分别按默认值和模拟 Android 的 ISEL、LATENCY、SPILL 配置编译，均为 40 → 33 条，仅折叠两处同槽顺序正确的基址。普通用户在 llvmpipe 上运行[检查脚本](../device/shadd_base_check.sh)，两组各 3 次通过，4 MiB 输出与独立 CPU 参考一致。脚本拒绝 root，Mali 正确性与性能仍待实测。
+   - 电脑端 Resilio 的 `drv/` 已备好 `quick449.zip` 和 `panvk-mali-g2-droiddeck-exp449a-d80648a-d3a6eac4.zip`，整包 SHA256 为 `75ed0eb922e9745ced7062a837d24c1e8a83580468940dba56e035baefb7d070`。平板离线，未安装、未发布。

@@ -75,6 +75,15 @@ ARM64 路径用原生 Vulkan 对照直接链接 vkd3d-proton 的 DX12。`tablet.
 
 每个进程先预热 3 批，默认再测 31 批。两种 API 都在命令缓冲内安排 GPU 时间戳读回。摘要以微秒/批给出录制、提交、等待、GPU 和整批墙钟的中位数与 P95。`process_mean` 为进程内各线程每批平均 CPU 核时，不含独立服务进程。CPU 核时、GPU 时间和墙钟有重叠，不能相加。用 `uav_minus_vk_median_us` 比较屏障范围，用 `dx_minus_uav_median_us` 比较 DX12 和宽 Vulkan。两条 API 路径及驱动都会影响差值，无法单独归因于转译层，也不能推算游戏帧率。
 
+**64 位基址检查（2.72 §32）。** 用 `glslangValidator -V --target-env vulkan1.1 tools/fixtures/shadd_base.comp -o shadd_base.spv` 编译。将生成的 SPIR-V、Android 版 `vulkan_csrun` 和 [shadd_base_check.sh](../device/shadd_base_check.sh) 放在 `quick449.zip` 根目录。普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限。脚本拒绝 root，分别用 5 和 21 各跑 3 次并校验完整输出。
+
+```sh
+sh shadd_base_check.sh /绝对路径/Android驱动.so
+# 显示 Both outputs match the reference 后，在 quick447 目录用同版 Linux 驱动对照
+PAN_G2_BDA_PUSH=5 sh tablet.sh "$DRIVER" result-449-5
+PAN_G2_BDA_PUSH=21 sh tablet.sh "$DRIVER" result-449-21
+```
+
 **离线核对命令。** 在 WSL 中按上面的流程将支持 `--record-only` 的 ARM64 工具构建到 `tools/work/tg/dx448`，准备 Linux ARM64 驱动和同架构的两个 vkd3d-proton 库。用 [record.py](../translation/record.py) 在 QEMU 和 fakekbase 下运行，每次指定新结果目录。平板继续用 `quick447.zip`，无需替换文件。
 
 ```sh
