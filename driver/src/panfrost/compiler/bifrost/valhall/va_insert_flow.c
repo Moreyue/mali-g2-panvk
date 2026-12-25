@@ -524,7 +524,7 @@ g2_independent_read(const bi_instr *I, unsigned waits)
  * preceding blocks.
  */
 static void
-g2_fill_waits(bi_context *ctx, bool early_reads)
+g2_fill_waits(bi_context *ctx, bool early_reads, bool look_through)
 {
    const bool chain_reads = early_reads && ctx->stage == MESA_SHADER_COMPUTE;
    bi_foreach_block(ctx, block) {
@@ -540,18 +540,23 @@ g2_fill_waits(bi_context *ctx, bool early_reads)
             if (pending && g2_movable_alu(I)) {
                uint64_t writes = pending | bi_write_mask(I);
                uint64_t reads = bi_read_mask(I);
+               if (look_through) {
+                  for (unsigned s = 0; s < VA_NUM_GENERAL_SLOTS; ++s)
+                     writes |= st.write[s];
+               }
                struct list_head *link = I->link.next;
                for (unsigned i = 0; i < 32 && link != &block->instructions; i++) {
                   bi_instr *J = list_entry(link, bi_instr, link);
-                  if (J->flow)
+                  if (J->flow && !look_through)
                      break;
                   bool read = early_reads && g2_independent_read(J, I->flow);
-                  if (!read && !g2_movable_alu(J))
+                  bool fixed = look_through && g2_independent_read(J, 0);
+                  if (!read && !fixed && !g2_movable_alu(J))
                      break;
                   link = link->next;
 
                   uint64_t r = bi_read_mask(J), w = bi_write_mask(J);
-                  if ((writes & (r | w)) || (reads & w)) {
+                  if (fixed || J->flow || (writes & (r | w)) || (reads & w)) {
                      if (read)
                         break;
                      writes |= w;
@@ -789,9 +794,10 @@ va_insert_flow_control_nops(bi_context *ctx)
                        ctx->stage == MESA_SHADER_FRAGMENT) &&
                       (isel & BITFIELD_BIT(28));
       bool compute = ctx->stage == MESA_SHADER_COMPUTE;
-      bool compute_reads = compute && (isel & BITFIELD_BIT(29));
-      if (graphics || compute_reads || (compute && (isel & BITFIELD_BIT(26))))
-         g2_fill_waits(ctx, graphics || compute_reads);
+      bool look_through = compute && (isel & BITFIELD_BIT(30));
+      bool compute_reads = compute && !look_through && (isel & BITFIELD_BIT(29));
+      if (graphics || compute_reads || look_through || (compute && (isel & BITFIELD_BIT(26))))
+         g2_fill_waits(ctx, graphics || compute_reads, look_through);
    }
    bi_analyze_helper_terminate(ctx);
 
