@@ -170,7 +170,7 @@ memory_type(uint32_t bits, VkMemoryPropertyFlags want)
 }
 
 struct res {
-   uint32_t set, binding;
+   uint32_t set, binding, count;
    VkDescriptorType type;
    uint32_t ptr_type;
    VkBuffer buf;
@@ -298,6 +298,11 @@ main(int argc, char **argv)
             uint32_t t = ids[w[1]].b;
             r->set = ids[w[2]].set; r->binding = ids[w[2]].binding; r->ptr_type = t;
             const struct id *ty = &ids[t];
+            r->count = 1;
+            if (!R && ty->op == 28 && ids[ty->b].value) {
+               r->count = ids[ty->b].value;
+               ty = &ids[ty->a];
+            }
             if (ty->op == 26) r->type = VK_DESCRIPTOR_TYPE_SAMPLER;
             else if (ty->op == 25)
                r->type = code[ty->words + 7] == 2 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
@@ -322,30 +327,32 @@ main(int argc, char **argv)
          for (uint32_t i = 0; i < nr; i++)
             if (res[i].set == s)
                lb[c++] = (VkDescriptorSetLayoutBinding){.binding = res[i].binding, .descriptorType = res[i].type,
-                  .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
+                  .descriptorCount = res[i].count, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
          CHECK(F(vkCreateDescriptorSetLayout)(dev, &(VkDescriptorSetLayoutCreateInfo){
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = c, .pBindings = lb}, NULL, &sl[s]));
       }
       uint32_t push[32] = {0};
       seed = 7;
-      if (push_type) fill(push_type, (uint8_t *)push, 0, sizeof(push), 0);
+      if (R && push_type) fill(push_type, (uint8_t *)push, 0, sizeof(push), 0);
       VkPipelineLayout pl;
       CHECK(F(vkCreatePipelineLayout)(dev, &(VkPipelineLayoutCreateInfo){
          .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = MAX_SETS, .pSetLayouts = sl,
          .pushConstantRangeCount = 1,
          .pPushConstantRanges = &(VkPushConstantRange){VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push)}}, NULL, &pl));
-      VkDescriptorPool dp;
-      const VkDescriptorPoolSize ps[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, MAX_RES}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, MAX_RES},
-         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_RES}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, MAX_RES}, {VK_DESCRIPTOR_TYPE_SAMPLER, MAX_RES}};
-      CHECK(F(vkCreateDescriptorPool)(dev, &(VkDescriptorPoolCreateInfo){
-         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = MAX_SETS, .poolSizeCount = 5,
-         .pPoolSizes = ps}, NULL, &dp));
+      VkDescriptorPool dp = VK_NULL_HANDLE;
       VkDescriptorSet ds[MAX_SETS];
-      CHECK(F(vkAllocateDescriptorSets)(dev, &(VkDescriptorSetAllocateInfo){
-         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dp, .descriptorSetCount = MAX_SETS,
-         .pSetLayouts = sl}, ds));
+      if (R) {
+         const VkDescriptorPoolSize ps[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, MAX_RES}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, MAX_RES},
+            {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_RES}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, MAX_RES}, {VK_DESCRIPTOR_TYPE_SAMPLER, MAX_RES}};
+         CHECK(F(vkCreateDescriptorPool)(dev, &(VkDescriptorPoolCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = MAX_SETS, .poolSizeCount = 5,
+            .pPoolSizes = ps}, NULL, &dp));
+         CHECK(F(vkAllocateDescriptorSets)(dev, &(VkDescriptorSetAllocateInfo){
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = dp, .descriptorSetCount = MAX_SETS,
+            .pSetLayouts = sl}, ds));
+      }
 
-      for (uint32_t i = 0; i < nr; i++) {
+      for (uint32_t i = 0; R && i < nr; i++) {
          struct res *r = &res[i];
          VkWriteDescriptorSet wr = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds[r->set],
             .dstBinding = r->binding, .descriptorCount = 1, .descriptorType = r->type};
@@ -455,7 +462,7 @@ main(int argc, char **argv)
       else printf("%4u,%u,%u best %8.1f median %8.1f us\n", gx, gy, gz, t[0], t[R / 2]);
       F(vkDestroyPipeline)(dev, p, NULL);
       F(vkDestroyShaderModule)(dev, sm, NULL);
-      F(vkDestroyDescriptorPool)(dev, dp, NULL);
+      if (dp) F(vkDestroyDescriptorPool)(dev, dp, NULL);
       F(vkDestroyPipelineLayout)(dev, pl, NULL);
       for (uint32_t s = 0; s < MAX_SETS; s++) F(vkDestroyDescriptorSetLayout)(dev, sl[s], NULL);
       for (uint32_t i = 0; i < nr; i++) {
