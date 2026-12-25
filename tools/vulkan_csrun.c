@@ -7,6 +7,7 @@
  *   The shaders run one after the other on their own buffers. With repeats > 1, runs that differ from
  *   the first are counted. CSRUN_DUMP=<directory> writes the buffers there.
  *   CSRUN_LOAD=<directory> fills binding b from <b>.bin, the rest of the buffer with zero.
+ *   CSRUN_GRID_CHECK=1 runs the mixed command sequence for grid_reuse.comp.
  */
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -78,6 +79,44 @@ reflect(const uint32_t *w, size_t n, VkDescriptorSetLayoutBinding *out)
    return count;
 }
 
+static int
+grid_sequence(VkCommandBuffer cmd, VkCommandBuffer secondary, VkPipelineLayout pl,
+              VkDescriptorSet ds, VkPipeline p, VkPipeline wide, VkBuffer args,
+              uint32_t *indirect)
+{
+   const VkDispatchIndirectCommand grids[] = {
+      {4, 1, 1}, {4, 1, 1}, {5, 1, 1}, {5, 3, 1}, {5, 3, 2}, {5, 3, 2},
+      {3, 4, 3}, {5, 3, 2}, {2, 2, 4}, {5, 3, 2}, {5, 3, 2}, {5, 3, 2},
+      {5, 3, 2}, {5, 3, 2}, {5, 3, 2}, {4, 1, 1},
+   };
+   for (uint32_t i = 0; i < sizeof(grids) / sizeof(grids[0]); i++) {
+      const VkCommandBuffer dst = i == 8 ? secondary : cmd;
+      if (i == 8)
+         CHECK(F(vkBeginCommandBuffer)(secondary, &(VkCommandBufferBeginInfo){
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .pInheritanceInfo = &(VkCommandBufferInheritanceInfo){
+               .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO}}));
+      if (i == 10)
+         F(vkCmdFillBuffer)(cmd, args, 64, 65536, 0x12345678);
+      if (i == 0 || i == 8 || i == 9 || i == 12 || i == 14) {
+         F(vkCmdBindPipeline)(dst, VK_PIPELINE_BIND_POINT_COMPUTE, i == 8 || i == 12 ? wide : p);
+         F(vkCmdBindDescriptorSets)(dst, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, NULL);
+      }
+      F(vkCmdPushConstants)(dst, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(i), &i);
+      if (i == 6) {
+         memcpy(indirect, &grids[i], sizeof(grids[i]));
+         F(vkCmdDispatchIndirect)(dst, args, 0);
+      } else {
+         F(vkCmdDispatch)(dst, grids[i].x, grids[i].y, grids[i].z);
+      }
+      if (i == 8) {
+         CHECK(F(vkEndCommandBuffer)(secondary));
+         F(vkCmdExecuteCommands)(cmd, 1, &secondary);
+      }
+   }
+   return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -86,6 +125,7 @@ main(int argc, char **argv)
       return 2;
    const uint32_t groups = strtoul(argv[2], NULL, 0), max = strtoul(argv[3], NULL, 0);
    const uint32_t repeats = strtoul(argv[4], NULL, 0);
+   const bool grid = getenv("CSRUN_GRID_CHECK") && atoi(getenv("CSRUN_GRID_CHECK"));
    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
    if (!library) { fprintf(stderr, "%s\n", dlerror()); return 1; }
    PFN_vkCreateInstance create = NULL;
@@ -125,6 +165,11 @@ main(int argc, char **argv)
    VkCommandBuffer cmd;
    CHECK(F(vkAllocateCommandBuffers)(dev, &(VkCommandBufferAllocateInfo){
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool, .commandBufferCount = 1}, &cmd));
+   VkCommandBuffer secondary = VK_NULL_HANDLE;
+   if (grid)
+      CHECK(F(vkAllocateCommandBuffers)(dev, &(VkCommandBufferAllocateInfo){
+         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool,
+         .level = VK_COMMAND_BUFFER_LEVEL_SECONDARY, .commandBufferCount = 1}, &secondary));
 
    VkPhysicalDeviceMemoryProperties mp;
    F(vkGetPhysicalDeviceMemoryProperties)(phys, &mp);
@@ -140,7 +185,8 @@ main(int argc, char **argv)
    CHECK(F(vkMapMemory)(dev, mem, 0, VK_WHOLE_SIZE, 0, (void **)&map));
    for (uint32_t b = 0; b < MAX_BINDINGS; b++) {
       CHECK(F(vkCreateBuffer)(dev, &(VkBufferCreateInfo){.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-         .size = WORDS * 4, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT},
+         .size = WORDS * 4, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+            (grid && b == 1 ? VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT : 0)},
          NULL, &buf[b]));
       CHECK(F(vkBindBufferMemory)(dev, buf[b], mem, (VkDeviceSize)b * WORDS * 4));
    }
@@ -193,11 +239,21 @@ main(int argc, char **argv)
       for (size_t i = 5; i < n && code[i] >> 16; i += code[i] >> 16)
          if ((code[i] & 0xffff) == 15)
             entry = (const char *)&code[i + 3];
-      VkPipeline p;
-      CHECK(F(vkCreateComputePipelines)(dev, VK_NULL_HANDLE, 1, &(VkComputePipelineCreateInfo){
+      VkPipeline p, wide = VK_NULL_HANDLE;
+      VkComputePipelineCreateInfo ci = {
          .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = pl,
          .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-                   .module = sm, .pName = entry}}, NULL, &p));
+                   .module = sm, .pName = entry}};
+      CHECK(F(vkCreateComputePipelines)(dev, VK_NULL_HANDLE, 1, &ci, NULL, &p));
+      if (grid) {
+         if (count != 1 || lb[0].binding || max || getenv("CSRUN_LOAD"))
+            return 2;
+         const uint32_t width = 8;
+         ci.stage.pSpecializationInfo = &(VkSpecializationInfo){
+            .mapEntryCount = 1, .pMapEntries = &(VkSpecializationMapEntry){0, 0, sizeof(width)},
+            .dataSize = sizeof(width), .pData = &width};
+         CHECK(F(vkCreateComputePipelines)(dev, VK_NULL_HANDLE, 1, &ci, NULL, &wide));
+      }
 
       uint64_t first[MAX_BINDINGS] = {0};
       uint32_t differ = 0;
@@ -207,10 +263,15 @@ main(int argc, char **argv)
                map[b * WORDS + i] = word(lb[b].binding, i, max);
          CHECK(F(vkBeginCommandBuffer)(cmd, &(VkCommandBufferBeginInfo){
             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}));
-         F(vkCmdBindPipeline)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
-         F(vkCmdBindDescriptorSets)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, NULL);
-         F(vkCmdPushConstants)(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), push);
-         F(vkCmdDispatch)(cmd, groups, 1, 1);
+         if (grid) {
+            if (grid_sequence(cmd, secondary, pl, ds, p, wide, buf[1], map + WORDS))
+               return 1;
+         } else {
+            F(vkCmdBindPipeline)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
+            F(vkCmdBindDescriptorSets)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, NULL);
+            F(vkCmdPushConstants)(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), push);
+            F(vkCmdDispatch)(cmd, groups, 1, 1);
+         }
          F(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1,
             &(VkMemoryBarrier){.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT},
@@ -243,6 +304,7 @@ main(int argc, char **argv)
          printf(" %u=%08x", lb[b].binding, (uint32_t)(first[b] ^ first[b] >> 32));
       printf(" differ=%u\n", differ);
       F(vkDestroyPipeline)(dev, p, NULL);
+      if (wide) F(vkDestroyPipeline)(dev, wide, NULL);
       F(vkDestroyShaderModule)(dev, sm, NULL);
       F(vkDestroyDescriptorPool)(dev, dp, NULL);
       F(vkDestroyPipelineLayout)(dev, pl, NULL);

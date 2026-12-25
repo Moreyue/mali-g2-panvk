@@ -11,7 +11,7 @@ if ! sha256sum -c SHA256SUMS > "$log" 2>&1; then
    cat "$log" >&2
    exit 1
 fi
-unset PAN_G2_SPILL PAN_G2_GCM_VN PAN_G2_BDA_PUSH
+unset PAN_G2_SPILL PAN_G2_GCM_VN PAN_G2_BDA_PUSH CSRUN_GRID_CHECK
 driver=$(sha256sum "$lib")
 echo "$driver"
 echo "$driver" >> "$log"
@@ -33,4 +33,5 @@ run_check wls_base
 run_check spill_keep --half
 run_check spill_loop
 run_check shadd_base
+run_check grid_reuse
 exit "$failed"
