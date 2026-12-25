@@ -14,6 +14,23 @@ def record(idx, start, end, grid="16x4x1", flags="sd"):
 
 
 class ComputeSummaryTests(unittest.TestCase):
+    def test_stalls_count_each_sample_once_even_across_stages(self):
+        def row(t, active, tex, lsc):
+            data = [t, t+1] + [0]*512
+            for idx in active:
+                data[idx] = 1
+            data[498], data[502] = tex, lsc
+            return struct.pack("<514Q", *data)
+        counters = (row(0, [34], 7, 9) + row(1, [34, 134], 4, 6) +
+                    row(2, [], 3, 0) + row(3, [34], 5, 4))
+        log = event(0, "frame_boundary 1") + event(1, "frame_boundary 2")
+        result = summarize(analyze(log), counters)
+        groups = result["stalls_by_sample_activity"]
+        self.assertEqual(groups["compute"], {"samples": 2, "tex": 12, "lsc": 13})
+        self.assertEqual(groups["compute+tiler"]["tex"], 4)
+        self.assertEqual(groups["none"]["tex"], 3)
+        self.assertEqual(sum(g["tex"] for g in groups.values()), result["counter_totals"]["EXEC_MSG_STALLED_TEX"])
+
     def summary(self, log):
         return summarize(analyze(log), struct.pack("<514Q", 0, 1, *([0]*512)))
 

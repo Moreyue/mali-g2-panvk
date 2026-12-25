@@ -111,7 +111,7 @@ def counter_profile(gpu, shaders, freq, counters):
             continue
         x = samples[shader]
         x.update(samples=1, ns=b - a, core=row[COUNTERS["EXEC_CORE_ACTIVE"]],
-                 lsc=row[386 + 116], tex=row[386 + 112],
+                 lsc=row[COUNTERS["EXEC_MSG_STALLED_LSC"]], tex=row[COUNTERS["EXEC_MSG_STALLED_TEX"]],
                  beats=row[COUNTERS["L2_EXT_READ_BEATS"]] + row[COUNTERS["L2_EXT_WRITE_BEATS"]])
     correlations = {}
     for k in stages:
@@ -271,13 +271,16 @@ def run(serial, command, uid=None, timeout=30):
 # Offsets from tools/references/libGPUCounters-2.5.0/Mali G2.xml.
 COUNTERS = dict(GPU_ACTIVE=6, ITER_COMP_ACTIVE=34, ITER_FRAG_ACTIVE=50,
                 TILER_ACTIVE=134, L2_EXT_READ_BEATS=290, L2_EXT_WRITE_BEATS=305,
-                EXEC_CORE_ACTIVE=412, FRAG_SHADER_THREADS=455)
+                EXEC_CORE_ACTIVE=412, FRAG_SHADER_THREADS=455,
+                EXEC_MSG_STALLED_TEX=498, EXEC_MSG_STALLED_LSC=502)
 
 
 def summarize(frames, counters):
     if not counters or len(counters) % (514 * 8):
         raise ValueError("Invalid counter stream")
     totals = collections.Counter()
+    by_activity = collections.defaultdict(collections.Counter)
+    stages = {"compute": 34, "fragment": 50, "tiler": 134}
     samples = 0
     for row in struct.iter_unpack("<514Q", counters):
         if row[1] < row[0]:
@@ -287,6 +290,11 @@ def summarize(frames, counters):
         samples += 1
         for name, idx in COUNTERS.items():
             totals[name] += row[idx]
+        # A single sample can cover overlapping jobs or a stage transition.
+        # Keep it in one bucket without assigning the stalls to any one job.
+        activity = "+".join(k for k, i in stages.items() if row[i]) or "none"
+        by_activity[activity].update(samples=1, tex=row[COUNTERS["EXEC_MSG_STALLED_TEX"]],
+                                    lsc=row[COUNTERS["EXEC_MSG_STALLED_LSC"]])
     fields = ("dispatches", "jobs", "draws", "barriers", "fills",
               "present_ms", "busy_ms", "compute_ms", "fragment_ms", "tiling_ms")
     medians = {}
@@ -336,7 +344,8 @@ def summarize(frames, counters):
                 top_solo_mean_ms={k: round(v/len(frames), 4)
                                   for k, v in solo.most_common(8) if v > 0},
                 top_compute_details=details,
-                samples=samples, counter_ms=round((row[1]-start)/1e6, 3), counter_totals=totals)
+                samples=samples, counter_ms=round((row[1]-start)/1e6, 3), counter_totals=totals,
+                stalls_by_sample_activity=dict(by_activity))
 
 
 def device(info, archive=False):
