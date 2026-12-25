@@ -282,6 +282,12 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 ## 离线分析
 
+### 工作组共享内存基址
+
+在仓库根目录运行 `glslangValidator -V --target-env vulkan1.1 tools/shaders/wls_base.comp -o wls_base.spv`。将生成的 SPIR-V、Android 版 `vulkan_csrun` 和 [wls_base_check.sh](../device/wls_base_check.sh) 放在 `quick452.zip` 根目录。用 `python tools/analysis/wls_base.py` 复核完整输出的参考摘要。
+
+普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh wls_base_check.sh /绝对路径/Android驱动.so`。脚本拒绝 root，分别以 `PAN_G2_BDA_PUSH` 5 和 37 各跑 3 次，成功时显示 `Both outputs match the reference`（2.72 §35）。
+
 ### 计算着色器的寄存器压力
 
 **用空闲寄存器保留和读取溢出值（2.72 §33、§34）。** `quick451.zip` 取代 `quick450.zip`。在仓库根目录编译两组用例。将普通分支的三个 SPIR-V、Android 版 `vulkan_csrun` 和 [spill_keep_check.sh](../device/spill_keep_check.sh) 放在包根目录，半字用例保留在 `half/`。

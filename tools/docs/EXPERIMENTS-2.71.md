@@ -349,3 +349,11 @@ Policy marker: biblioklept
    - ARM64 QEMU 下固定 `PAN_G2_SPILL=15`，将 `PAN_G2_BDA_PUSH` 分别设为 5 和 21，各录制 §32 的五组 DX12 和 Vulkan 命令。派发、屏障和 `lazywait` 计数及着色器标识均与 exp449a 对应配置一致，未计时。
    - 提交 `7923b06` 增加[高低半字交叉读取用例](BUILD_AND_TEST.md#计算着色器的寄存器压力)。模拟 Android 的 ISEL、LATENCY、SPILL 设置，5 → 13 时 8 个半字用例各少 4 条指令，原 8 个分支用例各少 3 或 4 条。Linux 7 → 15 时这 16 个用例均未改变。llvmpipe 两组共 4096 个输出与 CPU 参考一致，普通用户运行脚本通过，也能检出错误样本。
    - 电脑端 Resilio 的 `drv/` 已备好 `quick451.zip` 和 `panvk-mali-g2-droiddeck-exp451b-813057c-39886074.zip`，整包 SHA256 为 `eb0bf1f78992a2b2ca444ef893f0755c396e41574d281e3ba5b138052af62f60`。平板离线，未安装、未发布，Mali 输出和实机性能待测。
+
+35. **复用工作组共享内存基址（exp452c，2026-12-25）**。提交 `ed0e7cc` 新增 v15 计算着色器的 `PAN_G2_BDA_PUSH` 位 5，默认关闭。exp452a 的 3 个变体各多 1 次溢出写入和读回。exp452b 消除了额外读写，但两个前缀和着色器各多 2 条指令。exp452c 消除了这两处增加。
+   - ARM64 Linux 在 QEMU 和 fakekbase 下分别以默认配置和 `PAN_G2_SPILL=15` 对照 `PAN_G2_BDA_PUSH` 5 → 37。134 个 Tiny Glade 和 23 个压力样本中，两组均有 14 个样本合计少 346 条指令，143 个不变。溢出写入、读回和程序字节数均未增加。`shadow_mask_mean` 使用的寄存器 11 → 13，仍为双线程档。Linux 库模拟 Android 的 ISEL、LATENCY、SPILL 设置时 14 个改变，合计少 338 条。
+   - 按 §26 在重视角记录中唯一匹配 10 个着色器、360 次派发。全分辨率景深、半分辨率景深和 `halfres_all`（均为 `6f`）分别为 2628 → 2588、2479 → 2439、2270 → 2230 条。TAA 732 → 723，`generate_mips` 4855 → 4754，GI 候选追踪不变。
+   - 381 份变体中 39 份改变，按模 2³² 展开加法后，变化变体的 1106 次 WLS 访问地址和其他指令均一致。ARM64 QEMU 固定 `PAN_G2_SPILL=15`，`PAN_G2_BDA_PUSH` 37 和 53 各录制五组 DX12 和 Vulkan 命令，结果分别与 §32 的 5 和 21 一致，未计时。
+   - 主机重编 §32 的 4221 个旧 NIR，5 和 37 两组二进制逐一相同。语料只有 66 个顶点和 4155 个片元着色器，仅验证其他阶段未受影响。§30 的 DX12 和 Vulkan 负载也没有工作组共享内存访问，无法用来评估此项收益。
+   - 提交 `2f39c75` 的[跨线程读写用例](BUILD_AND_TEST.md#工作组共享内存基址)在上述 Linux 和模拟 Android 配置下均为 159 → 140 条。llvmpipe 的 4 MiB 完整输出摘要与 CPU 参考一致，脚本能检出错误摘要。
+   - 电脑端 Resilio 的 `drv/` 已备好 `quick452.zip` 和 `panvk-mali-g2-droiddeck-exp452c-3d36490-a4d1643c.zip`，整包 SHA256 为 `d305b7250819ace6fb437e0b3bb79084d65fd9fbea615fccbc070ff95ee466ce`。平板离线，未安装、未发布，Mali 输出和性能待测。
