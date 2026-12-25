@@ -18,7 +18,7 @@ def pipelines(path):
     for log in sorted(path.glob("*.txt")) if path.is_dir() else [path]:
         name = binary = None
         for line in log.read_text().splitlines():
-            if re.search(r"(SPILL|FLOW)_CHECK FAIL", line):
+            if re.search(r"(SPILL|FLOW)_CHECK[ _]FAIL", line):
                 raise ValueError(f"{log}: {line}")
             if start := re.match(r"(.+?\.spv)\s+", line):
                 if name is not None:
