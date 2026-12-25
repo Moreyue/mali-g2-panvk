@@ -107,6 +107,22 @@ sh tools/wsl-build.sh <标签> --droiddeck
 
    看日志中是否出现 `FATAL`，核对完成的帧数与截图，工具报错也可能退出码为 0。兼容模式会移除不支持的扩展、重绑内存，可能重映射地址。可用于逐帧检查调用和画面，不能代替 Mali 上的正确性和性能验收。
 
+3. **把计算派发与离线编译结果对上。** 从抓帧的 `vkCreateDevice` 调用查 `VkDeviceCreateInfo.pEnabledFeatures.robustBufferAccess`，或沿 `pNext` 查 `VkPhysicalDeviceFeatures2.features.robustBufferAccess`。按实际启用值设置 [vulkan_csbench](../vulkan_csbench.c) 的 `CSB_ROBUST`。Tiny Glade 为 1。用 `CSB_STATS=1` 通过 `VK_KHR_pipeline_executable_properties` 读取最终管线统计。这两个选项默认都关。
+
+   在 WSL 中将 `LIB`、`CSBENCH` 和 `SPV_DIR` 分别设为 Linux arm64 驱动库、同架构的 `vulkan_csbench` 和计算着色器目录的绝对路径。下面对照 2.72 §26 的首末两组。每个进程把标准输出和错误合并到独立的 `*.txt`，两组各用一个新目录。基线的开关要能复现采集时的机器码。
+
+   ```sh
+   mkdir before_dir after_dir
+   export CSB_R=0 CSB_STATS=1 CSB_ROBUST=1 MESA_SHADER_CACHE_DISABLE=true PANVK_G2_MARK=1
+   PAN_G2_ISEL=3899647 PAN_G2_SPILL=1 PAN_G2_LATENCY=96 \
+       sh tools/fakekbase/run.sh "$LIB" "$CSBENCH" "$LIB" "$SPV_DIR"/*.spv >before_dir/part1.txt 2>&1
+   PAN_G2_ISEL=62619903 PAN_G2_SPILL=3 PAN_G2_LATENCY=224 \
+       sh tools/fakekbase/run.sh "$LIB" "$CSBENCH" "$LIB" "$SPV_DIR"/*.spv >after_dir/part1.txt 2>&1
+   python tools/analysis/csbench_window.py events.log.gz before_dir after_dir
+   ```
+
+   [csbench_window.py](../analysis/csbench_window.py) 要求两组成功编译的样本名和源码标记一致。用基线机器码的 32 位哈希和字节数匹配单进程窗口中的 `pprofcs`。先看有效派发数 `dispatches`、有候选的 `matched` 和单一候选的 `unique`。只有单一候选才列出前后统计。候选唯一只限于这批样本。基线跨度之和 `baseline_span_sum_ms` 含作业重叠和等待，不能推算新版帧率。
+
 ## 伴侣 APP（G2 补帧）
 
 ```sh

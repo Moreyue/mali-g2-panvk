@@ -293,3 +293,8 @@ Policy marker: biblioklept
    - 关闭 `robustBufferAccess` 的 134 个计算样本中 3 个改变，寄存器数和 TLS 均不变。最终管线统计中，GI 候选追踪总指令 3118 → 3088，纹理指令 63 → 58，溢出读回 89 → 84。再启用 §23 两项时总指令为 3075。`path_pebbles` 和 `rocky_terrain_stairs_stairs` 总指令分别为 363 → 362 和 4339 → 4332。
    - 按游戏设置开启 `robustBufferAccess` 后，GI 候选追踪在 `PAN_G2_ISEL=3899647` 下重现了 §21 的平板哈希 `e440997f`。从 Linux 默认 12288255 切换至 45842687 时，总指令 3062 → 3043，纹理指令 63 → 58，寄存器 61 → 63，溢出写入和读回仍为 46 和 79，TLS 仍为 192 字节。叠加 §23 两项后总指令为 3029。不能把未开启越界保护的样本收益直接套到游戏。
    - [fsrun_tx_scalar.comp](../fixtures/fsrun_tx_scalar.comp) 的默认和 `TEST_RED` 用例均从 4 条纹理指令减至 2 条，`TEST_BARRIER` 和 `TEST_MASK` 均保持 4 条。llvmpipe 仅生成参考输出。平板离线，尚未核对 Mali 输出和帧率。
+
+26. **把平板的计算派发与最终管线统计对上（2026-12-24）**。[vulkan_csbench](../vulkan_csbench.c) 增加 `CSB_ROBUST` 和 `CSB_STATS`，默认均关。Android NDK 和 Linux arm64 编译均通过 `-Werror`。本次只改工具，未发布。
+   - 按 §17 抓帧中创建设备的设置启用 `robustBufferAccess`。QEMU 和 fakekbase 使用同一份 exp443a Linux 库，每组 134 个计算样本均编译通过。按 `PAN_G2_ISEL`、`PAN_G2_SPILL`、`PAN_G2_LATENCY` 顺序，五组分别为 `(3899647,1,96)`、`(3899647,3,96)`、`(12288255,3,96)`、`(45842687,3,96)` 和 `(62619903,3,224)`。
+   - [csbench_window.py](../analysis/csbench_window.py) 按首组机器码的 32 位哈希和字节数匹配 `pprofcs`。重视角 8576 次有效派发中 8120 次有候选，8048 次只有一个候选。开场对应为 18093、17140、16988 次。两个窗口各有 91 种键，86 种有候选，84 种只有一个候选。
+   - 重视角首末组对比，全分辨率景深 `462087f1` 静态指令 2672 → 2621，寄存器 58 → 60。GI 候选追踪 `e440997f` 静态指令 3079 → 3029，寄存器 61 → 63。TAA `f70a52d1` 仍为 732 条。窗口跨度之和包含重叠，不能据此推算帧率。

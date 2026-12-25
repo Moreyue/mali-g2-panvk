@@ -8,6 +8,8 @@
  *   Without x,y,z the size follows the local size, to cover about 1280x736 threads.
  *   Prints the best and the median time of one dispatch in us.
  *   CSB_R=0 only compiles (on the fake kernel of tools/fakekbase, too).
+ *   CSB_ROBUST=1 enables robustBufferAccess to match captures using that feature.
+ *   CSB_STATS=1 prints the final pipeline's KHR executable statistics.
  *   CSB_N=<dispatches per submit, 6>  CSB_R=<submits, 8>
  */
 #define VK_NO_PROTOTYPES
@@ -15,6 +17,7 @@
 #include <hardware/hwvulkan.h>
 #include <dlfcn.h>
 #include <stdbool.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +37,56 @@ static VkInstance instance;
 static VkDevice dev;
 static VkPhysicalDeviceMemoryProperties mp;
 #define F(name) ((PFN_##name)get(instance, #name))
+
+static int
+print_stats(VkPipeline pipeline)
+{
+   VkPipelineInfoKHR info = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, .pipeline = pipeline};
+   uint32_t count = 0;
+   CHECK(F(vkGetPipelineExecutablePropertiesKHR)(dev, &info, &count, NULL));
+   if (!count) {
+      fprintf(stderr, "No pipeline executables\n");
+      return 1;
+   }
+
+   for (uint32_t i = 0; i < count; i++) {
+      VkPipelineExecutableInfoKHR exec = {.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR,
+                                          .pipeline = pipeline, .executableIndex = i};
+      uint32_t n = 0;
+      CHECK(F(vkGetPipelineExecutableStatisticsKHR)(dev, &exec, &n, NULL));
+      if (!n) {
+         fprintf(stderr, "No statistics for executable %u\n", i);
+         return 1;
+      }
+      VkPipelineExecutableStatisticKHR *stats = calloc(n, sizeof(*stats));
+      if (!stats)
+         return 1;
+      for (uint32_t j = 0; j < n; j++)
+         stats[j].sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR;
+      VkResult result = F(vkGetPipelineExecutableStatisticsKHR)(dev, &exec, &n, stats);
+      if (result != VK_SUCCESS) {
+         free(stats);
+         fprintf(stderr, "Reading pipeline statistics failed: %d\n", result);
+         return 1;
+      }
+      for (uint32_t j = 0; j < n; j++) {
+         VkPipelineExecutableStatisticKHR *s = &stats[j];
+         printf("STAT\t%u\t%s\t%u\t", i, s->name, s->format);
+         switch (s->format) {
+         case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR: printf("%u\n", s->value.b32); break;
+         case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR: printf("%" PRId64 "\n", s->value.i64); break;
+         case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR: printf("%" PRIu64 "\n", s->value.u64); break;
+         case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR: printf("%.17g\n", s->value.f64); break;
+         default:
+            free(stats);
+            fprintf(stderr, "Unknown pipeline statistic format\n");
+            return 1;
+         }
+      }
+      free(stats);
+   }
+   return 0;
+}
 
 /* ---- the module ---- */
 struct id {
@@ -195,6 +248,8 @@ main(int argc, char **argv)
       return 2;
    const uint32_t N = getenv("CSB_N") ? atoi(getenv("CSB_N")) : 6;
    uint32_t R = getenv("CSB_R") ? atoi(getenv("CSB_R")) : 8;
+   const bool robust = getenv("CSB_ROBUST") && atoi(getenv("CSB_ROBUST"));
+   const bool stats = getenv("CSB_STATS") && atoi(getenv("CSB_STATS"));
    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
    if (!library) { fprintf(stderr, "%s\n", dlerror()); return 1; }
    PFN_vkCreateInstance create = NULL;
@@ -217,17 +272,30 @@ main(int argc, char **argv)
    F(vkEnumeratePhysicalDevices)(instance, &one, &phys);
    VkPhysicalDeviceProperties props;
    F(vkGetPhysicalDeviceProperties)(phys, &props);
-   VkPhysicalDeviceVulkan13Features have13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+   VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR executable = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
+   const char *ext = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
+   VkPhysicalDeviceVulkan13Features have13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+                                             .pNext = stats ? &executable : NULL};
    VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &have13};
    VkPhysicalDeviceVulkan11Features have11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &have12};
    VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have11};
    F(vkGetPhysicalDeviceFeatures2)(phys, &have);
-   have.features.robustBufferAccess = false;
+   if (robust && !have.features.robustBufferAccess) {
+      fprintf(stderr, "CSB_ROBUST requires robustBufferAccess\n");
+      return 1;
+   }
+   if (stats && !executable.pipelineExecutableInfo) {
+      fprintf(stderr, "CSB_STATS requires pipelineExecutableInfo\n");
+      return 1;
+   }
+   have.features.robustBufferAccess = robust;
    have11.protectedMemory = false;
    have13.robustImageAccess = false;
    const float prio = 1;
    CHECK(F(vkCreateDevice)(phys, &(VkDeviceCreateInfo){
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &have, .queueCreateInfoCount = 1,
+      .enabledExtensionCount = stats ? 1 : 0, .ppEnabledExtensionNames = stats ? &ext : NULL,
       .pQueueCreateInfos = &(VkDeviceQueueCreateInfo){.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
                                                       .queueCount = 1, .pQueuePriorities = &prio}}, NULL, &dev));
    VkQueue queue;
@@ -432,8 +500,14 @@ main(int argc, char **argv)
       printf("%-52s ", name);
       CHECK(F(vkCreateComputePipelines)(dev, VK_NULL_HANDLE, 1, &(VkComputePipelineCreateInfo){
          .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, .layout = pl,
+         .flags = stats ? VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR : 0,
          .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT,
                    .module = sm, .pName = entry}}, NULL, &p));
+      if (stats) {
+         printf("\n");
+         if (print_stats(p))
+            return 1;
+      }
       double t[64];
       for (uint32_t r = 0; r < R && r < 64; r++) {
          CHECK(F(vkBeginCommandBuffer)(cmd, &(VkCommandBufferBeginInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}));
