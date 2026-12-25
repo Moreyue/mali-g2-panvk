@@ -10,8 +10,18 @@ import statistics
 import subprocess
 
 
-def parse(text):
+def parse(text, *, inflight=None):
     lines = text.splitlines()
+    elapsed = None
+    if inflight is not None:
+        suffix = f" inflight={inflight}"
+        if inflight not in range(1, 5) or len(lines) < 5 or not lines[0].endswith(suffix):
+            raise ValueError("missing or mismatched queue depth")
+        lines[0] = lines[0][:-len(suffix)]
+        lines[3], _, duration = lines[3].rpartition(" elapsed_ns=")
+        if not re.fullmatch(r"[0-9]+", duration) or not int(duration):
+            raise ValueError("missing elapsed time including queue drain")
+        elapsed = int(duration)
     m = re.fullmatch(r"bench api=(vulkan|vulkan-uav|d3d12) abi=([\w-]+) mode=(chain|split) "
                      r"groups=(\d+) dispatches=(\d+) samples=(\d+) warmup=(\d+)( shared=1)?",
                      lines[0] if lines else "")
@@ -42,8 +52,13 @@ def parse(text):
     # The process clock brackets the caller clock. Coarse or inconsistent
     # counters cannot reliably split this interval across threads.
     other = process - caller if 0 < caller <= process else None
-    return key, api, rows, {"process": process or None, "caller": caller or None,
-                            "other_threads": other}
+    clocks = {"process": process or None, "caller": caller or None, "other_threads": other}
+    if elapsed is not None:
+        if any(row[3] for row in rows) or sum(row[4] for row in rows) > elapsed:
+            raise ValueError("unexpected GPU timestamp or incomplete measurement interval")
+        clocks["elapsed"] = elapsed
+        key += (inflight,)
+    return key, api, rows, clocks
 
 
 def summarize(runs, dx_gcm_ab=False):
@@ -57,10 +72,13 @@ def summarize(runs, dx_gcm_ab=False):
         apis.append("d3d12-36")
     if [r[1] for r in runs] != apis + apis[::-1]:
         raise ValueError("missing or reordered API runs")
-    abi, mode, groups, dispatches, count, warmup, digest, adapter, shared = key
+    abi, mode, groups, dispatches, count, warmup, digest, adapter, shared = key[:9]
     result = dict(abi=abi, mode=mode, shared=shared, groups=groups, dispatches=dispatches,
                   samples_per_run=count, warmup=warmup, hash=digest, adapter=adapter)
-    fields = ("record", "submit", "wait", "gpu", "batch", "record_submit")
+    interval = "iteration" if len(key) > 9 else "batch"
+    if interval == "iteration":
+        result["inflight"] = key[9]
+    fields = ("record", "submit", "wait", "gpu", interval, "record_submit")
     cpu_ns = {}
     for api in apis:
         pair = [r for r in runs if r[1] == api]
@@ -74,8 +92,11 @@ def summarize(runs, dx_gcm_ab=False):
                 continue
             metrics[name] = [round(statistics.median(vals) / 1000, 3),
                              round(vals[(95 * len(vals) - 1) // 100] / 1000, 3)]
-        metrics["run_batch_medians"] = [
+        metrics[f"run_{interval}_medians"] = [
             round(statistics.median(row[4] for row in r[2]) / 1000, 3) for r in pair]
+        if "elapsed" in pair[0][3]:
+            metrics["run_elapsed_mean_us"] = [round(r[3]["elapsed"] / count / 1000, 3)
+                                               for r in pair]
         cpu_ns[api] = {}
         for clock in pair[0][3]:
             values = [r[3][clock] for r in pair]
@@ -92,8 +113,9 @@ def summarize(runs, dx_gcm_ab=False):
                 k: round(a[k][index] - b[k][index], 3) if a[k] and b[k] else None
                 for k in fields}
         # Pair APIs within each sweep so opposite signs are visible after pooling.
-        result[label + "_run_batch_medians_us"] = [
-            round(x - y, 3) for x, y in zip(a["run_batch_medians"], b["run_batch_medians"])]
+        runs_key = f"run_{interval}_medians"
+        result[f"{label}_{runs_key}_us"] = [
+            round(x - y, 3) for x, y in zip(a[runs_key], b[runs_key])]
         for clock, x in cpu_ns[lhs].items():
             y = cpu_ns[rhs][clock]
             result[f"{label}_{clock}_mean_us"] = (
@@ -130,6 +152,8 @@ def main():
     p.add_argument("--linuxfs", type=Path, help="DroidDeck Linux filesystem root")
     p.add_argument("--driver", type=Path, help="absolute path to Linux PanVK")
     p.add_argument("--uav", action="store_true", help="include the broad Vulkan barrier control")
+    p.add_argument("--inflight", type=int, choices=range(1, 5),
+                   help="measure queue throughput without GPU timestamp queries")
     p.add_argument("--require-vkd3d", action="store_true",
                    help="check that every DX12 log identifies the same vkd3d-proton build")
     p.add_argument("--dx-gcm-ab", action="store_true",
@@ -143,6 +167,12 @@ def main():
     ab_file = args.out / "dx-gcm-ab.json"
     if target == "read" and ab_file.is_file():
         args.dx_gcm_ab = True
+    if target == "read" and args.inflight is None:
+        first = next(args.out.glob("*-0-vk.txt"), None)
+        if first:
+            depth = re.search(r" inflight=([1-4])$", first.read_text(), re.MULTILINE)
+            if depth:
+                args.inflight = int(depth[1])
     if args.dx_gcm_ab:
         if target != "read" and (target != "linux-arm64" or not args.driver):
             p.error("--dx-gcm-ab requires the Linux ARM64 driver")
@@ -210,13 +240,15 @@ def main():
                                     str(dispatches), str(args.samples)]
                     if shared:
                         cmd.append("--shared")
+                    if args.inflight:
+                        cmd.append(f"--inflight={args.inflight}")
                     env = (dict(os.environ, PAN_G2_GCM_VN=str(settings[exe]))
                            if args.dx_gcm_ab else None)
                     if args.require_vkd3d and binary == "dx":
                         env = dict(os.environ if env is None else env, VKD3D_DEBUG="info")
                     with path.open("xb") as out, stem.with_suffix(".log").open("xb") as log:
                         subprocess.run(cmd, stdout=out, stderr=log, env=env, check=True, timeout=90)
-                run = parse(path.read_text())
+                run = parse(path.read_text(), inflight=args.inflight)
                 if args.require_vkd3d and run[1] == "d3d12":
                     build = vkd3d_build(stem.with_suffix(".log"))
                     if report.setdefault("vkd3d_proton", build) != build:
@@ -225,7 +257,7 @@ def main():
                     if run[1] != "d3d12":
                         raise ValueError(f"expected DX12 in {path}")
                     run = (run[0], "d3d12-36", run[2], run[3])
-                if (run[0][1:4] != (mode, groups, dispatches) or run[0][-1] != shared or
+                if (run[0][1:4] != (mode, groups, dispatches) or run[0][8] != shared or
                         (target != "read" and (run[0][0] != target or run[0][4] != args.samples))):
                     raise ValueError(f"wrong executable or parameters in {path}")
                 runs.append(run)

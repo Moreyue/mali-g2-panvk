@@ -43,7 +43,8 @@ run_bench(const struct config *c)
    VkShaderModule shader = VK_NULL_HANDLE;
    VkPipeline pipeline = VK_NULL_HANDLE;
    VkCommandPool command_pool = VK_NULL_HANDLE;
-   VkFence fence = VK_NULL_HANDLE;
+   const unsigned depth = c->inflight ? c->inflight : 1;
+   VkFence fences[MAX_INFLIGHT] = {0};
    VkQueryPool queries = VK_NULL_HANDLE;
    VkPhysicalDevice *devices = NULL;
    VkQueueFamilyProperties *families = NULL;
@@ -287,13 +288,16 @@ run_bench(const struct config *c)
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
       .commandPool = command_pool,
       .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-      .commandBufferCount = 1,
+      .commandBufferCount = depth,
    };
-   VkCommandBuffer command;
-   VKBENCH_CHECK(vkAllocateCommandBuffers(device, &command_allocation, &command));
+   VkCommandBuffer commands[MAX_INFLIGHT];
+   VKBENCH_CHECK(vkAllocateCommandBuffers(device, &command_allocation, commands));
+   VkCommandBuffer command = commands[0];
    VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-   VKBENCH_CHECK(vkCreateFence(device, &fence_info, NULL, &fence));
-   if (timestamp_bits) {
+   for (unsigned i = 0; i < depth; i++)
+      VKBENCH_CHECK(vkCreateFence(device, &fence_info, NULL, &fences[i]));
+   VkFence fence = fences[0];
+   if (timestamp_bits && !c->inflight) {
       VkQueryPoolCreateInfo query_info = {
          .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
          .queryType = VK_QUERY_TYPE_TIMESTAMP,
@@ -358,6 +362,9 @@ run_bench(const struct config *c)
       .bufferMemoryBarrierCount = !c->wide, .pBufferMemoryBarriers = &local,
    };
    for (unsigned frame = 0; frame < frames; ++frame) {
+      const struct batch_window window = batch_window(c, frame);
+      command = commands[window.slot];
+      fence = fences[window.slot];
       const uint64_t record_start = now_ns();
       VKBENCH_CHECK(vkResetCommandBuffer(command, 0));
       VKBENCH_CHECK(vkBeginCommandBuffer(command, &begin_info));
@@ -389,8 +396,10 @@ run_bench(const struct config *c)
       VKBENCH_CHECK(vkResetFences(device, 1, &fence));
       VKBENCH_CHECK(vkQueueSubmit(queue, 1, &submit, fence));
       const uint64_t submit_end = now_ns();
-      VKBENCH_CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
-      const uint64_t wait_end = now_ns();
+      if (window.wait_count)
+         VKBENCH_CHECK(vkWaitForFences(device, window.wait_count, &fences[window.wait_first],
+                                        VK_TRUE, UINT64_MAX));
+      const uint64_t wait_end = window.wait_count ? now_ns() : submit_end;
       uint64_t gpu_ns = 0;
       if (queries) {
          VKBENCH_CHECK(vkMapMemory(device, readback_memory, 0, VK_WHOLE_SIZE, 0, &mapped));
@@ -407,8 +416,7 @@ run_bench(const struct config *c)
          vkUnmapMemory(device, readback_memory);
          mapped = NULL;
       }
-      sample(c, frame, record_end - record_start, submit_end - record_end,
-             wait_end - submit_end, gpu_ns);
+      sample(c, frame, record_start, record_end, submit_end, wait_end, gpu_ns);
    }
 
    if (c->record_only) {
@@ -457,8 +465,9 @@ done:
          vkUnmapMemory(device, readback_memory);
       if (queries)
          vkDestroyQueryPool(device, queries, NULL);
-      if (fence)
-         vkDestroyFence(device, fence, NULL);
+      for (unsigned i = 0; i < depth; i++)
+         if (fences[i])
+            vkDestroyFence(device, fences[i], NULL);
       if (command_pool)
          vkDestroyCommandPool(device, command_pool, NULL);
       if (descriptor_pool)

@@ -11,9 +11,26 @@
 #include <time.h>
 #endif
 
+#define MAX_INFLIGHT 4
+
 struct config {
-   unsigned groups, dispatches, samples, warmup, independent, wide, record_only, shared;
+   unsigned groups, dispatches, samples, warmup, independent, wide, record_only, shared, inflight;
 };
+
+struct batch_window {
+   unsigned slot, wait_count, wait_first;
+};
+
+static struct batch_window
+batch_window(const struct config *c, unsigned frame)
+{
+   const unsigned depth = c->inflight ? c->inflight : 1;
+   const unsigned n = frame < c->warmup ? frame + 1 : frame - c->warmup + 1;
+   const unsigned slot = (n - 1) % depth;
+   if (n == (frame < c->warmup ? c->warmup : c->samples))
+      return (struct batch_window){slot, n < depth ? n : depth, 0};
+   return (struct batch_window){slot, n >= depth, n % depth};
+}
 
 static void
 adapter(const void *data, size_t bytes)
@@ -48,6 +65,7 @@ struct timing {
 };
 static struct timing timings[256];
 static uint64_t cpu_start, cpu_end, caller_start, caller_end;
+static uint64_t elapsed_ns;
 
 /* Process time includes driver/translation workers in this process. A
  * separate server (Wine or a Vulkan bridge) isn't charged to this clock. */
@@ -77,19 +95,23 @@ elapsed_cpu_ns(uint64_t start, uint64_t end)
 }
 
 static void
-sample(const struct config *c, unsigned frame, uint64_t record_ns,
-       uint64_t submit_ns, uint64_t wait_ns, uint64_t gpu_ns)
+sample(const struct config *c, unsigned frame, uint64_t start,
+       uint64_t recorded, uint64_t submitted, uint64_t done, uint64_t gpu_ns)
 {
+   if (frame == c->warmup)
+      elapsed_ns = start;
    if (frame + 1 == c->warmup) {
       cpu_start = cpu_ns(0);
       caller_start = cpu_ns(1);
    }
    if (frame + 1 == c->warmup + c->samples) {
+      elapsed_ns = done - elapsed_ns;
       caller_end = cpu_ns(1);
       cpu_end = cpu_ns(0);
    }
    if (frame >= c->warmup)
-      timings[frame - c->warmup] = (struct timing){record_ns, submit_ns, wait_ns, gpu_ns};
+      timings[frame - c->warmup] =
+         (struct timing){recorded - start, submitted - recorded, done - submitted, gpu_ns};
 }
 
 static uint32_t
@@ -157,21 +179,28 @@ main(int argc, char **argv)
                      && strcmp(argv[1], "chain-uav")
 #endif
                      )) {
-      fprintf(stderr, "usage: %s chain|split groups dispatches samples [--shared] [--record-only]\n", argv[0]);
+      fprintf(stderr, "usage: %s chain|split groups dispatches samples [--shared] [--record-only | --inflight=N]\n", argv[0]);
       return 2;
    }
    struct config c = {arg(argv[2], 65535), arg(argv[3], 4096),
                       arg(argv[4], 256), 3, !strcmp(argv[1], "split"),
-                      !strcmp(argv[1], "chain-uav"), 0, 0};
+                      !strcmp(argv[1], "chain-uav"), 0, 0, 0};
    for (int i = 5; i < argc; i++) {
       if (!strcmp(argv[i], "--shared") && !c.shared)
          c.shared = 1;
       else if (!strcmp(argv[i], "--record-only") && !c.record_only)
          c.record_only = 1;
+      else if (!strncmp(argv[i], "--inflight=", 11) && !c.inflight)
+         c.inflight = arg(argv[i] + 11, MAX_INFLIGHT);
       else {
          fprintf(stderr, "unknown or duplicate option: %s\n", argv[i]);
          return 2;
       }
+   }
+   const char *diag = getenv("DX_BENCH_WAIT_DIAG");
+   if (c.inflight && (c.record_only || (diag && !strcmp(diag, "1")))) {
+      fprintf(stderr, "--inflight conflicts with --record-only and DX_BENCH_WAIT_DIAG=1\n");
+      return 2;
    }
    if ((uint64_t)c.groups * c.dispatches > 262144) {
       fprintf(stderr, "groups * dispatches exceeds 262144\n");
@@ -190,9 +219,12 @@ main(int argc, char **argv)
 #else
    const char *abi = "linux-host";
 #endif
-   printf("%s api=%s abi=%s mode=%s groups=%u dispatches=%u samples=%u warmup=%u%s\n",
+   printf("%s api=%s abi=%s mode=%s groups=%u dispatches=%u samples=%u warmup=%u%s",
           c.record_only ? "record-only" : "bench", api, abi, c.independent ? "split" : "chain",
           c.groups, c.dispatches, c.samples, c.warmup, c.shared ? " shared=1" : "");
+   if (c.inflight)
+      printf(" inflight=%u", c.inflight);
+   putchar('\n');
    int status = run_bench(&c);
    if (status)
       return status;
@@ -201,8 +233,11 @@ main(int argc, char **argv)
              (c.warmup + c.samples) * c.dispatches);
       return 0;
    }
-   printf("process_ns=%" PRIu64 " caller_ns=%" PRIu64 "\n",
+   printf("process_ns=%" PRIu64 " caller_ns=%" PRIu64,
           elapsed_cpu_ns(cpu_start, cpu_end), elapsed_cpu_ns(caller_start, caller_end));
+   if (c.inflight)
+      printf(" elapsed_ns=%" PRIu64, elapsed_ns);
+   putchar('\n');
    for (unsigned i = 0; i < c.samples; i++) {
       const struct timing *t = &timings[i];
       printf("ns %u %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",

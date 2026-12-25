@@ -19,6 +19,27 @@ def probe(api, *, abi="linux-arm64", digest="12345678", gpu=6000):
 
 
 class MeasureTests(unittest.TestCase):
+    def test_inflight_accounts_for_drain(self):
+        def queued(api, depth=3):
+            return probe(api, gpu=0).replace("warmup=3", f"warmup=3 inflight={depth}").replace(
+                "process_ns=8000", "process_ns=8000 caller_ns=6000 elapsed_ns=25000")
+
+        runs = [parse(queued(api), inflight=3)
+                for api in ("vulkan", "d3d12", "d3d12", "vulkan")]
+        result = summarize(runs)
+        self.assertEqual(result["inflight"], 3)
+        self.assertEqual(result["d3d12"]["elapsed_mean"], 12.5)
+        self.assertEqual(result["vulkan"]["iteration"], [11, 12])
+        self.assertEqual(result["dx_minus_vk_elapsed_mean_us"], 0)
+        self.assertIsNone(result["vulkan"]["gpu"])
+        with self.assertRaises(ValueError):
+            summarize(runs[:3] + [parse(queued("vulkan", 1), inflight=1)])
+        for text in (queued("vulkan", 1), queued("vulkan").replace("25000", "21000"),
+                     queued("vulkan").replace(" elapsed_ns=25000", ""),
+                     queued("vulkan").replace("7000 0", "7000 1")):
+            with self.assertRaises(ValueError):
+                parse(text, inflight=3)
+
     def test_verify_wine_backend_across_runs(self):
         marker = b"0123:info:vkd3d-proton:vkd3d_instance_init: vkd3d-proton - build: 16ff748+ (v3.2+).\r\n"
 
