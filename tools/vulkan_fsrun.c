@@ -31,6 +31,8 @@
  *   FSRUN_TEX_MODE_b<N>=M     0 smooth pattern plus noise in [0.05, 0.95] (default), 1 constant
  *                             0.5, 2 depth-like: ramp across x with steps
  *   FSRUN_UBO_b<N>=file       contents of that uniform buffer (default zero)
+ *   FSRUN_SSBO_b<N>=file      storage buffer bytes, descriptor range equals file size
+ *   FSRUN_NEAREST_b<N>=1      nearest filtering for a non-comparison sampler (default linear)
  *   FSRUN_DYN_UBO=off         uniform buffers are UNIFORM_BUFFER_DYNAMIC: the contents start at
  *                             byte off of the buffer and off is the dynamic offset
  *   FSRUN_UBO_RANGE=bytes     descriptor range of every uniform buffer (default: whole buffer)
@@ -239,7 +241,8 @@ bytes_per_texel(VkFormat f)
 {
    switch (f) {
    case VK_FORMAT_R8_UNORM: return 1;
-   case VK_FORMAT_R8G8B8A8_SNORM: return 4;
+   case VK_FORMAT_R8G8B8A8_SNORM: case VK_FORMAT_B10G11R11_UFLOAT_PACK32: return 4;
+   case VK_FORMAT_R16G16B16A16_SNORM: return 8;
    case VK_FORMAT_R32G32_UINT: return 8;
    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_UNORM:
    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_R32_SFLOAT:
@@ -397,7 +400,7 @@ main(int argc, char **argv)
    const VkPipelineBindPoint bind_point =
       compute ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
 
-   struct binding bindings[MAX_BINDINGS];
+   struct binding bindings[MAX_BINDINGS] = {0};
    uint32_t n_bindings = 0, push_size = 0, n_rt = 0, max_set = only_set ? want_set : 0;
    uint32_t inputs[64], n_inputs = 0;
    for (uint32_t i = 5; i < spv_words; i += spv[i] >> 16) {
@@ -711,7 +714,7 @@ main(int argc, char **argv)
       .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
       .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
       .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE};
-   VkSampler sampler, sampler_cmp;
+   VkSampler sampler, sampler_cmp, nearest = VK_NULL_HANDLE;
    CHECK(vkCreateSampler(device, &sci, NULL, &sampler));
    sci.compareEnable = VK_TRUE;
    sci.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
@@ -788,6 +791,19 @@ main(int argc, char **argv)
          /* Past 16 elements of one array the first ones are reused. */
          if (e >= 16) { dii[e] = dii[e - 16]; dbi[e] = dbi[e - 16]; continue; }
          dii[e] = (VkDescriptorImageInfo){.sampler = b->depth ? sampler_cmp : sampler};
+         if (!b->depth && (b->type == VK_DESCRIPTOR_TYPE_SAMPLER ||
+                           b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)) {
+            const char *filter = env_sb("FSRUN_NEAREST", b->set, b->binding);
+            if (filter && atoi(filter)) {
+               if (!nearest) {
+                  VkSamplerCreateInfo ni = sci;
+                  ni.compareEnable = VK_FALSE;
+                  ni.minFilter = ni.magFilter = VK_FILTER_NEAREST;
+                  CHECK(vkCreateSampler(device, &ni, NULL, &nearest));
+               }
+               dii[e].sampler = nearest;
+            }
+         }
          if (b->type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE || b->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
              b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
             const char *v = env_sb("FSRUN_TEX_FORMAT", b->set, b->binding);
@@ -815,6 +831,8 @@ main(int argc, char **argv)
                return 2;
             }
             if (!file && !target && (f == VK_FORMAT_R8_UNORM || f == VK_FORMAT_R8G8B8A8_SNORM ||
+                                      f == VK_FORMAT_R16G16B16A16_SNORM ||
+                                      f == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
                                       f == VK_FORMAT_R32G32_UINT)) {
                fprintf(stderr, "set %u binding %u: format %u requires raw texels\n", b->set, b->binding, f);
                return 2;
@@ -875,8 +893,11 @@ main(int argc, char **argv)
             dii[e].imageLayout = to_read.newLayout;
          } else if (b->type != VK_DESCRIPTOR_TYPE_SAMPLER) {
             size_t file_size = 0;
-            const char *path = env_sb("FSRUN_UBO", b->set, b->binding);
+            const char *ssbo = b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+               ? env_sb("FSRUN_SSBO", b->set, b->binding) : NULL;
+            const char *path = ssbo ? ssbo : env_sb("FSRUN_UBO", b->set, b->binding);
             uint8_t *data = path ? read_file(path, &file_size) : NULL;
+            if (ssbo && !file_size) { fprintf(stderr, "Empty storage buffer\n"); return 1; }
             VkDeviceSize size = b->size > file_size ? b->size : file_size;
             if (size < 256) size = 256;
             const int ubo = b->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
@@ -889,7 +910,7 @@ main(int argc, char **argv)
             if (data) memcpy(mapped + lead, data, file_size);
             dbi[e] = (VkDescriptorBufferInfo){buffer, 0,
                ubo && getenv("FSRUN_UBO_RANGE") ? strtoull(getenv("FSRUN_UBO_RANGE"), NULL, 10)
-               : lead ? size : VK_WHOLE_SIZE};
+               : ssbo ? file_size : lead ? size : VK_WHOLE_SIZE};
          }
       }
       VkWriteDescriptorSet wds = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = sets[b->set],

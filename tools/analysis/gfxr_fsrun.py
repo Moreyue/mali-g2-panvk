@@ -1,7 +1,8 @@
 """Stage one GFXReconstruct raw dispatch dump for vulkan_fsrun.
 
-For direct 2D dispatches with UBOs, mip-zero texel fetches and storage
-images. Supply the original SPIR-V separately. Check the shader for
+For 2D dispatches with UBOs, read-only storage buffers, mip-zero textures
+and storage images. Indirect counts are replayed as a direct dispatch.
+Supply the original SPIR-V separately. Check the shader for sampler state,
 push constants, device addresses, view swizzles and specialization before
 use. Validate a single invocation against reference.bin on the replay ICD.
 """
@@ -15,7 +16,8 @@ FORMATS = {
     "R8_UNORM": (9, 1), "R8G8B8A8_UNORM": (37, 4), "R8G8B8A8_SNORM": (38, 4),
     "R8G8B8A8_SRGB": (43, 4), "B8G8R8A8_UNORM": (44, 4),
     "A2B10G10R10_UNORM_PACK32": (64, 4), "R16_SFLOAT": (76, 2),
-    "R16G16_SFLOAT": (83, 4), "R16G16B16A16_SFLOAT": (97, 8),
+    "R16G16_SFLOAT": (83, 4), "R16G16B16A16_SNORM": (92, 8),
+    "R16G16B16A16_SFLOAT": (97, 8), "B10G11R11_UFLOAT_PACK32": (122, 4),
     "R32_UINT": (98, 4), "R32_SINT": (99, 4), "R32_SFLOAT": (100, 4),
     "R32G32_UINT": (101, 8), "R32G32_SFLOAT": (103, 8),
     "R32G32B32A32_SFLOAT": (109, 16),
@@ -35,25 +37,31 @@ def prepare(manifest, index, dest):
         raise ValueError("Need raw images and all descriptors before dispatch")
     if opts["BinaryFileCompressionType"].lower() != "none":
         raise ValueError("Need uncompressed .bin files")
-    matches = [cmd for entry in entries for cmd in entry.get("dispatchCommands", [])
-               if cmd["dispatchIndex"] == index]
+    commands = [cmd for entry in entries for cmd in entry.get("dispatchCommands", [])]
+    matches = [cmd for cmd in commands if cmd["dispatchIndex"] == index]
     if len(matches) != 1:
         raise ValueError(f"Expected one dispatch at {index}, found {len(matches)}")
     cmd = matches[0]
+    # Some dump versions reuse a previous descriptor slice for another dispatch.
+    other_files = {d["file"] for other in commands if other is not cmd
+                   for d in other["descriptors"]["compute"] if "file" in d}
     p = cmd["parameters"]
-    if p["dispatchType"] != "vkCmdDispatch" or p["groupCountZ"] != 1:
-        raise ValueError("Need a direct 2D dispatch")
+    if p["dispatchType"] not in ("vkCmdDispatch", "vkCmdDispatchIndirect") or p["groupCountZ"] != 1:
+        raise ValueError("Need a 2D dispatch with resolved group counts")
     env = {"FSRUN_GROUPS": f'{positive(p["groupCountX"])}x{positive(p["groupCountY"])}'}
     sources = {}
     seen = set()
     images = set()
 
-    def stage(name, filename, size):
+    def resource(filename, size):
         # Use adjacent files only, even when the dump records absolute paths.
         src = manifest.parent / Path(filename.replace("\\", "/")).name
         if src.suffix != ".bin" or src.is_symlink() or src.stat().st_size != positive(size):
             raise ValueError(f"Invalid raw resource {src}, expected {size} bytes")
-        sources[name] = src
+        return src
+
+    def stage(name, filename, size):
+        sources[name] = resource(filename, size)
         return name
 
     for d in cmd["descriptors"]["compute"]:
@@ -65,6 +73,17 @@ def prepare(manifest, index, dest):
             raise ValueError(f"{key}: arrays and duplicate bindings are unsupported")
         seen.add(key)
         kind = d["type"]
+        if d.get("file") in other_files:
+            raise ValueError(f"{key}: shared buffer dump, export this dispatch separately")
+        if kind == "VK_DESCRIPTOR_TYPE_STORAGE_BUFFER":
+            name = stage(f"{key}.bin", d["beforeFile"], d["size"])
+            after = resource(d["file"], d["size"])
+            with sources[name].open("rb") as a, after.open("rb") as bfile:
+                while block := a.read(65536):
+                    if block != bfile.read(len(block)):
+                        raise ValueError(f"{key}: modified storage buffer")
+            env[f"FSRUN_SSBO_{key}"] = name
+            continue
         if kind in ("VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER", "VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC"):
             # GFXReconstruct has already applied the descriptor and dynamic offsets.
             env[f"FSRUN_UBO_{key}"] = stage(f"{key}.bin", d["file"], d["size"])

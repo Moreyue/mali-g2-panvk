@@ -27,10 +27,10 @@ class DispatchDump(unittest.TestCase):
                         parameters=dict(dispatchType="vkCmdDispatch", groupCountX=1,
                                         groupCountY=1, groupCountZ=1))
 
-    def stage(self):
+    def stage(self, *others):
         opts = dict(DumpBeforeCommand=True, DumpAllDescriptors=True, DumpRawImages=True,
                     BinaryFileCompressionType="None")
-        data = [dict(header=dict(DumpResourcesOptions=opts)), dict(dispatchCommands=[self.cmd])]
+        data = [dict(header=dict(DumpResourcesOptions=opts)), dict(dispatchCommands=[self.cmd, *others])]
         self.manifest.write_text(json.dumps(data))
         prepare(self.manifest, 20, self.dest)
 
@@ -47,6 +47,27 @@ class DispatchDump(unittest.TestCase):
         self.ubo["size"] = 3
         with self.assertRaises(ValueError):
             self.stage()
+        self.assertFalse(self.dest.exists())
+
+    def test_indirect_with_unchanged_storage_buffer(self):
+        self.cmd["parameters"].update(dispatchType="vkCmdDispatchIndirect", groupCountX=1220)
+        self.ubo.update(type="VK_DESCRIPTOR_TYPE_STORAGE_BUFFER", beforeFile="before.bin")
+        (self.manifest.parent / "ubo.bin").write_bytes(b"cd")
+        self.stage()
+        env = (self.dest / "env.sh").read_text()
+        self.assertIn("FSRUN_GROUPS=1220x1", env)
+        self.assertIn("FSRUN_SSBO_s1b1=s1b1.bin", env)
+        self.assertEqual((self.dest / "s1b1.bin").read_bytes(), b"cd")
+
+    def test_reject_modified_storage_buffer(self):
+        self.ubo.update(type="VK_DESCRIPTOR_TYPE_STORAGE_BUFFER", beforeFile="before.bin")
+        with self.assertRaisesRegex(ValueError, "modified storage buffer"):
+            self.stage()
+        self.assertFalse(self.dest.exists())
+
+    def test_reject_reused_buffer_dump(self):
+        with self.assertRaisesRegex(ValueError, "export this dispatch separately"):
+            self.stage(dict(self.cmd, dispatchIndex=21))
         self.assertFalse(self.dest.exists())
 
     def test_two_storage_extents(self):
