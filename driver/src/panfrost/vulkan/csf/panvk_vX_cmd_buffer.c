@@ -2145,7 +2145,8 @@ g2_quiet_need(const __typeof__(((struct panvk_cmd_buffer *)0)->state.g2_quiet) *
    if (x == i || point <= 0 || q->waited[i][x] >= point)
       return;
    /* Nor through a third subqueue, or the pair is not really gone (2.69 §132). */
-   if (debug_get_option_g2_barrier_skip_pairs() & BITFIELD_BIT(i * 3 + x))
+   if (panvk_g2_live(PANVK_G2_LIVE_SKIP_PAIRS, debug_get_option_g2_barrier_skip_pairs()) &
+       BITFIELD_BIT(i * 3 + x))
       return;
    /* It signals now and i waits for that newer point anyway. */
    if (deps->dst[i].wait_subqueue_mask & BITFIELD_BIT(x))
@@ -3134,7 +3135,8 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
    }
 
    const unsigned skip = debug_get_option_g2_barrier_skip();
-   unsigned skip_pairs = debug_get_option_g2_barrier_skip_pairs();
+   unsigned skip_pairs =
+      panvk_g2_live(PANVK_G2_LIVE_SKIP_PAIRS, debug_get_option_g2_barrier_skip_pairs());
    const unsigned skip_ng = debug_get_option_g2_skip_noglobal();
    if ((skip_ng & 1) && !cmdbuf->state.g2_lazy.fs_global_after)
       skip_pairs |= BITFIELD_BIT(PANVK_SUBQUEUE_VERTEX_TILER * 3 + PANVK_SUBQUEUE_FRAGMENT);

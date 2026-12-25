@@ -74,11 +74,12 @@ DEBUG_GET_ONCE_BOOL_OPTION(g2_shared_sb, "PANVK_G2_SHARED_SB", true)
  * themselves. Bit 2: a subqueue that does not signal does not load its sync object address
  * either. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_pass_nosig, "PANVK_G2_PASS_NOSIG", 3)
-/* PANVK_G2_ZS_EXP (debug.mesa.panvk.g2.zs.exp), experiment, default off. A fragment shader that
+/* PANVK_G2_ZS_EXP (debug.mesa.panvk.g2.zs.exp), default 0. A fragment shader that
  * writes depth forces late depth/stencil kill. Bit 0: keep the early kill (on the rasterized
  * depth; the update stays late) when the declared depth layout makes it exact: unchanged, or
  * greater with a less/less-equal test, or less with a greater/greater-equal test, depth test on,
- * stencil test and depth bias off. Bit 1: keep it for every such shader (wrong results possible,
+ * depth bias off, one sample, no occlusion query, and a stencil test that changes nothing when
+ * it or the depth test fails. Bit 1: keep it for every such shader (wrong results possible,
  * for measuring only). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_zs_exp, "PANVK_G2_ZS_EXP", 0)
 /* PANVK_G2_FRAG_SKIP (debug.mesa.panvk.g2.frag.skip), measuring only, default off: W * 10000 + H.
@@ -1950,6 +1951,10 @@ prepare_vp(struct panvk_cmd_buffer *cmdbuf)
          /* Make sure we don't end up with a max < min when width/height is 0 */
          maxx = maxx > minx ? maxx - 1 : maxx;
          maxy = maxy > miny ? maxy - 1 : maxy;
+
+         const int64_t reach = panvk_g2_live(PANVK_G2_LIVE_SCISSOR, INT32_MAX);
+         maxx = MIN2(maxx, minx + reach);
+         maxy = MIN2(maxy, miny + reach);
 
          /* Clamp scissor to valid range */
          cfg.scissor_minimum_x = CLAMP(minx, 0, UINT16_MAX);
@@ -4163,12 +4168,22 @@ build_dcd_flags(struct panvk_cmd_buffer *cmdbuf,
              !fs->info.writes_global &&
              zs_read == PAN_EARLYZS_ZS_TILEBUF_NOT_READ &&
              !fs->info.fs.early_fragment_tests) {
-            const unsigned zs_exp = debug_get_option_g2_zs_exp();
+            const unsigned zs_exp =
+               panvk_g2_live(PANVK_G2_LIVE_ZS_EXP, debug_get_option_g2_zs_exp());
             const struct vk_depth_stencil_state *ds = &dyns->ds;
             const VkCompareOp cmp = ds->depth.compare_op;
             bool exact = false;
-            if (ds->depth.test_enable && !ds->stencil.test_enable &&
-                !rs->depth_bias.enable) {
+            /* A fragment killed early must leave the stencil buffer alone, and samples other
+             * than the pixel centre have a depth of their own. */
+            const bool st_keep =
+               !ds->stencil.test_enable || !has_stencil_att(cmdbuf) ||
+               (ds->stencil.front.op.fail == VK_STENCIL_OP_KEEP &&
+                ds->stencil.front.op.depth_fail == VK_STENCIL_OP_KEEP &&
+                ds->stencil.back.op.fail == VK_STENCIL_OP_KEEP &&
+                ds->stencil.back.op.depth_fail == VK_STENCIL_OP_KEEP);
+            if (ds->depth.test_enable && st_keep && !rs->depth_bias.enable &&
+                occlusion_mode == MALI_OCCLUSION_MODE_DISABLED &&
+                dyns->ms.rasterization_samples <= 1) {
                switch (fs->info.fs.depth_layout) {
                case FRAG_DEPTH_LAYOUT_UNCHANGED:
                   exact = true;

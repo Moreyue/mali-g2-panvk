@@ -94,6 +94,7 @@ panvk_debug_init_once(void)
 {
    panvk_g2_setenv_init();
    panvk_g2_diagnostics = debug_get_bool_option("PANVK_G2_DIAGNOSTICS", false);
+   panvk_g2_live_init();
    if (!panvk_g2_diagnostics)
       return;
 

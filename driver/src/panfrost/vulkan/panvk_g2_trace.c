@@ -10,6 +10,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -26,6 +27,29 @@ static atomic_size_t trace_file_bytes[2];
 static long long trace_start_s;
 static long long trace_after_s;
 bool panvk_g2_diagnostics;
+const volatile int32_t *panvk_g2_live_map;
+
+void
+panvk_g2_live_init(void)
+{
+   const char *path = debug_get_option("PANVK_G2_LIVE", NULL);
+   int32_t unset[PANVK_G2_LIVE_COUNT];
+
+   if (!path || !path[0] || panvk_g2_live_map)
+      return;
+   const int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+   if (fd < 0)
+      return;
+   struct stat st;
+   memset(unset, 0xff, sizeof(unset));
+   if (!fstat(fd, &st) && S_ISREG(st.st_mode) &&
+       (st.st_size >= (off_t)sizeof(unset) || pwrite(fd, unset, sizeof(unset), 0) == sizeof(unset))) {
+      void *map = mmap(NULL, sizeof(unset), PROT_READ, MAP_SHARED, fd, 0);
+      if (map != MAP_FAILED)
+         panvk_g2_live_map = map;
+   }
+   close(fd);
+}
 
 DEBUG_GET_ONCE_NUM_OPTION(g2_fsreq, "PANVK_G2_FSREQ", 0)
 

@@ -2,8 +2,32 @@
 #define PANVK_G2_TRACE_H
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 extern bool panvk_g2_diagnostics;
+
+/* PANVK_G2_LIVE=<file>, for measuring only: 64 numbers that stand in for settings while the
+ * program runs, so both sides of a comparison see the same picture. A file that does not exist
+ * is made, and -1 everywhere leaves the settings as they are. */
+enum panvk_g2_live_slot {
+   PANVK_G2_LIVE_ZS_EXP,
+   PANVK_G2_LIVE_SKIP_PAIRS,
+   /* draws only reach this many pixels each way: what is left is not pixel work */
+   PANVK_G2_LIVE_SCISSOR,
+   PANVK_G2_LIVE_COUNT = 64,
+};
+extern const volatile int32_t *panvk_g2_live_map;
+void panvk_g2_live_init(void);
+
+static inline int64_t
+panvk_g2_live(enum panvk_g2_live_slot slot, int64_t value)
+{
+   const volatile int32_t *map = panvk_g2_live_map;
+   const int32_t live = __builtin_expect(map != NULL, 0) ? map[slot] : -1;
+
+   return live == -1 ? value : live;
+}
 
 /* Command recording counts, only kept with diagnostics on and printed with submitstat. */
 enum panvk_g2_rec_stat {
