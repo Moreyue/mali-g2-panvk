@@ -57,6 +57,8 @@
  *   FSRUN_PASSES=n            render passes or ordered compute dispatches per submission
  *   FSRUN_DRAWS=n             full-screen draws per render pass (default 1): overdraw with the
  *                             same shader and state
+ *   FSRUN_RECORD=1            time each graphics draw loop and stop before submitting the draws
+ *   FSRUN_RECORD_KHZ=path     sample a CPU frequency file before and after each timed loop
  *   FSRUN_DEPTH=1             add a D32 depth attachment (cleared to 1.0), depth test
  *                             LESS_OR_EQUAL with depth write, so every draw of a pass passes
  *   FSRUN_DSCLEAR=1|2         with FSRUN_DEPTH: the colour targets are cleared to zero, the draws
@@ -88,6 +90,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "ird_spv.h"
 
@@ -337,6 +340,18 @@ struct binding {
    uint32_t size; /* buffers */
    uint32_t dim, arrayed, depth; /* images: SPIR-V Dim (1 2D, 3 Cube), Arrayed, Depth */
 };
+
+static unsigned
+read_khz(FILE *file)
+{
+   char buf[32];
+   ssize_t n = pread(fileno(file), buf, sizeof(buf) - 1, 0);
+   if (n < 0) { perror("FSRUN_RECORD_KHZ"); exit(1); }
+   buf[n] = 0;
+   unsigned khz = strtoul(buf, NULL, 10);
+   if (!khz) { fprintf(stderr, "Invalid CPU frequency\n"); exit(1); }
+   return khz;
+}
 
 int
 main(int argc, char **argv)
@@ -688,6 +703,16 @@ main(int argc, char **argv)
    }
    const int with_depth = getenv("FSRUN_DEPTH") != NULL && !compute;
    const uint32_t draws = getenv("FSRUN_DRAWS") ? strtoul(getenv("FSRUN_DRAWS"), NULL, 10) : 1;
+   const int record = getenv("FSRUN_RECORD") && atoi(getenv("FSRUN_RECORD"));
+   if (record && compute) {
+      fprintf(stderr, "FSRUN_RECORD requires a graphics pipeline\n");
+      return 1;
+   }
+   FILE *khz = NULL;
+   if (record && getenv("FSRUN_RECORD_KHZ")) {
+      khz = fopen(getenv("FSRUN_RECORD_KHZ"), "r");
+      if (!khz) { perror("FSRUN_RECORD_KHZ"); return 1; }
+   }
    const uint32_t dsclear = with_depth && getenv("FSRUN_DSCLEAR") ? strtoul(getenv("FSRUN_DSCLEAR"), NULL, 10) : 0;
    VkAttachmentDescription att_all[MAX_RT + 1];
    VkImageView view_all[MAX_RT + 1];
@@ -1099,8 +1124,25 @@ main(int argc, char **argv)
          vkCmdClearAttachments(cmds[1], 1, &c_att, 1, &c_rect);
       if (dsclear == 1)
          vkCmdClearAttachments(cmds[1], 1, &ds_att, 1, &ds_rect);
+      struct timespec before, after;
+      const unsigned start_khz = khz ? read_khz(khz) : 0;
+      if (record && clock_gettime(CLOCK_THREAD_CPUTIME_ID, &before)) {
+         perror("clock_gettime");
+         return 1;
+      }
       for (uint32_t d = 0; d < (draws ? draws : 1); d++)
          vkCmdDraw(cmds[1], 3, 1, 0, 0);
+      if (record) {
+         if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &after)) {
+            perror("clock_gettime");
+            return 1;
+         }
+         const unsigned end_khz = khz ? read_khz(khz) : 0;
+         printf("FSRUN_RECORD pass=%u draws=%u thread_ns=%lld start_khz=%u end_khz=%u\n",
+                p, draws ? draws : 1,
+                (after.tv_sec - before.tv_sec) * 1000000000LL + after.tv_nsec - before.tv_nsec,
+                start_khz, end_khz);
+      }
       if (dsclear == 2)
          vkCmdClearAttachments(cmds[1], 1, &ds_att, 1, &ds_rect);
       if (cclear == 3)
@@ -1108,6 +1150,10 @@ main(int argc, char **argv)
       vkCmdEndRenderPass(cmds[1]);
    }
    CHECK(vkEndCommandBuffer(cmds[1]));
+   if (khz)
+      fclose(khz);
+   if (record)
+      return 0;
 
    const VkDeviceSize rt_bytes = out_image ? (VkDeviceSize)out_w * out_h * bytes_per_texel(out_format)
                                            : out_ssbo_bytes;

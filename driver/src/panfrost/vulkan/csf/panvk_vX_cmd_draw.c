@@ -123,6 +123,7 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_hsr_discard, "PANVK_G2_HSR_DISCARD", 0)
  * bit 1: a draw whose kill is WEAK_EARLY (depth / stencil tests always pass) uses FORCE_EARLY.
  * Bits 2 and 3 are the colour preload draw, in panvk_vX_cmd_frame_shaders.c. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_pk, "PANVK_G2_PK", 0)
+#if PAN_ARCH == 15
 /* PANVK_G2_SKIP_FS / PANVK_G2_SKIP_FS2 (debug.mesa.panvk.g2.skip.fs, .fs2), measurement only,
  * default 0: draws whose fragment shader binary has this size in bytes are dropped. The picture
  * is wrong; the point is to see how much of a frame's GPU time one shader accounts for. */
@@ -133,6 +134,7 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_skip_fs2, "PANVK_G2_SKIP_FS2", 0)
  * PANVK_G2_DUMP_BIN print it (_mesa_hash_data of the code, e.g. 0xd0e6c756). */
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_fs_hash, "PANVK_G2_SKIP_FS_HASH", 0)
 DEBUG_GET_ONCE_NUM_OPTION(g2_skip_fs_hash2, "PANVK_G2_SKIP_FS_HASH2", 0)
+#endif
 /* PANVK_G2_ZS_NODISCARD_HASH (debug.mesa.panvk.g2.zs.nodiscard.hash), measurement only,
  * default 0: for draws whose fragment binary has this hash (as PANVK_G2_SKIP_FS_HASH), the
  * DCD early-ZS state is computed as if the shader could not discard: ZS update early when the
@@ -6678,6 +6680,25 @@ g2_pm_heap_bytes(const struct panvk_shader_variant *vs, bool has_fs,
 
 #include "panvk_poly_draw.h"
 
+#if PAN_ARCH == 15
+static bool
+g2_draw_probes_enabled(void)
+{
+   static int enabled = -1;
+   int v = p_atomic_read_relaxed(&enabled);
+
+   if (unlikely(v < 0)) {
+      v = debug_get_option_g2_spin_draw_ns() > 0 ||
+          debug_get_option_g2_skip_vs_hash() || debug_get_option_g2_skip_vs_hash2() ||
+          debug_get_option_g2_skip_class() || debug_get_option_g2_skip_vary() ||
+          debug_get_option_g2_skip_fs() || debug_get_option_g2_skip_fs2() ||
+          debug_get_option_g2_skip_fs_hash() || debug_get_option_g2_skip_fs_hash2();
+      p_atomic_set(&enabled, v);
+   }
+   return v;
+}
+#endif
+
 static void
 panvk_cmd_draw_one(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
 {
@@ -6691,13 +6712,15 @@ panvk_cmd_draw_one(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
 
 
 #if PAN_ARCH == 15
-   if (unlikely(debug_get_option_g2_spin_draw_ns() > 0)) {
-      const int64_t end = os_time_get_nano() + debug_get_option_g2_spin_draw_ns();
+   const bool probes = g2_draw_probes_enabled();
+   if (unlikely(probes)) {
+      if (debug_get_option_g2_spin_draw_ns() > 0) {
+         const int64_t end = os_time_get_nano() + debug_get_option_g2_spin_draw_ns();
 
-      while (os_time_get_nano() < end)
-         ;
-   }
-   {
+         while (os_time_get_nano() < end)
+            ;
+      }
+
       const uint32_t ha = debug_get_option_g2_skip_vs_hash();
       const uint32_t hb = debug_get_option_g2_skip_vs_hash2();
 
@@ -6725,7 +6748,7 @@ panvk_cmd_draw_one(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
    }
 
 #if PAN_ARCH == 15
-   {
+   if (unlikely(probes)) {
       const uint32_t mask = debug_get_option_g2_skip_class();
 
       if (mask) {
@@ -6744,16 +6767,13 @@ panvk_cmd_draw_one(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
       if (vary && vs->info.varyings.formats.generic_size_B >= vary &&
           panvk_shader_only_variant(get_fs(cmdbuf)))
          return;
-   }
-#endif
 
-   {
       const uint32_t skip_a = debug_get_option_g2_skip_fs();
       const uint32_t skip_b = debug_get_option_g2_skip_fs2();
       const uint32_t skip_ha = debug_get_option_g2_skip_fs_hash();
       const uint32_t skip_hb = debug_get_option_g2_skip_fs_hash2();
 
-      if (PAN_ARCH == 15 && (skip_a || skip_b || skip_ha || skip_hb)) {
+      if (skip_a || skip_b || skip_ha || skip_hb) {
          const struct panvk_shader_variant *skip_fs =
             panvk_shader_only_variant(get_fs(cmdbuf));
 
@@ -6774,7 +6794,6 @@ panvk_cmd_draw_one(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
       }
    }
 
-#if PAN_ARCH == 15
    {
       const struct panvk_shader *fs = get_fs(cmdbuf);
       const uint64_t bytes = g2_pm_heap_bytes(vs, fs != NULL, &draw);
