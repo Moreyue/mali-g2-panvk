@@ -300,18 +300,20 @@ DroidDeck 0.9.0 中，Tiny Glade Demo 若显示 `PrimaryUnsupported`，在 3408�
 
    脚本检查窗口配对与先后、计数器时间连续性和覆盖范围、同用例输出哈希。按用例和档位汇总，`submit_us` 为各进程提交加等待中位数的中位数，`per_dispatch` 先将窗口内各项原始计数之和除以 `frames × passes`，再跨进程取中位数。先回传摘要，原始日志和计数器文件留作复算。
 
+   `per_dispatch` 还列出乘加和转换指令计数（`EXEC_INSTR_FMA`、`EXEC_INSTR_CVT`）、指令缓存供给不足（`EXEC_STARVE_ICACHE`）和访存消息等待（`EXEC_MSG_STALLED_LSC`）。这些计数用于对照同一负载，不能直接换算成毫秒。
+
    加 `--paired-baseline 0` 时，同一用例按时间顺序每两次配成一对，基线和实验档可正反交替，不同用例可选不同实验档。只在计数器尾部未覆盖时剔除整对，仍核对输出哈希、采样连续性及同用例的 `frames`、`passes`。`pairs` 列出剔除对数 `dropped_pairs`、逐对提交加等待差 `delta_us`（实验档减基线）及差值的中位数 `median_delta_us`。
 
 3. **把计算派发与离线编译结果对上。** 从抓帧的 `vkCreateDevice` 调用查 `VkDeviceCreateInfo.pEnabledFeatures.robustBufferAccess`，或沿 `pNext` 查 `VkPhysicalDeviceFeatures2.features.robustBufferAccess`。按实际启用值设置 [vulkan_csbench](../vulkan_csbench.c) 的 `CSB_ROBUST`。Tiny Glade 为 1。用 `CSB_STATS=1` 通过 `VK_KHR_pipeline_executable_properties` 读取最终管线统计。这两个选项默认都关。
 
-   在 WSL 中将 `LIB`、`CSBENCH` 和 `SPV_DIR` 分别设为 Linux arm64 驱动库、同架构的 `vulkan_csbench` 和计算着色器目录的绝对路径。下面对照 2.72 §26 的首末两组。每个进程把标准输出和错误合并到独立的 `*.txt`，两组各用一个新目录。基线的开关要能复现采集时的机器码。
+   在 WSL 中将 `LIB`、`CSBENCH` 和 `SPV_DIR` 分别设为 Linux arm64 驱动库、同架构的 `vulkan_csbench` 和计算着色器目录的绝对路径。下面对照 2.72 §26 的首末两组。每个进程把标准输出和错误合并到独立的 `*.txt`，两组各用一个新目录。基线的开关要能复现采集时的机器码。exp477b 起 Linux 版默认按使用次数选择 v15 计算着色器的 FAU 常量。复测旧版时固定 `PAN_G2_BDA_PUSH=5`。单独测位 7 时对照 5 和 133，保持 `PAN_G2_ISEL` 位 11 关闭，否则两档都会按次数选择（2.72 §72）。
 
    ```sh
    mkdir before_dir after_dir
    export CSB_R=0 CSB_STATS=1 CSB_ROBUST=1 MESA_SHADER_CACHE_DISABLE=true PANVK_G2_MARK=1
-   PAN_G2_ISEL=3899647 PAN_G2_SPILL=1 PAN_G2_LATENCY=96 \
+   PAN_G2_BDA_PUSH=5 PAN_G2_ISEL=3899647 PAN_G2_SPILL=1 PAN_G2_LATENCY=96 \
        sh tools/fakekbase/run.sh "$LIB" "$CSBENCH" "$LIB" "$SPV_DIR"/*.spv >before_dir/part1.txt 2>&1
-   PAN_G2_ISEL=62619903 PAN_G2_SPILL=3 PAN_G2_LATENCY=224 \
+   PAN_G2_BDA_PUSH=5 PAN_G2_ISEL=62619903 PAN_G2_SPILL=3 PAN_G2_LATENCY=224 \
        sh tools/fakekbase/run.sh "$LIB" "$CSBENCH" "$LIB" "$SPV_DIR"/*.spv >after_dir/part1.txt 2>&1
    python tools/analysis/csbench_window.py events.log.gz before_dir after_dir
    ```
@@ -452,7 +454,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
 ```
 
-**共享数组转置（2.72 §70）。** 上面的主机检查含 [8 个 NIR 正反例](../analysis/check_wls_transpose.c)。另用 [wls_transpose.comp](../fixtures/wls_transpose.comp) 交叉测试 `LENGTH` 3/9 和 `CROSS_LANE` 0/1。每个模块分别以 `PAN_G2_BDA_PUSH` 5/69 运行，逐字节比较完整输出和 llvmpipe 参考。只有 `CROSS_LANE=0` 允许转置。下例为 9 个元素的私有行。
+**共享数组转置（2.72 §70）。** 上面的主机检查含 [8 个 NIR 正反例](../analysis/check_wls_transpose.c)。另用 [wls_transpose.comp](../fixtures/wls_transpose.comp) 交叉测试 `LENGTH` 3/9 和 `CROSS_LANE` 0/1。复现 §70 时，每个模块用 `PAN_G2_BDA_PUSH` 5/69 各跑一次，逐字节比较完整输出和 llvmpipe 参考。保留 exp477b 起的 Linux 默认位 7 时，循环和 `cmp` 中的两档改为 133/197。只有 `CROSS_LANE=0` 允许转置。下例为 9 个元素的私有行。
 
 ```sh
 glslangValidator -V -DLENGTH=9 -DCROSS_LANE=0 tools/fixtures/wls_transpose.comp -o wls.spv
