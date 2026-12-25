@@ -1,0 +1,39 @@
+"""Check vulkan_csrun dumps for spill_pressure.comp compiled as <WORDS>.spv.
+
+Example: python tools/analysis/spill_pressure.py --groups 8 dump/72.spv.out
+"""
+import argparse
+from pathlib import Path
+import struct
+
+
+def check(path, groups):
+    words = int(path.name.removesuffix(".spv.out"))
+    count = groups * 32
+    if not 0 < count * words <= 1024**2:
+        raise ValueError("Input must fit in the 4 MiB csrun buffer")
+    with path.open("rb") as data:
+        inputs = struct.unpack(f"<{count * words}I", data.read(count * words * 4))
+        data.seek(4 * 1024**2)
+        outputs = struct.unpack(f"<{count}I", data.read(count * 4))
+    for lane, result in enumerate(outputs):
+        taps = []
+        state = lane
+        for i in range(words):
+            x = inputs[lane * words + i]
+            state = (((state + x) ^ (i * 1777)) * (i + 11)) & 0xffffffff
+            taps.append(state)
+        for x in taps:
+            state = ((state ^ x) * 2654435769) & 0xffffffff
+        if result != state:
+            raise ValueError(f"{path} lane {lane}: got {result:#x}, expected {state:#x}")
+    return count
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--groups", type=int, required=True)
+    parser.add_argument("dumps", type=Path, nargs="+")
+    args = parser.parse_args()
+    total = sum(check(path, args.groups) for path in args.dumps)
+    print(f"{len(args.dumps)} shaders, {total} outputs OK")

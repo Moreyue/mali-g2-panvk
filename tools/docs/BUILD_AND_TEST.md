@@ -216,6 +216,24 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 ## 离线分析
 
+### 计算着色器的寄存器压力
+
+用 [spill_pressure.comp](../shaders/spill_pressure.comp) 跨工作组屏障保留一组中间值。必须展开循环，未展开时主要测到动态数组寻址。以下示例用主机 Vulkan 库建立参考值，`CSRUN` 指向编好的 [vulkan_csrun](../vulkan_csrun.c)，`DRIVER` 指向 ICD 的共享库。
+
+```sh
+out=tools/work/spill-pressure
+mkdir -p "$out/dump"
+for n in 60 62 63 64 65 66 67 68 70 72 73 80 84; do
+    glslangValidator -V --target-env vulkan1.1 -DWORDS="$n" tools/shaders/spill_pressure.comp -o "$out/raw.spv"
+    spirv-opt --target-env=vulkan1.1 -O --loop-unroll -O "$out/raw.spv" -o "$out/$n.spv"
+    spirv-val --target-env vulkan1.1 "$out/$n.spv"
+done
+CSRUN_DUMP="$out/dump" "$CSRUN" "$DRIVER" 8 65536 2 "$out"/[0-9]*.spv
+python tools/analysis/spill_pressure.py --groups 8 "$out"/dump/[0-9]*.spv.out
+```
+
+核对 `differ=0` 和 CPU 对照的输出数。在 Mali 上分别用 `PAN_G2_SPILL=1` 和 `3` 对照。每次用新的输出目录，输入文件保留数字文件名。只做离线编译时，用 `CSB_R=0`、`PAN_G2_RA_STATS=1`、`PAN_G2_SPILL_CHECK=1`、`PAN_G2_FLOW_CHECK=1`、`PANVK_G2_MARK=1`、`MESA_SHADER_CACHE_DISABLE=true` 配合 [vulkan_csbench](../vulkan_csbench.c) 和 [fakekbase](../fakekbase/run.sh)。`RA_RETRY` 记录候选选择，`panvk mark: compiled` 记录最终二进制。shaderdb 可能报告多个候选，最后一条未必被采用。离线编译不验证 GPU 输出。
+
 - 每帧计数器：在仓库根目录跑 `python tools/analysis/perframe.py '<正则>' 标签=tools/work/lor-if104/sgtotk/cN/b1@<fps> ...`。GPU 占比：`tools/analysis/busy.py`。热度加权的指令构成：`tools/analysis/unitsrc.py`、`movsrc.py`（输入是 `PANVK_G2_FS_PROFILE` 加 `DUMP_BIN` 的结果）。
 - LOR 每帧 GPU 周期：`python tools/analysis/lorcpf.py <cnt.json>...`（chain391 计数器模式的结果），`--ratio a.json b.json` 列出每帧变化超过 3% 的计数器（2.70 §3）。改了游戏设置时每帧 tile 数或三角形数可能变，行末标 `TILES!=TRIS` 时两种都不可靠，要用那一轮 `.log` 里游戏自己的 `frame=` 计数核对（2.70 §9）。
 - 主机回放：WSL clone 里 `ninja -C driver/build-host && python3 tools/build_helpers.py`（先把改动同步过去），然后 `tools/build/bin/replay_nir <nir> /root/o.bin`。`BIFROST_MESA_DEBUG=shaderdb` 打统计行（静态计数以它为准），`=shaders` 打 IR 和反汇编；编译器开关用环境变量（`PAN_G2_ISEL=...`）。TOTK 语料在 `tools/work/lor-if104/sgtotk/nir`（155 个片元、2 个顶点），SPIR-V 在 `sgtotk/spv`。`MALI_G2_REPLAY_MEDIUMP=1` 把 32 位浮点 ALU 都改成 16 位，用来查编码。

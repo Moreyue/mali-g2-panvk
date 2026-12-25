@@ -305,10 +305,10 @@ pan_g2_gcm_vn(void)
    return debug_get_option_g2_gcm_vn();
 }
 
-/* PAN_G2_SPILL (debug.mesa.pan.g2.spill), default 1: on v15, a spilled phi has the same stack slot as the
+/* PAN_G2_SPILL (debug.mesa.pan.g2.spill): on v15, a spilled phi has the same stack slot as the
  * sources it does not interfere with, and webs that are never live together share memory
  * (g2_assign_tls_locations()). 0: one slot per spilled value. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_spill, "PAN_G2_SPILL", 1)
+DEBUG_GET_ONCE_NUM_OPTION(g2_spill, "PAN_G2_SPILL", DETECT_OS_ANDROID ? 1 : 3)
 
 unsigned
 pan_g2_spill(void)

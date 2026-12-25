@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <inttypes.h>
 #include "compiler/nir/nir_builder.h"
 #include "panfrost/compiler/pan_compiler.h"
 #include "util/u_debug.h"
@@ -5365,7 +5366,8 @@ static bi_context *
 g2_try_slack(bi_context *ctx, nir_shader *nir, const struct pan_compile_inputs *inputs,
              struct util_dynarray *binary, struct pan_shader_info *info,
              struct pan_stats *stats, enum bi_idvs_mode idvs, unsigned offset,
-             const struct pan_shader_info *info_before, unsigned slack, unsigned cap)
+             const struct pan_shader_info *info_before, unsigned slack, unsigned cap,
+             bool reduce)
 {
    const size_t size = ctx->g2_lcra_gave_up ? 0 : binary->size - offset;
    void *first = size ? malloc(size) : NULL;
@@ -5379,12 +5381,34 @@ g2_try_slack(bi_context *ctx, nir_shader *nir, const struct pan_compile_inputs *
 
    *info = *info_before;
    binary->size = offset;
+   unsigned mode = ctx->g2_lat_off;
+   if (reduce) {
+      mode |= ctx->g2_sched_mode;
+      if (ctx->g2_lat_used)
+         mode |= G2_LAT_SHADER | (ctx->g2_latency & 0xff00);
+   }
    bi_context *other =
-      bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, ctx->g2_lat_off, slack,
-                             cap, 0);
+      bi_compile_variant_nir(nir, inputs, binary, info, stats, idvs, mode, slack, cap, 0);
 
-   if (ctx->g2_lcra_gave_up ||
-       (!other->g2_lcra_gave_up && other->spills + other->fills < ctx->spills + ctx->fills)) {
+   bool keep = ctx->g2_lcra_gave_up ||
+               (!other->g2_lcra_gave_up &&
+                other->spills + other->fills < ctx->spills + ctx->fills);
+   if (reduce) {
+      assert(!ctx->g2_lcra_gave_up && idvs != BI_IDVS_VARYING);
+      keep = keep && other->spill_cost < ctx->spill_cost &&
+             other->spills <= ctx->spills && other->fills <= ctx->fills &&
+             other->info.work_reg_count <= ctx->info.work_reg_count &&
+             other->info.tls_size <= ctx->info.tls_size &&
+             stats->valhall.instrs <= info_first.stats.valhall.instrs &&
+             binary->size - offset <= size;
+      if (getenv("PAN_G2_RA_STATS"))
+         fprintf(stderr, "RA_RETRY keep=%u gave_up=%u spills=%u:%u cost=%" PRIu64
+                         " step=%u tls=%u\n", keep, other->g2_lcra_gave_up,
+                 ctx->spills, ctx->fills, (uint64_t)ctx->spill_cost,
+                 ctx->info.work_reg_count, ctx->info.tls_size);
+   }
+
+   if (keep) {
       ralloc_free(ctx);
       ctx = other;
    } else {
@@ -5457,12 +5481,12 @@ bi_compile_variant_gcm(nir_shader *nir, nir_shader *gcm_nir,
    if (ctx->g2_lcra_gave_up && ctx->arch >= 15 && pan_g2_spill()) {
       for (unsigned more = 4; more <= 28; more += 4) {
          ctx = g2_try_slack(ctx, nir, inputs, binary, info, stats, idvs, offset, &info_before,
-                            slack + more, 4);
+                            slack + more, 4, false);
          if (!ctx->g2_lcra_gave_up && ctx->g2_lcra_iters <= 1)
             break;
       }
       ctx = g2_try_slack(ctx, nir, inputs, binary, info, stats, idvs, offset, &info_before, 0,
-                         24);
+                         24, false);
    }
    if (ctx->g2_lcra_gave_up) {
       const unsigned lat_off = ctx->g2_lat_off;
@@ -5651,6 +5675,13 @@ bi_compile_variant_gcm(nir_shader *nir, nir_shader *gcm_nir,
          free(first);
       }
    }
+
+   if (ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE &&
+       ctx->g2_ssa_slack && ctx->g2_demand > BI_MAX_REGS &&
+       ctx->g2_lcra_iters <= 1 && ctx->spills && ctx->fills &&
+       (pan_g2_spill() & 2))
+      ctx = g2_try_slack(ctx, nir, inputs, binary, info, stats, idvs, offset, &info_before,
+                         0, 1, true);
 
    /* A register is preloaded <==> it is live before the first block */
    bi_block *first_block = list_first_entry(&ctx->blocks, bi_block, link);

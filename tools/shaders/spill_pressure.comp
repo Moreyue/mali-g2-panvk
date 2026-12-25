@@ -1,0 +1,24 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#ifndef WORDS
+#define WORDS 72
+#endif
+layout(local_size_x = 32) in;
+layout(set=0, binding=0, std430) coherent volatile buffer Input { uint x[]; };
+layout(set=0, binding=1, std430) writeonly buffer Output { uint y[]; };
+void main()
+{
+   uint id = gl_GlobalInvocationID.x;
+   uint taps[WORDS];
+   uint state = id;
+   [[unroll]] for (uint i = 0; i < WORDS; ++i) {
+      state = ((state + x[id * WORDS + i]) ^ (i * 1777u)) * (i + 11u);
+      taps[i] = state;
+   }
+   memoryBarrierBuffer();
+   barrier();
+   uint acc = state;
+   [[unroll]] for (uint i = 0; i < WORDS; ++i)
+      acc = (acc ^ taps[i]) * 2654435769u;
+   y[id] = acc;
+}
