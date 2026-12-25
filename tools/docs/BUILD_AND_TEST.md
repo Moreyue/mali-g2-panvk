@@ -75,6 +75,8 @@ sh tools/wsl-build.sh <标签> --droiddeck
 
    [frame_capture.py](../analysis/frame_capture.py) 适用于本项目已具备切换 UID 能力的 adbd。只在应用 UID 下写槽 5、运行 `counter_timeline` 和 DroidDeck 的 glibc Python，采样后恢复原槽值。可选截图由 shell UID 在采样后写入 Resilio 的 `shots/`。文件走 Resilio，ADB 只发命令和读取元数据、摘要。平板解析时只依赖 Python 标准库，电脑保存 `meta.json` 和 `summary.json`。摘要包括各阶段时间中位数、计算着色器按区间平均的前八名、计数器总量和缺失检查。按 `top_compute_mean_ms` 查看着色器时间戳跨度的并集，按 `top_solo_mean_ms` 查看只有一次计算派发且没有其他已记录作业重叠的时长。后者先在整个窗口排除重叠，再按主机区间和着色器归类，连同一着色器的并行派发也排除。两者都可能包含等待。若有记录缺失，独占时长可能偏高。计数器总量覆盖整个采样窗口，不能直接除以完整区间数。
 
+   `top_compute_details` 列出计算跨度前 8 名。每个着色器的 `shapes` 按派发次数保留最常见的 3 种组合，包括组内尺寸 `local`、从寄存器读回的工作组数 `grid`、是否间接派发和是否预编译。用 `shape_variants` 查看组合总数。按相邻 present 区间统计该着色器跨度并集的中位数、P95 和最大值。区间缺少任一计算时间戳时从时长统计中排除，记录完整但未派发该着色器时计 0。先核对 `timed_intervals` 和 `excluded_intervals`。P95 取升序第 ⌈0.95 × N⌉ 项，有效区间少于 20 个时等于最大值。
+
    `profile` 把计算、片元、tiling 的时间戳覆盖情况与同一时刻的硬件活动计数对照。要求 1 GHz 时间戳，计算和至少一项图形活动的相关系数都达到 0.7。缺记录或时钟不匹配时查看 `skipped`。只统计完整落在一次计算派发内的计数器样本，两端各留 25 微秒且期间没有其他已记录作业，一个着色器至少 8 个样本。按累计采样时长最多列出 8 个。`ms` 是采样时长，`lsc_per_kcycle` 和 `tex_per_kcycle` 分别是每千个 EXEC_CORE_ACTIVE 周期的 EXEC_MSG_STALLED_LSC 和 EXEC_MSG_STALLED_TEX 计数，不能当百分比。`ext_GBps` 按每个外存读写 beat 32 字节估算，包含其他 GPU 活动。主机用 `python tools/analysis/frame_capture.py read events.log --counters counters.bin` 复查，两个文件均可用 gzip 压缩。
 
    保留平板上的原始 trace 和 `meta.json` 所列的计数器文件。断线后用 `report` 重新解析同一段，工具按已记录的起止字节读取，允许日志继续增长。加 `--archive` 才将压缩包写入 `shots/`，取回后比对 `archive_sha256`。包内含逐帧的 `frames.json`、`events.log`、`counters.bin`、摘要和元数据。可用 `python tools/analysis/frame_capture.py read events.log` 离线查看。确认不再复用之后可清理对应的临时计数器和压缩包。
