@@ -194,7 +194,7 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
      --dump-resources-dir "$PWD/dr" "$CAPTURE"
    ```
 
-   用 [gfxr_fsrun.py](../analysis/gfxr_fsrun.py) 从 `dr/*_dr.json` 生成独立的输入目录。脚本支持直接二维派发、UBO、只读取 mip 0 的二维采样图和一张或多张独立存储图。采样图和 UBO 取派发前的 `file`，UBO 已经切片。每张存储图从 `beforeFile` 初始化，第一张的派发后内容保存为 `reference.bin`，其余按集合与绑定编号保存为 `reference-s<S>b<N>.bin`。另行核对 SPIR-V 的视图映射、常量和设备地址，脚本不会重建它们。不能用帧初快照直接替代派发前输入。
+   用 [gfxr_fsrun.py](../analysis/gfxr_fsrun.py) 从 `dr/*_dr.json` 生成独立的输入目录。脚本支持二维直接派发、已解析工作组数的间接派发、UBO、只读 SSBO、只读取 mip 0 的二维采样图和一张或多张独立存储图。间接网格用直接派发重放，无法测量原间接指令时序。采样图和 UBO 取派发前的 `file`，UBO 已经切片。每张存储图从 `beforeFile` 初始化，第一张的派发后内容保存为 `reference.bin`，其余按集合与绑定编号保存为 `reference-s<S>b<N>.bin`。另行核对 SPIR-V 的视图映射、常量和设备地址，脚本不会重建它们。不能用帧初快照直接替代派发前输入。
 
    将 `REPO`、`FSRUN`、`SPV` 分别设为仓库、主机 [vulkan_fsrun](../vulkan_fsrun.c) 和原始模块的绝对路径。示例的 `FSRUN_GROUPS` 为 80×46，输出为 1920×368。`FSRUN_TEX_SIZE_s<S>b<N>` 和 `FSRUN_TEX_FILE_s<S>b<N>` 指定单张图的尺寸和紧排 mip 0 原始数据。按捕获启用 `robustBufferAccess`，独立的 `FSRUN_ROBUST_IMAGE` 默认关闭。
 
@@ -213,6 +213,11 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
    FSRUN_OUTPUT=s0b15 FSRUN_DUMP=second "$FSRUN" /usr/lib/x86_64-linux-gnu/libvulkan_lvp.so "$SPV" "$TARGET_W" "$TARGET_H" 1
    cmp second reference-s0b15.bin
    ```
+
+   **景深和 TAA 分开导出（2.72 §58）。** 保留提交 197402、命令缓冲 192919，每次只在 `Dispatch` 数组填一个索引，分别运行 `--dump-resources` 到独立空目录，再分别生成输入。合并导出时 TAA 的 `s0b9` 曾误用景深的缓冲区切片。脚本拒绝跨派发共用的缓冲区文件和执行前后内容不同的 SSBO。`FSRUN_SSBO_s<S>b<N>` 指定初始数据，描述符范围为文件长度。按捕获核对独立采样器，非比较采样器可用 `FSRUN_NEAREST_s<S>b<N>=1` 选择最近邻。
+
+   - 景深 `197058` 用 `_dof_fullres.cs.hlsl_cs_main_6f1dd5dd8a66e104.spv`。核对 `s0b9` 偏移 137264、长度 64 字节。加载 `env.sh` 后再执行 `export FSRUN_NEAREST_s0b2=1`。网格 1220×1，回读 `s0b15`。
+   - TAA `197075` 用 `_taa.cs.hlsl_cs_main_0.spv`。核对 `s0b9` 偏移 137328、长度 60 字节。用独立环境加载 `env.sh`，网格 160×92。默认回读 `s0b13`，另设 `FSRUN_OUTPUT=s0b14` 核对 `reference-s0b14.bin`。
 
    上述比较只验证同一主机软件驱动的单次派发和整帧回放。另行计时时关闭诊断和输出导出，设 `FSRUN_WINDOW=1` 记录提交循环的 `CLOCK_MONOTONIC_RAW` 起止纳秒，排除初始化和读回。按同一时钟下的采样中点筛选计数器，再除以窗口内的派发次数。
 
