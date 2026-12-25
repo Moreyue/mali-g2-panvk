@@ -153,6 +153,8 @@ exp470a 起，预建应用可读写的 `$LIVE`（64 个 int32 全填 −1）。�
 
    [frame_capture.py](../analysis/frame_capture.py) 适用于本项目已具备切换 UID 能力的 adbd。只在应用 UID 下写槽 5、运行 `counter_timeline` 和 DroidDeck 的 glibc Python，采样后恢复原槽值。可选截图由 shell UID 在采样后写入 Resilio 的 `shots/`。文件走 Resilio，ADB 只发命令和读取元数据、摘要。平板解析时只依赖 Python 标准库，电脑保存 `meta.json` 和 `summary.json`。摘要包括各阶段时间中位数、计算着色器按区间平均的前八名、计数器总量和缺失检查。按 `top_compute_mean_ms` 查看着色器时间戳跨度的并集，按 `top_solo_mean_ms` 查看只有一次计算派发且没有其他已记录作业重叠的时长。后者先在整个窗口排除重叠，再按主机区间和着色器归类，连同一着色器的并行派发也排除。两者都可能包含等待。若有记录缺失，独占时长可能偏高。计数器总量覆盖整个采样窗口，不能直接除以完整区间数。
 
+   `stalls_by_sample_activity` 按计算、片元、tiler 活跃计数中哪些非零，把每个样本只归入一种组合，汇总样本数和 TEX、LSC 等待事件。三项都为零时归入 `none`。样本可能覆盖作业交叠或切换，不能把等待归给单个作业。
+
    `top_compute_details` 列出计算跨度前 8 名。每个着色器的 `shapes` 按派发次数保留最常见的 3 种组合，包括组内尺寸 `local`、从寄存器读回的工作组数 `grid`、是否间接派发和是否预编译。用 `shape_variants` 查看组合总数。按相邻 present 区间统计该着色器跨度并集的中位数、P95 和最大值。区间缺少任一计算时间戳时从时长统计中排除，记录完整但未派发该着色器时计 0。先核对 `timed_intervals` 和 `excluded_intervals`。P95 取升序第 ⌈0.95 × N⌉ 项，有效区间少于 20 个时等于最大值。
 
    仅当完整区间内出现 `wls_wait` 事件时，板端和离线摘要才含 `wls_waits`。`intervals` 是含事件的区间数，`count` 是事件总数，`max_per_interval` 是单区间最多次数，`max_active_bytes` 是触发时累计 WLS 申请字节数的最大值。不能据此推算等待时长或常驻内存。
@@ -209,7 +211,7 @@ exp470a 起，预建应用可读写的 `$LIVE`（64 个 int32 全填 −1）。�
      --dump-resources-dir "$PWD/dr" "$CAPTURE"
    ```
 
-   用 [gfxr_fsrun.py](../analysis/gfxr_fsrun.py) 从 `dr/*_dr.json` 生成独立的输入目录。脚本支持二维直接派发、已解析工作组数的间接派发、UBO、只读 SSBO、只读取 mip 0 的二维采样图和一张或多张独立存储图。默认按解析出的网格直接派发。采样图和 UBO 取派发前的 `file`，UBO 已经切片。每张存储图从 `beforeFile` 初始化，第一张的派发后内容保存为 `reference.bin`，其余按集合与绑定编号保存为 `reference-s<S>b<N>.bin`。另行核对 SPIR-V 的视图映射、常量和设备地址，脚本不会重建它们。不能用帧初快照直接替代派发前输入。
+   用 [gfxr_fsrun.py](../analysis/gfxr_fsrun.py) 从 `dr/*_dr.json` 生成独立的输入目录。脚本支持二维直接派发、已解析工作组数的间接派发、UBO、SSBO、只读取 mip 0 的二维采样图和独立存储图。默认按解析出的网格直接派发。采样图和 UBO 取派发前的 `file`，UBO 已经切片。每张存储图从 `beforeFile` 初始化，第一张的派发后内容保存为 `reference.bin`，其余按集合与绑定编号保存为 `reference-s<S>b<N>.bin`。另行核对 SPIR-V 的视图映射、常量和设备地址，脚本不会重建它们。不能用帧初快照直接替代派发前输入。
 
    将 `REPO`、`FSRUN`、`SPV` 分别设为仓库、主机 [vulkan_fsrun](../vulkan_fsrun.c) 和原始模块的绝对路径。示例的 `FSRUN_GROUPS` 为 80×46，输出为 1920×368。`FSRUN_TEX_SIZE_s<S>b<N>` 和 `FSRUN_TEX_FILE_s<S>b<N>` 指定单张图的尺寸和紧排 mip 0 原始数据。按捕获启用 `robustBufferAccess`，独立的 `FSRUN_ROBUST_IMAGE` 默认关闭。
 
@@ -229,7 +231,11 @@ exp470a 起，预建应用可读写的 `$LIVE`（64 个 int32 全填 −1）。�
    cmp second reference-s0b15.bin
    ```
 
-   **景深和 TAA 分开导出（2.72 §58）。** 保留提交 197402、命令缓冲 192919，每次只在 `Dispatch` 数组填一个索引，分别运行 `--dump-resources` 到独立空目录，再分别生成输入。合并导出时 TAA 的 `s0b9` 曾误用景深的缓冲区切片。脚本拒绝跨派发共用的缓冲区文件和执行前后内容不同的 SSBO。`FSRUN_SSBO_s<S>b<N>` 指定初始数据，描述符范围为文件长度。按捕获核对独立采样器，非比较采样器可用 `FSRUN_NEAREST_s<S>b<N>=1` 选择最近邻。
+   **回读 SSBO（2.72 §62）。** 例如 `python3 "$REPO/tools/analysis/gfxr_fsrun.py" dr/*_dr.json 193058 case --buffer-output s0b9`。加载生成的 `env.sh` 后照上例运行。`FSRUN_OUTPUT=s0b9` 选择由文件初始化的 SSBO，派发后参考为 `reference.bin`，另设 `FSRUN_OUTPUT=s0b16` 可核对 `reference-s0b16.bin`。此模式拒绝别名缓冲区和混合存储图输出。若原采样图也带 STORAGE 用途，按绑定补 `FSRUN_TEX_STORAGE_b<N>=1`。
+
+   脚本给前后内容有变化的 SSBO 自动设置重置。若原遮罩全零，换输入后要手动给计数器设 `FSRUN_RESET_s0b9=1`，在相邻提交之间恢复文件内容。`FSRUN_PASSES` 为正整数，默认 1。每批多次计算派发时，相邻派发间有写到读写的屏障，批内不重置。先核对累计写入不会越界，计时时区分每批提交加等待和每次派发计数。
+
+   **景深和 TAA 分开导出（2.72 §58）。** 保留提交 197402、命令缓冲 192919，每次只在 `Dispatch` 数组填一个索引，分别运行 `--dump-resources` 到独立空目录，再分别生成输入。合并导出时 TAA 的 `s0b9` 曾误用景深的缓冲区切片。脚本拒绝跨派发共用的缓冲区文件，默认存储图输出模式还拒绝执行前后内容不同的 SSBO。`FSRUN_SSBO_s<S>b<N>` 指定初始数据，描述符范围为文件长度。按捕获核对独立采样器，非比较采样器可用 `FSRUN_NEAREST_s<S>b<N>=1` 选择最近邻。
 
    - 景深 `197058` 用 `_dof_fullres.cs.hlsl_cs_main_6f1dd5dd8a66e104.spv`。核对 `s0b9` 偏移 137264、长度 64 字节。加载 `env.sh` 后再执行 `export FSRUN_NEAREST_s0b2=1`。网格 1220×1，回读 `s0b15`。要测间接命令，保留 `FSRUN_GROUPS=1220x1` 并加 `FSRUN_INDIRECT=1`。主机将 X、Y、1 写入参数缓冲区，实际发出 `vkCmdDispatchIndirect`。未指定网格时会拒绝运行。此方式不恢复上游 GPU 生成参数的依赖。
    - TAA `197075` 用 `_taa.cs.hlsl_cs_main_0.spv`。核对 `s0b9` 偏移 137328、长度 60 字节。用独立环境加载 `env.sh`，网格 160×92。默认回读 `s0b13`，另设 `FSRUN_OUTPUT=s0b14` 核对 `reference-s0b14.bin`。
