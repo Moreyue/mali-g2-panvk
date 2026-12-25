@@ -30,6 +30,37 @@ def duration(intervals, freq):
     return round(busy * 1000 / freq, 4)
 
 
+def solo_ticks(gpu):
+    """Time with exactly one compute dispatch and no other recorded job.
+
+    Sweep the entire trace, including jobs outside complete host intervals.
+    A timestamp span may include stalls. This is not predicted time saved.
+    """
+    edges = []
+    for kind, records in gpu.items():
+        for idx, ts in records.items():
+            for offset in range(0, len(ts), 2):
+                a, b = ts[offset:offset + 2]
+                if 0 < a < b:
+                    key = (kind, idx, offset)
+                    edges.append((a, True, key))
+                    edges.append((b, False, key))
+    active = set()
+    ticks = collections.Counter()
+    previous = 0
+    for stamp, start, key in sorted(edges):
+        if len(active) == 1 and stamp > previous:
+            kind, idx, _ = next(iter(active))
+            if kind == "pprofcs":
+                ticks[idx] += stamp - previous
+        if start:
+            active.add(key)
+        else:
+            active.remove(key)
+        previous = stamp
+    return ticks
+
+
 def analyze(text, pid=None):
     gpu = {"pprof": {}, "pprofcs": {}}
     shaders = {}
@@ -76,6 +107,7 @@ def analyze(text, pid=None):
     if len(frequencies) > 1 or 0 in frequencies:
         raise ValueError(f"Inconsistent timestamp frequencies {frequencies}")
     freq = next(iter(frequencies), None)
+    solo = solo_ticks(gpu) if freq else {}
     output = []
     slots = {i % 32768: i for i in gpu["pprof"]}
     if len(slots) != len(gpu["pprof"]):
@@ -107,6 +139,12 @@ def analyze(text, pid=None):
                 missing += not found
         combined = [pair for group in intervals.values() for pair in group]
         shader_ms = {key: duration(group, freq) for key, group in by_shader.items()}
+        alone = collections.Counter()
+        if freq:
+            for idx in cs:
+                if idx in shaders:
+                    alone[shaders[idx]] += solo.get(idx, 0)
+        solo_ms = {key: round(ticks * 1000 / freq, 4) for key, ticks in alone.items()}
         output.append(dict(**f, present_ms=round((f["end"]-f["start"])*1000, 3),
                            dispatches=len(cs), precompiled=len(cs)-len(app), dispatch_ids=cs, job_slots=jobs,
                            jobs=len(jobs), draws=kinds["draw"], expected_draws=sum(draws),
@@ -116,7 +154,7 @@ def analyze(text, pid=None):
                            compute_ms=duration(intervals["compute"], freq),
                            fragment_ms=duration(intervals["fragment"], freq),
                            tiling_ms=duration(intervals["tiling"], freq),
-                           compute_by_hash_ms=shader_ms))
+                           compute_by_hash_ms=shader_ms, solo_by_hash_ms=solo_ms))
     return output
 
 
@@ -155,14 +193,18 @@ def summarize(frames, counters):
         if vals:
             medians[field] = round(statistics.median(vals), 4)
     shaders = collections.Counter()
+    solo = collections.Counter()
     for f in frames:
         shaders.update({k: v for k, v in f["compute_by_hash_ms"].items() if v is not None})
+        solo.update(f["solo_by_hash_ms"])
     return dict(intervals=len(frames), first=frames[0]["seq"], last=frames[-1]["seq"],
                 missing_gpu=sum(f["missing_gpu"] for f in frames),
                 missing_deps=sum(f["unmatched_deps"] for f in frames),
                 draw_mismatches=sum(f["draws"] != f["expected_draws"] for f in frames),
                 median=medians, top_compute_mean_ms={k: round(v/len(frames), 4)
                                                      for k, v in shaders.most_common(8)},
+                top_solo_mean_ms={k: round(v/len(frames), 4)
+                                  for k, v in solo.most_common(8) if v > 0},
                 samples=samples, counter_ms=round((row[1]-start)/1e6, 3), counter_totals=totals)
 
 

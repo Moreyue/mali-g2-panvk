@@ -73,7 +73,7 @@ sh tools/wsl-build.sh <标签> --droiddeck
    python tools/analysis/frame_capture.py report tools/work/snapshot --serial "$SERIAL" --archive
    ```
 
-   [frame_capture.py](../analysis/frame_capture.py) 适用于本项目已具备切换 UID 能力的 adbd。只在应用 UID 下写槽 5、运行 `counter_timeline` 和 DroidDeck 的 glibc Python，采样后恢复原槽值。可选截图由 shell UID 在采样后写入 Resilio 的 `shots/`。文件走 Resilio，ADB 只发命令和读取元数据、摘要。平板解析时只依赖 Python 标准库，电脑保存 `meta.json` 和 `summary.json`。摘要包括各阶段时间中位数、计算着色器按区间平均的前八名、计数器总量和缺失检查。计数器总量覆盖整个采样窗口，不能直接除以完整区间数。
+   [frame_capture.py](../analysis/frame_capture.py) 适用于本项目已具备切换 UID 能力的 adbd。只在应用 UID 下写槽 5、运行 `counter_timeline` 和 DroidDeck 的 glibc Python，采样后恢复原槽值。可选截图由 shell UID 在采样后写入 Resilio 的 `shots/`。文件走 Resilio，ADB 只发命令和读取元数据、摘要。平板解析时只依赖 Python 标准库，电脑保存 `meta.json` 和 `summary.json`。摘要包括各阶段时间中位数、计算着色器按区间平均的前八名、计数器总量和缺失检查。按 `top_compute_mean_ms` 查看着色器时间戳跨度的并集，按 `top_solo_mean_ms` 查看只有一次计算派发且没有其他已记录作业重叠的时长。后者先在整个窗口排除重叠，再按主机区间和着色器归类，连同一着色器的并行派发也排除。两者都可能包含等待。若有记录缺失，独占时长可能偏高。计数器总量覆盖整个采样窗口，不能直接除以完整区间数。
 
    保留平板上的原始 trace 和 `meta.json` 所列的计数器文件。断线后用 `report` 重新解析同一段，工具按已记录的起止字节读取，允许日志继续增长。加 `--archive` 才将压缩包写入 `shots/`，取回后比对 `archive_sha256`。包内含逐帧的 `frames.json`、`events.log`、`counters.bin`、摘要和元数据。可用 `python tools/analysis/frame_capture.py read events.log` 离线查看。确认不再复用之后可清理对应的临时计数器和压缩包。
 
