@@ -9,17 +9,17 @@ import subprocess
 import tempfile
 
 
-def build_test(build, exe):
+def build_test(build, exe, unit):
     entries = json.loads((build / "compile_commands.json").read_text())
     entry = next(e for e in entries
-                 if "libpanvk_v15.a.p/csf_panvk_vX_cmd_dispatch.c.o" in e["command"])
+                 if f"libpanvk_v15.a.p/csf_panvk_vX_cmd_{unit}.c.o" in e["command"])
     flags = shlex.split(entry["command"].split(" -MD ")[0])
     if "-c" in flags or "-o" in flags:
         raise ValueError("unrecognized Meson compile command")
     libs = ["panfrost/lib/libpan-arch-v15.a", "panfrost/lib/libpanfrost_lib.a",
             "vulkan/runtime/libvulkan_runtime.a", "vulkan/runtime/libvulkan_lite_runtime.a",
             "util/libmesa_util.a", "vulkan/util/libvulkan_util.a"]
-    source = Path(__file__).with_name("check_dispatch.c").resolve()
+    source = Path(__file__).with_name(exe.name + ".c").resolve()
     subprocess.run([*flags, "-DNDEBUG", "-fno-strict-aliasing", "-Wl,--gc-sections",
                     "-o", exe, source, "-Wl,--start-group", *("src/" + f for f in libs),
                     "-Wl,--end-group", "-lm", "-lz", "-lzstd"], cwd=build, check=True)
@@ -41,11 +41,18 @@ def main():
             p.error("no direct dispatches in the trace")
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "check_dispatch"
-        build_test(args.build.resolve(), exe)
+        build_test(args.build.resolve(), exe, "dispatch")
         for cfg in range(4):
             print(f"PANVK_G2_DISPATCH_PACK={cfg}", flush=True)
             subprocess.run([exe], input="".join(grids), text=True, check=True,
-                           env=dict(os.environ, PANVK_G2_DISPATCH_PACK=str(cfg)))
+                           env=dict(os.environ, PANVK_G2_DISPATCH_PACK=str(cfg), PANVK_G2_WLS_PAD="1"))
+        exe = Path(tmp) / "check_wls_wait"
+        build_test(args.build.resolve(), exe, "buffer")
+        for track in (0, 6370, 22754):
+            for budget in (-1, 0, 1, 54, 108, 216, 4096):
+                subprocess.run([exe], check=True,
+                               env=dict(os.environ, PANVK_G2_VT_TRACK=str(track),
+                                        PANVK_G2_WLS_BUDGET_MB=str(budget)))
 
 
 if __name__ == "__main__":

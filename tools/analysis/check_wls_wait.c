@@ -1,0 +1,92 @@
+#include "csf/panvk_vX_cmd_buffer.c"
+
+/* No registered buffer or diagnostics should be consulted by these cases. */
+bool panvk_g2_diagnostics;
+bool panvk_g2_bufs_hit(const struct panvk_g2_buf_list *l, uint64_t lo,
+                       uint64_t hi)
+{
+   abort();
+}
+unsigned long panvk_g2_rec_stats[PANVK_G2_REC_COUNT];
+void panvk_g2_trace(const char *fmt, ...) { abort(); }
+
+static struct panvk_device dev;
+static struct panvk_cmd_buffer cmd;
+static struct panvk_shader shader;
+
+static void check(bool secondary, unsigned active, uint64_t bytes, bool wls, bool meta,
+                  bool nested, bool cond, bool defer)
+{
+   memset(&cmd, 0, sizeof(cmd));
+   uint64_t buf[64];
+   struct cs_builder *b = &cmd.state.cs[PANVK_SUBQUEUE_COMPUTE].builder;
+   struct cs_builder_conf conf = {.nr_registers = 96};
+   cs_builder_init(b, &conf,
+                   (struct cs_buffer){.cpu = buf, .gpu = 4096, .capacity = 64});
+   cmd.vk.base.device = &dev.vk;
+   cmd.vk.level = secondary ? VK_COMMAND_BUFFER_LEVEL_SECONDARY
+                            : VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+   cmd.state.g2_meta_compute = meta;
+   cmd.state.g2_xfer_known = true;
+   cmd.state.cond_render.enabled = cond;
+   cmd.wls.active_bytes = bytes;
+   cmd.wls.shared_busy = secondary ? 0 : MIN2(active, 16);
+   cmd.wls.count = MIN2(32, active - cmd.wls.shared_busy);
+   for (unsigned i = 0; i < cmd.wls.count; i++)
+      cmd.wls.blocks[i].busy = true;
+   shader.desc_info.g2_mem.valid = true;
+   bool pending = defer && !secondary && !nested &&
+                  (atoi(getenv("PANVK_G2_VT_TRACK")) & 16386) == 16386;
+   struct cs_block block = {0};
+   cmd.state.g2_cc.pending = pending;
+   cmd.state.g2_track.compute_pos = cmd.state.g2_lazy.compute_pos =
+       g2_cs_pos(b);
+   int limit = atoi(getenv("PANVK_G2_WLS_BUDGET_MB"));
+   bool wait = wls && limit > 0 && bytes >= limit * 1048576ull && !meta && !nested;
+   /* A deferred dependency already waits when all device slots are busy. */
+   wait |= wls && pending && cmd.wls.shared_busy == 16;
+   if (nested)
+      b->blocks.stack = &block;
+   panvk_per_arch(g2_cc_dispatch)(&cmd, &shader, 4096, cond ? 8192 : 0, wls);
+   if (util_dynarray_num_elements(&b->blocks.instrs, uint64_t))
+      abort();
+   b->blocks.stack = NULL;
+   if (b->cur_chunk.pos != wait ||
+       (cmd.state.g2_cc.pending != (pending && !wait)))
+      abort();
+   if (wait) {
+      pan_cast_and_unpack(buf, CS_WAIT, I);
+      pan_cast_and_unpack(buf, CS_BASE, op);
+      if (op.opcode != MALI_CS_OPCODE_WAIT ||
+          I.wait_mask != dev.csf.sb.all_iters_mask)
+         abort();
+      if (cmd.wls.shared_busy || cmd.wls.active_bytes)
+         abort();
+      for (unsigned i = 0; i < cmd.wls.count; i++)
+         if (cmd.wls.blocks[i].busy)
+            abort();
+      if (cmd.state.g2_track.compute_pos != g2_cs_pos(b) ||
+          cmd.state.g2_lazy.compute_pos != g2_cs_pos(b))
+         abort();
+      if (pending && !g2_ranges_hit(&cmd.state.g2_cc.a[1], 4096, 4108))
+         abort();
+   } else if (cmd.wls.active_bytes != bytes)
+      abort();
+   cs_builder_fini(b);
+}
+int main(void)
+{
+   const char *budget = getenv("PANVK_G2_WLS_BUDGET_MB");
+   if (!budget || !getenv("PANVK_G2_VT_TRACK"))
+      return 2;
+   dev.csf.sb.all_iters_mask = 0xf8;
+   uint64_t edge = MAX2(1, atoi(budget)) * 1048576ull;
+   const uint64_t bytes[] = {0, 60 * 13824, edge - 1, edge, edge + 1, 1ull << 32};
+   const unsigned active[] = {0, 1, 15, 16, 32, 60};
+   for (unsigned n = 0; n < ARRAY_SIZE(active); n++)
+      for (unsigned j = 0; j < ARRAY_SIZE(bytes); j++)
+         for (unsigned i = 0; i < 64; i++)
+            check(i & 1, active[n], bytes[j], i & 2, i & 4, i & 8, i & 16, i & 32);
+   printf("budget=%s track=%s 2304 cases passed\n", budget, getenv("PANVK_G2_VT_TRACK"));
+   return 0;
+}

@@ -633,7 +633,7 @@ panvk_per_arch(cmd_dispatch_prepare_tls)(
       if (!tlsinfo.wls.ptr)
          return 0;
 #if PAN_ARCH == 15
-      cmdbuf->wls.active_count++;
+      cmdbuf->wls.active_bytes += wls_total_size;
 #endif
    }
 

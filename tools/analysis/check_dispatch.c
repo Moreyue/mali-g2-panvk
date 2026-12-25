@@ -52,8 +52,11 @@ static void check_tsd(bool cache)
          unsigned code = (i * 5) % 8;
          shader.info.tls_size = (code & 1) ? 64 : 0;
          shader.info.wls_size = (code & 2) ? 2304 : 0;
+         uint64_t before = cmd.wls.active_bytes;
          uint64_t id = panvk_per_arch(cmd_dispatch_prepare_tls)(&cmd, &shader,
                                                                 &dim, code & 4);
+         if (cmd.wls.active_bytes != before + ((code & 2) ? 27 * 16 * 8192 : 0))
+            abort();
          if (!id || id == cmd.state.tls.desc.gpu || id % 64 ||
              id / 64 <= first || id / 64 > next_desc)
             abort();

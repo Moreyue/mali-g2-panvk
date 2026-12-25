@@ -26,7 +26,11 @@ def summarize(text, events, api, mode, shared=False, groups=1):
     counts = {kind: Counter() for kind in ("barrier", "dispatch", "lazywait")}
     for line in events.splitlines():
         fields = line.split(maxsplit=5)
-        if len(fields) == 6 and fields[0] == "PANVK_G2_V1" and fields[4] in counts:
+        if len(fields) != 6 or fields[0] != "PANVK_G2_V1":
+            continue
+        if fields[4] == "wls_wait":
+            counts.setdefault("wls_wait", Counter())[fields[5]] += 1
+        elif fields[4] in counts:
             counts[fields[4]][fields[5]] += 1
     expected = 4 if mode == "split" else 512
     key, other = (NARROW, WIDE) if api == "vulkan" else (WIDE, NARROW)

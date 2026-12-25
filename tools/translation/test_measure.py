@@ -28,7 +28,11 @@ class MeasureTests(unittest.TestCase):
         record.summarize(tile, shared, "d3d12", "chain", True)
         large = tile.replace("groups=1 ", "groups=256 ")
         trace256 = shared.replace("dispatch 1x1x1", "dispatch 256x1x1")
-        record.summarize(large, trace256, "d3d12", "chain", True, 256)
+        _, traced = record.summarize(large, trace256, "d3d12", "chain", True, 256)
+        self.assertNotIn("wls_wait", traced)
+        waits = (prefix + "wls_wait bytes=113246208\n") * 2
+        _, traced = record.summarize(large, trace256 + waits, "d3d12", "chain", True, 256)
+        self.assertEqual(traced["wls_wait"], {"bytes=113246208": 2})
         for log, trace in ((large, shared), (tile, trace256)):
             with self.assertRaises(ValueError):
                 record.summarize(log, trace, "d3d12", "chain", True, 256)

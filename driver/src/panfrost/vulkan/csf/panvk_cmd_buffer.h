@@ -583,7 +583,7 @@ struct panvk_wls_block {
 struct panvk_wls_cache {
    struct panvk_wls_block blocks[PANVK_WLS_CACHE_SIZE];
    uint32_t count;
-   uint32_t active_count;
+   uint64_t active_bytes;
    /* Device WLS slots (panvk_device::wls) taken since the last barrier that
     * waited on all compute iterators. */
    uint32_t shared_busy;
