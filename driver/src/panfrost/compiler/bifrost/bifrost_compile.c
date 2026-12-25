@@ -4324,6 +4324,38 @@ va_gather_stats(bi_context *ctx, unsigned size, struct valhall_stats *out,
    va_count_stats(ctx, nr_ins, size, &counts, out);
 }
 
+static void
+g2_shaddx_uniform_base(bi_context *ctx)
+{
+   bi_index *bases = calloc(ctx->ssa_alloc, sizeof(*bases));
+   if (!bases)
+      return;
+
+   bi_foreach_instr_global(ctx, I) {
+      if (I->op == BI_OPCODE_COLLECT_I32 && I->nr_srcs == 2 &&
+          bi_is_ssa(I->dest[0]) && !I->dest[0].offset) {
+         bi_index lo = I->src[0];
+         if (lo.type == BI_INDEX_FAU && (lo.value & BIR_FAU_UNIFORM) &&
+             !(lo.value & BIR_FAU_IMMEDIATE) &&
+             bi_is_value_equiv(lo, bi_fau(lo.value, false)) &&
+             bi_is_value_equiv(I->src[1], bi_fau(lo.value, true)))
+            bases[I->dest[0].value] = lo;
+      } else if ((I->op == BI_OPCODE_SHADDX_S64 || I->op == BI_OPCODE_SHADDX_U64) &&
+                 bi_is_ssa(I->src[0]) && bi_is_ssa(I->src[1])) {
+         bi_index base = I->src[0];
+         if (base.offset || base.abs || base.neg || base.swizzle != BI_SWIZZLE_H01 ||
+             bi_is_null(bases[base.value]))
+            continue;
+
+         I->src[0] = bases[base.value];
+         if (!va_validate_fau(I))
+            I->src[0] = base;
+      }
+   }
+
+   free(bases);
+}
+
 /* PAN_G2_ISEL bit 16: ushr and iand are selected one by one (RSHIFT_OR with zero, then
  * LSHIFT_AND by zero), so a bit field extract (x >> n) & m costs two instructions. When the
  * shift has no other use, both become one RSHIFT_AND.i32 (x, m, n) = (x >> n) & m; the mask may
@@ -5285,6 +5317,8 @@ bi_compile_variant_nir(nir_shader *nir,
 
       /* We need to clean up after constant lowering */
       if (likely(optimize)) {
+         if (ctx->arch == 15 && (pan_g2_bda_push() & BITFIELD_BIT(4)))
+            g2_shaddx_uniform_base(ctx);
          bi_opt_cse(ctx);
          bi_opt_dce(ctx, false);
       }
