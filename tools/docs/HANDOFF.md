@@ -93,7 +93,7 @@ exp414 的验收见 2.70 §56；以前各包的 md5 在 2.70 各节。
    - 已将 `droiddeck-env` 恢复为 `env8`，游戏的 `settings.ron` 与原始备份一致。临时诊断驱动、GFXReconstruct 层和采集开关均未常驻。
    - 只在 Linux 版默认打开的改动（GPU 组低一级优先级、录制线程门槛、间接绘制的 push uniform、按延迟重排、小 fill 等）见 [KNOBS.md](KNOBS.md)。
    - exp432a 验证过 Tiny Glade Demo（Vulkan，开场 60 fps 依赖抬频）和 ICEY 标题画面（D3D11，120 fps）。几何、细分和 DX12 游戏尚待验证。Bright Memory 要求光线追踪，无法用于这项测试。
-   - **下一步**先用已采集的驱动事件、硬件计数器和 Vulkan 调用分析重负载下的片元及计算开销，再用同一视角短测通用改动。完整捕获有额外开销，帧率对照时不加载捕获层。缓冲区设备地址重放仍待验证。采集流程见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md)。
+   - **下一步**先用已采集的驱动事件、硬件计数器和 Vulkan 调用分析重负载下的片元及计算开销，再用同一视角短测通用改动。完整捕获有额外开销，帧率对照时不加载捕获层。已在主机离屏回放并导出 3 帧，跨设备地址重映射的画面一致性未验证。采集流程见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md)。
    - 找一个不要求光线追踪的 DX12 游戏和一个用到几何或细分着色器的 3D 游戏。先看 `graphics-report.txt` 确认没有走桥，出问题用 `PANVK_G2_XFB=0`、`PANVK_G2_TESS=0`、`PANVK_G2_GS=0` 逐个对照。
    - 线框、多 viewport、裁剪距离仍由 DroidDeck 的兼容层顶替。光线追踪没有。
 

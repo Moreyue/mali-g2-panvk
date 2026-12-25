@@ -92,7 +92,18 @@ sh tools/wsl-build.sh <标签> --droiddeck
    GFXRECON_LOG_FILE=/path/to/gfxr.log
    ```
 
-   从 1 开始选取进入目标场景后的 2–3 帧。Wine 下核对进程的 argv[0]，本版按正斜杠取末段，再截到首个空格。先从进程映射确认抓帧层和驱动。不要让短窗口与初始快照写盘重叠。文件关闭后先执行 `python tools/analysis/gfxr_index.py sample.gfxr` 核对块边界、状态快照和各帧调用数，通常先在平板运行索引。需要完整参数时才通过 Resilio 传回原件并比对 SHA256。完整文件可用 `~/gfxr438/build-host/tools/info/gfxrecon-info` 和同目录树的 `convert/gfxrecon-convert --format jsonl` 解码。索引只读头部，不能证明资源正确或可以重放。检查抓帧层日志，尤其留意设备地址捕获与重放能力。结束后恢复启动环境。包含游戏资源的原始捕获、截图和私有配置只留本地，不入库。
+   从 1 开始选取进入目标场景后的 2–3 帧。Wine 下核对进程的 argv[0]，本版按正斜杠取末段，再截到首个空格。先从进程映射确认抓帧层和驱动。不要让短窗口与初始快照写盘重叠。文件关闭后先执行 `python tools/analysis/gfxr_index.py sample.gfxr` 核对块边界、状态快照和各帧调用数，通常先在平板运行索引。需要完整参数时才通过 Resilio 传回原件并比对 SHA256。完整文件可用 `~/gfxr438/build-host/tools/info/gfxrecon-info` 和同目录树的 `convert/gfxrecon-convert --format jsonl` 解码。索引只读头部，不能证明资源正确或可以重放。检查抓帧层日志，尤其留意设备地址捕获与重放能力。结束后恢复启动环境。包含游戏资源的原始捕获、截图和私有配置不入库。
+
+   首次离屏回放可在 WSL 中指定软件渲染器，避免占用平板。例子适用于该主机的 Mesa 安装，输出目录预先建好。
+
+   ```sh
+   VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json LP_NUM_THREADS=3 \
+       ~/gfxr438/build-host/tools/replay/gfxrecon-replay --remove-unsupported \
+       --swapchain offscreen --memory-translation rebind --screenshot-all \
+       --screenshot-format png --screenshot-dir "$OUT" "$CAPTURE"
+   ```
+
+   看日志中是否出现 `FATAL`，核对完成的帧数与截图，工具报错也可能退出码为 0。兼容模式会移除不支持的扩展、重绑内存，可能重映射地址。可用于逐帧检查调用和画面，不能代替 Mali 上的正确性和性能验收。
 
 ## 伴侣 APP（G2 补帧）
 
