@@ -461,6 +461,20 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 提交顺序和 multiview：`vulkan_order <驱动> [order|view|all|lost] [次数]`（`tools/order-build.sh`），结尾要是 `ORDER_RESULT PASS`。改动提交、fence 或顶点输入寄存器后跑；`lost` 要带 `PANVK_G2_DIAGNOSTICS=1 KBASE_CSF_TEST_LOST=20`（2.69 §137）。
 - 屏障和写回相关的开关：在 8 个进程的负载下跑 `vulkan_unatt` 各模式，单跑回归看不出问题。
 - 单个 shader：`vulkan_fsrun <驱动> <spv> <宽> <高> <帧数> [格式]`，`FSRUN_PASSES`、`FSRUN_DUMP` 等见源码开头。数值检查的例子：`fixtures/fsrun_logexp.frag` 加 `fsrun_logexp.py`。原厂驱动不要跑用到 set 1 资源的 TOTK shader（GPU 缺页）。
+- **同条件显式纹理采样复用（2.72 §86）**。在仓库根目录依次令 `i` 为 0 至 5，执行 `glslangValidator -V -DCASE="$i" tools/fixtures/fsrun_guarded_lod.frag -o "$i.spv"`。将六个模块、Linux 版 `vulkan_fsrun` 和两版驱动 `old.so`、`new.so` 放进平板同一空目录。以应用 UID 进入该目录，设好 glibc 加载器 `$ld` 和库目录 `$L`。CASE 0 可复用，1–5 分别改变回退值、条件、坐标、通道和纹理。
+
+  ```sh
+  set -e
+  export MESA_SHADER_CACHE_DISABLE=true FSRUN_ROBUST=1 FSRUN_TEX_MODE_b1=1
+  for i in 0 1 2 3 4 5; do
+    for m in old new; do
+      FSRUN_DUMP="$i-$m.raw" "$ld" --library-path "$L" "$PWD/vulkan_fsrun" "$PWD/$m.so" "$i.spv" 128 64 1
+    done
+    cmp "$i-old.raw" "$i-new.raw"
+  done
+  ```
+
+  计时只跑 `0.spv 1024 768 160`，设 `FSRUN_WINDOW=1 FSRUN_PASSES=4 FSRUN_TEX_SIZE=256x256`，新旧交错配成 6 对。每行 `FSRUN_WINDOW` 前加 `guard old` 或 `guard new`，保留对应的 `FSRUN_RESULT`。用 `python3 fsrun_summary.py runs.log perf.bin --graphics --paired-baseline old` 汇总同期 `counter_timeline` 计数。每帧的提交加等待时间和每个 pass 的计数分开看。
 - **绘制录制计时（2.72 §78）**。用片元 SPIR-V，关闭驱动录制线程。`FSRUN_RECORD=1` 只计每个 pass 的 `vkCmdDraw` 循环消耗的调用线程 CPU 时间，录完即退出，不提交这些绘制。平板 glibc 示例中，`$ld` 和 `$L` 分别是加载器和库目录。
 
   ```sh
