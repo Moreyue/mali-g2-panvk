@@ -95,7 +95,7 @@ exp414 的验收见 2.70 §56；以前各包的 md5 在 2.70 各节。
    - exp446b 已构建，未发布或安装到平板。v15 的 Linux 版默认启用保守深度提前剔除、计算着色器溢出重试和重复常量写入消除，Android 版这三项仍默认关闭。TLS 优化、单通道采样合并、等待前的算术及读取重排和二维工作组重排在两版都默认关闭，仅做过离线检查。
    - 只在 Linux 版默认打开的改动（GPU 组低一级优先级、录制线程门槛、间接绘制的 push uniform、按延迟重排、小 fill 等）见 [KNOBS.md](KNOBS.md)。
    - exp432a 验证过 Tiny Glade Demo（Vulkan，开场 60 fps 依赖抬频）和 ICEY 标题画面（D3D11，120 fps）。几何、细分和 DX12 游戏尚待验证。Bright Memory 要求光线追踪，无法用于这项测试。
-   - **下一步**平板恢复连接后，保持当前驱动和设置，用普通 DroidDeck 用户运行 [DX12 和 Vulkan 对照](BUILD_AND_TEST.md#dx12-和-vulkan-对照)。先测 ARM64，再用已有的 Wine 启动器单独对照，核实后端和版本。不要改动 Wine 配置。
+   - **下一步**平板恢复连接后，保持当前驱动和设置，用普通 DroidDeck 用户运行 [DX12 和 Vulkan 对照](BUILD_AND_TEST.md#dx12-和-vulkan-对照)。先测 ARM64，再用已有的 Wine 启动器单独对照，核实后端和版本。
    - 驱动短测先核对新包的深度、原子写入和寄存器溢出用例。计算用例按 `top_compute_details` 选取实际派发尺寸，图形用例核对顶点和片元重排前后的画面，再比较同一重视角的帧间隔。保持默认画质、系统调频，不加载捕获层。已有 3 帧可在主机离屏回放，跨设备地址重映射后的画面一致性未验证。采集流程见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md)。
    - 找一个不要求光线追踪的 DX12 游戏和一个用到几何或细分着色器的 3D 游戏。先看 `graphics-report.txt` 确认没有走桥，出问题用 `PANVK_G2_XFB=0`、`PANVK_G2_TESS=0`、`PANVK_G2_GS=0` 逐个对照。
    - 线框、多 viewport、裁剪距离仍由 DroidDeck 的兼容层顶替。光线追踪没有。

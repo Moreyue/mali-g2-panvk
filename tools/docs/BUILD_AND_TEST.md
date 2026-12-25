@@ -66,9 +66,14 @@ SAMPLES=7 sh tablet.sh "$DRIVER" result-arm64
 python3 measure.py read result-arm64
 ```
 
-ARM64 路径用原生 Vulkan 对照直接链接 vkd3d-proton 的 DX12。仅在已有可用的 DroidDeck Wine 环境中，另跑 `python3 measure.py wine result-wine --prefix '<已配置启动器及参数>' --samples 7`，再用 `python3 measure.py read result-wine` 复查。不要自动启用或改动 Wine。对照每组的 `*.log`、ARM64 的 `sha256.json` 和 DroidDeck 的 `graphics-report.txt`，确认两端实际 GPU、驱动、转译层版本及桥接路径。相同输出哈希不足以确认后端一致。
+ARM64 路径用原生 Vulkan 对照直接链接 vkd3d-proton 的 DX12。`tablet.sh` 默认传入 `--uav`。仅在已有可用的 DroidDeck Wine 环境中，另跑 `python3 measure.py wine result-wine --prefix '<已配置启动器及参数>' --uav --samples 7`，再用 `python3 measure.py read result-wine` 复查。`read` 自动识别宽屏障记录。工具核对输出哈希和同一运行环境中的设备标识（Linux UUID、Windows 或 Wine LUID）。另查每组的 `*.log`、ARM64 的 `sha256.json` 和 DroidDeck 的 `graphics-report.txt`，确认实际 GPU、驱动、转译层版本及桥接路径。
 
-每批 128 次派发，每次 1 或 256 个工作组。`chain` 连续更新同一范围，每次派发后加屏障。`split` 写独立范围，批末加屏障。每种负载按 Vulkan、DX12、DX12、Vulkan 交叉运行，每次先预热 3 批，默认再测 31 批。摘要以微秒/批给出录制、提交、等待、GPU 和整批墙钟的中位数与 P95。`process_mean` 为进程内各线程每批平均 CPU 核时，不含独立服务进程。CPU 核时、GPU 时间和墙钟有重叠，不能相加。DX12 与 Vulkan 的时间差包含两条 API 路径和驱动的差异，无法单独归因于转译层，也不能推算游戏帧率。
+每批 128 次派发，每次 1 或 256 个工作组。Vulkan 两组均用 1.3 的 synchronization2。窄屏障仅同步计算阶段目标缓冲区的写入与后续读写。宽屏障同步计算、光栅化前和片元着色阶段的全局读写，参照 vkd3d-proton `16ff748` 在非光追图形及计算队列上处理缓冲区 UAV 的路径（`libs/vkd3d/command.c` 第 4596、6319、14259 行）。
+
+- `chain` 连续更新同一范围，每次派发后加屏障。加 `--uav` 后依次运行窄 Vulkan、宽 Vulkan、DX12、DX12、宽 Vulkan、窄 Vulkan。
+- `split` 写独立范围，批末加屏障。依次运行窄 Vulkan、DX12、DX12、窄 Vulkan。未加 `--uav` 的 `chain` 也用这个顺序。
+
+每个进程先预热 3 批，默认再测 31 批。两种 API 都在命令缓冲内安排 GPU 时间戳读回。摘要以微秒/批给出录制、提交、等待、GPU 和整批墙钟的中位数与 P95。`process_mean` 为进程内各线程每批平均 CPU 核时，不含独立服务进程。CPU 核时、GPU 时间和墙钟有重叠，不能相加。用 `uav_minus_vk_median_us` 比较屏障范围，用 `dx_minus_uav_median_us` 比较 DX12 和宽 Vulkan。两条 API 路径及驱动都会影响差值，无法单独归因于转译层，也不能推算游戏帧率。
 
 ### DroidDeck 里量游戏性能
 

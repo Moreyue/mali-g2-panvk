@@ -316,6 +316,7 @@ Policy marker: biblioklept
    - 主机 `replay_nir_pre_clper` 两组各编译通过 4221 个样本，LOR、TOTK、顶点集分别改变 3735/4000、87/157、64/64。寄存器、TLS、FAU 和 preload 不变，FLOW 与 SPILL 检查无报错。取按文件名排序的前 160 个 LOR 样本及全部 TOTK 和顶点样本，只统计其中改变的二进制。去掉末尾填充，遇分支重置配对，统计至第一条 end，立即等待分别为 650 → 543、3481 → 2422、3616 → 2433。片元辅助线程丢弃和等待合并位置可能变化，静态计数不能推算实机性能。
    - [gfx_wait_check.sh](../device/gfx_wait_check.sh) 用种子 446–449 各绘制 128 次。主机 llvmpipe（LLVM 21.1.8）保留原有部分更新时，446、447、449 分别有 22、121、41 个像素不符。用 `VINPUT_REBIND_STRIDES=1` 每次重绑动态步长，同一批输入两组均通过 4/4，dual 和 shadow 的两组输出各 32768 字节，逐字节一致。llvmpipe 不执行 PanVK 的指令重排，不能据此判断 Mali 是否出错或通过。
 
-30. **离屏 DX12 与 Vulkan 计算对照（2026-12-25）**。[运行流程](BUILD_AND_TEST.md#dx12-和-vulkan-对照)。Windows 主机为 Radeon RX 9070 XT，WSL Ubuntu 26.04 使用 llvmpipe（LLVM 21.1.8）和 vkd3d-proton 3.2（`16ff748`）。每端各跑 4 组 ABBA，每次预热 3 批、测量 7 批。
-   - 按 chain 小/大、split 小/大排列，两端两种 API 的输出哈希均为 `0ea04ec5`、`21bf9dc5`、`81c0cdc5`、`d5129dc5`。两边都在录制时安排时间戳读回，并核对 Windows LUID 或 Linux 设备 UUID。WSL 的 DX12 录制中位数分别比 Vulkan 多 8.54、11.90、9.83、18.95 微秒/批。只覆盖计算派发和 UAV 同步，不能单独量出转译开销或外推 Android 游戏帧率。
+30. **离屏 DX12 与 Vulkan 计算对照（2026-12-25）**。[运行流程](BUILD_AND_TEST.md#dx12-和-vulkan-对照)。Windows 主机为 Radeon RX 9070 XT，WSL Ubuntu 26.04 使用 llvmpipe（LLVM 21.1.8）和 vkd3d-proton 3.2（`16ff748`）。启用 `--uav`，每端 4 组共 20 个进程，每次预热 3 批、测量 7 批。两种 API 都在命令缓冲内安排时间戳读回，核对 Windows LUID 或 Linux 设备 UUID。4 个解析测试通过。
+   - 两端按 chain 小/大、split 小/大排列的输出哈希均为 `0ea04ec5`、`21bf9dc5`、`81c0cdc5`、`d5129dc5`。WSL 的 DX12 录制中位数分别比窄屏障 Vulkan 多 13.46、13.41、11.06、14.28 微秒/批。
+   - chain 两组另用 Vulkan 全局内存屏障模拟缓冲区 UAV 屏障范围。小、大两组录制中位数，宽 Vulkan 减窄 Vulkan 分别为 −0.16、+0.06 微秒/批，DX12 减宽 Vulkan 分别为 +13.62、+13.36 微秒/批。主机只测计算派发和 UAV 同步，不能单独量出转译开销或推断 Android 的结果。
    - Linux ARM64 交叉编译和 QEMU 下 `ld-linux --list` 依赖检查通过。平板离线，未改动现有驱动和设置，尚未实测平板或 Wine。
