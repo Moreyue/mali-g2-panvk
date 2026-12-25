@@ -188,7 +188,7 @@ DroidDeck 0.9.0 中，Tiny Glade Demo 的“请检查显卡驱动程序”对应
 
 使用原始 ARM 厂商号时，在 3408×2272 横屏、未滚动时点左侧蓝条（1432, 2084）“忽略并启动游戏”继续。`dev.skip_splash` 和 `dev.skip_welcome` 单独启用均未跳过提示。
 
-1. 新建结果目录 `$RUN`。以 shell 用户从 `dumpsys SurfaceFlinger --list` 取带编号的完整图层名，运行 [`sh live_present.sh "$RUN/win" "$LAYER"`](../device/live_present.sh)，由脚本创建 `win`。
+1. 新建结果目录 `$RUN`。以 shell 用户从 `dumpsys SurfaceFlinger --list` 取带编号的完整图层名，运行 [`sh live_present.sh "$RUN/win" "$LAYER"`](../device/live_present.sh)，由脚本创建 `win`。脚本等到至少有一条有效上屏时间戳才写出 `0.sf`，每隔 0.1 秒重试，最多重试 24 次。超时或后续记录为空时立即退出。若图层已更换，重新取名并换新目录采样。
 2. `0.sf` 出现后立即并行以应用 UID 运行 [`python3 live_frames.py sample "$RUN" "$LIVE" "$PID" "$COUNTER"`](../analysis/live_frames.py)。`$COUNTER` 指向 `counter_timeline`。默认切换槽 6 的间接计算任务，exp475a 起加 `--slot 7` 改测跳过零实例间接绘制。exp478a 起加 `--slot 8` 对照 varying 着色时机（0 为 Deferred，1 为 Early）。每次开始录制命令缓冲时读取一次，两档均按 Deferred 跟踪依赖。其余槽保持默认。所选槽按 `01101001` 切换，每段过渡 0.45 秒、计时 2 秒，结束恢复原值。`slot.json` 记录槽号，旧目录默认为 6。若两用户目录分开，汇总前将上屏记录放到 `$RUN/win`。
 3. 两端采完后在平板或电脑运行 `python3 live_frames.py read "$RUN" --fixed-view`。除上屏历史重叠、顺序和计数器覆盖外，固定视角还按段检查每次上屏的计算和片元作业数。任一项的八段中位数至少为 1 且有段偏离该值超过 20%，整轮拒绝，防止把合成器刷新当成游戏帧。移动视角时省略此参数。按窗口内完整上屏间隔归一，分别取每档四段的中位数。测槽 8 时核对位置与 varying 的 warp 数、等待位置着色的周期、可见 DVS 图元数、DVS warp 数和指令缓存供给不足的周期，同时比较 tiler 活跃周期和外存读写量（2.72 §74）。正常退出后还原临时库和游戏配置。
 
@@ -200,7 +200,9 @@ DroidDeck 0.9.0 中，Tiny Glade Demo 的“请检查显卡驱动程序”对应
 
 两端结束后将上屏记录放到该轮的 `$RUN/win`，运行 `python3 live_frames.py read "$RUN" --fixed-view --target-fps 60 >"$RUN/summary.json"`。`medians[0]` 汇总八段。每三角形的位置等待须先在 `runs` 各段计算 `position_wait_per_frame / triangles_per_present`，再取中位数。三角形数为零时该指标无定义。
 
-`--fixed-view` 只检查单轮内的作业数稳定性。跨轮还要核对 `triangles_per_present`、`visible_primitives_per_present`、计算和片元作业数，以及 `refresh.period_ns_counts`。几何负载明显不同或中途切换刷新率时，不宜直接比较帧率。
+核对片元工作量时看每次上屏的片元 warp 数（`fragment_warps_per_frame`）、光栅化及早期深度或模板测试剔除的四像素组数（`raster_quads_per_frame`、`early_zs_killed_quads_per_frame`）、插值等待周期（`vary_stalled_per_frame`）和 32 位、16 位插值槽数（`vary_slots_32_per_frame`、`vary_slots_16_per_frame`）。在 `runs` 各段计算 `fragment_per_frame / fragment_warps_per_frame`，再取中位数（2.72 §83）。分母为零时该段比值无定义。这个比值用于按工作量比较片元活跃周期，无法给出单个 warp 的执行时间。
+
+`--fixed-view` 只检查单轮内的作业数稳定性。跨轮还要核对 `triangles_per_present`、`visible_primitives_per_present`、计算和片元作业数、片元 warp 数以及 `refresh.period_ns_counts`。昼夜、几何或片元负载明显不同，或中途切换刷新率时，不宜直接比较帧率。
 
 ### 同一场景保留连续帧
 
