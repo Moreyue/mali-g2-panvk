@@ -181,6 +181,34 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
 
    看日志中是否出现 `FATAL`，核对完成的帧数与截图，工具报错也可能退出码为 0。兼容模式会移除不支持的扩展、重绑内存，可能重映射地址。可用于逐帧检查调用和画面，不能代替 Mali 上的正确性和性能验收。
 
+   **从捕获单独重放计算派发（2.72 §55）。** 先查调用索引，再向 GFXReconstruct 指定提交、命令缓冲和派发。下面仅适用于 `tg-439b-1600-1602.gfxr` 首帧的 `_gi_eval_screen_radiance`。将 `CAPTURE` 指向原捕获，在 WSL 空目录运行。
+
+   ```sh
+   mkdir dr
+   cat >run.json <<'EOF'
+   {"SchemaVersion":"1.0","DumpingOptions":{"DumpBeforeCommand":true,"DumpAllDescriptors":true,"DumpRawImages":true},"QueueSubmits":[{"Index":197402,"CommandBuffers":[{"Index":192919,"Dispatch":[196843]}]}]}
+   EOF
+   VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json LP_NUM_THREADS=3 \
+     ~/gfxr438/build-host/tools/replay/gfxrecon-replay --remove-unsupported \
+     --swapchain offscreen --memory-translation rebind --dump-resources run.json \
+     --dump-resources-dir "$PWD/dr" "$CAPTURE"
+   ```
+
+   用 [gfxr_fsrun.py](../analysis/gfxr_fsrun.py) 从 `dr/*_dr.json` 生成独立的输入目录。脚本支持直接二维派发、UBO、只读取 mip 0 的二维采样图和单张存储图。采样图和 UBO 取派发前的 `file`，UBO 已经切片。存储图从 `beforeFile` 初始化，派发后的 `file` 保存为 `reference.bin`。另行核对 SPIR-V 的视图映射、常量和设备地址，脚本不会重建它们。不能用帧初快照直接替代派发前输入。
+
+   将 `REPO`、`FSRUN`、`SPV` 分别设为仓库、主机 [vulkan_fsrun](../vulkan_fsrun.c) 和原始模块的绝对路径。示例的 `FSRUN_GROUPS` 为 80×46，输出为 1920×368。`FSRUN_TEX_SIZE_s<S>b<N>` 和 `FSRUN_TEX_FILE_s<S>b<N>` 指定单张图的尺寸和紧排 mip 0 原始数据。按捕获启用 `robustBufferAccess`，独立的 `FSRUN_ROBUST_IMAGE` 默认关闭。
+
+   ```sh
+   python3 "$REPO/tools/analysis/gfxr_fsrun.py" dr/*_dr.json 196843 case
+   cd case
+   . ./env.sh
+   export FSRUN_ROBUST=1 FSRUN_ROBUST_IMAGE=0 MESA_SHADER_CACHE_DISABLE=true
+   FSRUN_DUMP=actual "$FSRUN" /usr/lib/x86_64-linux-gnu/libvulkan_lvp.so "$SPV" "$TARGET_W" "$TARGET_H" 1
+   cmp actual reference.bin
+   ```
+
+   上述比较只验证同一主机软件驱动的单次派发和整帧回放。另行计时时关闭诊断和输出导出，设 `FSRUN_WINDOW=1` 记录提交循环的 `CLOCK_MONOTONIC_RAW` 起止纳秒，排除初始化和读回。按同一时钟下的采样中点筛选计数器，再除以窗口内的派发次数。
+
 3. **把计算派发与离线编译结果对上。** 从抓帧的 `vkCreateDevice` 调用查 `VkDeviceCreateInfo.pEnabledFeatures.robustBufferAccess`，或沿 `pNext` 查 `VkPhysicalDeviceFeatures2.features.robustBufferAccess`。按实际启用值设置 [vulkan_csbench](../vulkan_csbench.c) 的 `CSB_ROBUST`。Tiny Glade 为 1。用 `CSB_STATS=1` 通过 `VK_KHR_pipeline_executable_properties` 读取最终管线统计。这两个选项默认都关。
 
    在 WSL 中将 `LIB`、`CSBENCH` 和 `SPV_DIR` 分别设为 Linux arm64 驱动库、同架构的 `vulkan_csbench` 和计算着色器目录的绝对路径。下面对照 2.72 §26 的首末两组。每个进程把标准输出和错误合并到独立的 `*.txt`，两组各用一个新目录。基线的开关要能复现采集时的机器码。
