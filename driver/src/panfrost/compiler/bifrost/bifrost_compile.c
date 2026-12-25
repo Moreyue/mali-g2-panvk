@@ -4836,6 +4836,57 @@ g2_immutable_move(const bi_instr *I)
    return (I->src[0].value & (BIR_FAU_UNIFORM | BIR_FAU_IMMEDIATE)) != 0;
 }
 
+static bool
+g2_same_immutable(const bi_instr *a, const bi_instr *b)
+{
+   return a && b && a->op == b->op && bi_is_value_equiv(a->src[0], b->src[0]) &&
+          (a->op == BI_OPCODE_MOV_I32 || a->index == b->index);
+}
+
+static void
+g2_reuse_incoming_constants(bi_context *ctx)
+{
+   const bi_instr *(*out)[BI_MAX_REGS] = calloc(ctx->num_blocks, sizeof(*out));
+   if (!out)
+      return;
+
+   bi_foreach_block(ctx, block) {
+      const bi_instr **known = out[block->index];
+      bool first = true;
+      bi_foreach_predecessor(block, pred) {
+         if ((*pred)->index >= block->index) {
+            memset(known, 0, sizeof(*out));
+            break;
+         }
+
+         const bi_instr **incoming = out[(*pred)->index];
+         if (first) {
+            memcpy(known, incoming, sizeof(*out));
+            first = false;
+         } else {
+            for (unsigned r = 0; r < BI_MAX_REGS; ++r) {
+               if (!g2_same_immutable(known[r], incoming[r]))
+                  known[r] = NULL;
+            }
+         }
+      }
+
+      bi_foreach_instr_in_block_safe(block, I) {
+         if (g2_immutable_move(I)) {
+            unsigned r = I->dest[0].value;
+            if (g2_same_immutable(known[r], I))
+               bi_remove_instruction(I);
+            else
+               known[r] = I;
+         } else {
+            u_foreach_bit64(r, bi_instr_write_mask(I))
+               known[r] = NULL;
+         }
+      }
+   }
+   free(out);
+}
+
 /* PAN_G2_ISEL bit 21: inside a block, a register copy whose destination already holds the
  * source's value is dropped. Texture coordinate vectors that share components (the same z
  * and LOD for several taps) are rebuilt into the same staging registers by RA, and the
@@ -4864,8 +4915,7 @@ g2_drop_redundant_copies(bi_context *ctx)
          const bool immutable = constants && g2_immutable_move(I);
          if (immutable) {
             const bi_instr *prev = known[I->dest[0].value];
-            if (prev && prev->op == I->op && bi_is_value_equiv(prev->src[0], I->src[0]) &&
-                (I->op == BI_OPCODE_MOV_I32 || prev->index == I->index)) {
+            if (g2_same_immutable(prev, I)) {
                bi_remove_instruction(I);
                continue;
             }
@@ -4965,6 +5015,10 @@ bi_opt_post_ra(bi_context *ctx)
 
    if (ctx->arch >= 15 && (pan_g2_isel() & BITFIELD_BIT(21)))
       g2_drop_redundant_copies(ctx);
+
+   if (ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE && ctx->num_blocks > 1 &&
+       (pan_g2_gcm_vn() & BITFIELD_BIT(3)))
+      g2_reuse_incoming_constants(ctx);
 
    if (ctx->arch >= 15 && ctx->info.tls_size && (pan_g2_isel() & BITFIELD_BIT(24)))
       g2_merge_tls(ctx);
