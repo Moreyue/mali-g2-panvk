@@ -246,6 +246,28 @@ static void check_image_tasks(void)
 {
    struct panvk_shader_variant shader = {.cs.local_size = {8, 8, 1}, .info.reads_images = true};
    struct pan_compute_dim grid = {80, 46, 1};
+   shader.info.work_reg_count = 48;
+   shader.info.stats.isa = PAN_STAT_VALHALL;
+   shader.info.stats.valhall.instrs = 80;
+   shader.info.stats.valhall.t = 8;
+   if (g2_task_budget(&shader, 1) != 256 || g2_task_budget(&shader, 0) != 0 ||
+       g2_task_budget(&shader, 128) != 128)
+      abort();
+   for (unsigned i = 0; i < 8; ++i) {
+      struct panvk_shader_variant cs = shader;
+      switch (i) {
+      case 0: cs.info.stats.valhall.instrs = 81; break;
+      case 1: cs.info.stats.valhall.instrs = 0; break;
+      case 2: cs.info.stats.valhall.t = 7; cs.info.stats.valhall.instrs = 50; break;
+      case 3: cs.info.contains_barrier = true; break;
+      case 4: cs.info.has_shader_clk_instr = true; break;
+      case 5: cs.info.stats.valhall.ls = 9; break;
+      case 6: cs.info.work_reg_count = 32; break;
+      case 7: cs.info.stats.isa = PAN_STAT_BIFROST; break;
+      }
+      if (g2_task_budget(&cs, 1) || g2_task_budget(&cs, 256) != 256)
+         abort();
+   }
    if (g2_image_task_increment(&shader, &grid, 16, 1, 128) != 2 ||
        g2_image_task_increment(&shader, &grid, 16, 1, 256) != 4 ||
        g2_image_task_increment(&shader, &grid, 16, 1, UINT32_MAX) != 4 ||

@@ -573,6 +573,22 @@ DEBUG_GET_ONCE_NUM_OPTION(g2_dispatch_pack, "PANVK_G2_DISPATCH_PACK", 0)
 DEBUG_GET_ONCE_NUM_OPTION(g2_task_threads, "PANVK_G2_TASK_THREADS", 0)
 
 static unsigned
+g2_task_budget(const struct panvk_shader_variant *cs, unsigned setting)
+{
+   if (setting != 1)
+      return setting;
+
+   const struct valhall_stats *stats = &cs->info.stats.valhall;
+   if (cs->info.work_reg_count <= 32 || cs->info.stats.isa != PAN_STAT_VALHALL ||
+       cs->info.contains_barrier ||
+       cs->info.has_shader_clk_instr || stats->ls > stats->t ||
+       !stats->instrs || stats->t < 8 || stats->t * 10 < stats->instrs)
+      return 0;
+
+   return 256;
+}
+
+static unsigned
 g2_image_task_increment(const struct panvk_shader_variant *cs,
                         const struct pan_compute_dim *dim, unsigned cores,
                         unsigned increment, unsigned budget)
@@ -900,10 +916,11 @@ panvk_per_arch(cmd_dispatch_shader)(
          panvk_per_arch(calculate_task_axis_and_increment)(
             cs, phys_dev, &dim, &task_axis, &task_increment);
 #if PAN_ARCH == 15
-         const int threads = debug_get_option_g2_task_threads();
-         if (threads > 0 && task_axis == MALI_TASK_AXIS_X && !cmdbuf->state.g2_meta_compute) {
-            const unsigned budget = MIN2((unsigned)threads,
-               pan_compute_max_thread_count(&phys_dev->kmod.dev->props, cs->info.work_reg_count));
+         const int setting = debug_get_option_g2_task_threads();
+         if (setting > 0 && task_axis == MALI_TASK_AXIS_X && !cmdbuf->state.g2_meta_compute) {
+            const unsigned requested = g2_task_budget(cs, setting);
+            const unsigned budget = MIN2(requested, pan_compute_max_thread_count(
+               &phys_dev->kmod.dev->props, cs->info.work_reg_count));
             const unsigned groups = g2_image_task_increment(
                cs, &dim, util_bitcount64(phys_dev->compute_core_mask), task_increment, budget);
             if (panvk_g2_diagnostics && groups != task_increment)
