@@ -88,7 +88,7 @@ PAN_G2_BDA_PUSH=5 sh tablet.sh "$DRIVER" result-449-5
 PAN_G2_BDA_PUSH=21 sh tablet.sh "$DRIVER" result-449-21
 ```
 
-**WLS 复用对照（2.72 §39）。** 用 quick453 和同一份 exp455b Linux 库先测 108 MiB，再测默认 0。0 档在模拟的 shared split 中单进程仅大块申请就有 864 MiB。核对两组输出哈希，再分别比较 GPU 和录制时间。其余开关保持默认。
+**WLS 复用对照（2.72 §39）。** 用 quick453 和同一份 Linux 库（exp455b 起）先测 108 MiB，再测默认 0。0 档在模拟的 shared split 中单进程仅大块申请就有 864 MiB。核对两组输出哈希，再分别比较 GPU 和录制时间。其余开关保持默认。
 
 ```sh
 WORKLOAD=shared SAMPLES=7 PANVK_G2_WLS_BUDGET_MB=108 sh tablet.sh "$DRIVER" result-wls108
@@ -304,7 +304,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
 ```
 
-实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute453` 目录跑四组检查，通过后再用 `quick453` 对照两种 API。其余开关恢复默认，两个结果目录都要是新目录。
+实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute456` 目录跑五组检查，通过后再用 `quick453` 对照两种 API。其余开关恢复默认，两个结果目录都要是新目录。
 
 ```sh
 PANVK_G2_DISPATCH_PACK=0 sh compute_checks.sh "$ANDROID_DRIVER"
@@ -314,14 +314,16 @@ PANVK_G2_DISPATCH_PACK=0 sh tablet.sh "$DRIVER" result-pack0
 PANVK_G2_DISPATCH_PACK=3 sh tablet.sh "$DRIVER" result-pack3
 ```
 
-### 四组计算着色器检查
+<a id="四组计算着色器检查"></a>
 
-优先用 Resilio 的 `drv/compute453.zip`，一次覆盖 quick453a、quick452、quick451（含 `--half`）和 quick449。重建时在 WSL 的仓库根目录执行以下命令。
+### 五组计算着色器检查
+
+优先用 Resilio 的 `drv/compute456.zip`。保留 `compute453.zip` 的四组用例（quick453a、quick452、quick451 含 `--half`、quick449），另加 [branch_load](../shaders/branch_load.comp)，共 10 个 SPIR-V。新用例用 `CSRUN_ROBUST=1` 分别测 `PAN_G2_GCM_VN` 4 和 20，核对两个 4 MiB 缓冲区的完整摘要。用 `python tools/analysis/branch_load.py` 生成 CPU 参考摘要。重建时在 WSL 仓库根目录执行以下命令。
 
 ```sh
 sh tools/csrun-build.sh
 mkdir -p tools/work/tg
-sh tools/compute-checks-build.sh tools/work/tg/compute453.zip
+sh tools/compute-checks-build.sh tools/work/tg/compute456.zip
 ```
 
 普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh compute_checks.sh /绝对路径/Android驱动.so`。[脚本](../device/compute_checks.sh) 拒绝 root，先验证 `SHA256SUMS`，再打印驱动哈希和每项的 PASS 或 FAIL。单项失败仍跑完其余项目，最后返回非零。详细日志留在当前目录，路径见首行 `log=`。
