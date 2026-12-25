@@ -21,6 +21,7 @@ enum panvk_g2_live_slot {
     * work, 2 everywhere */
    PANVK_G2_LIVE_CC,
    PANVK_G2_LIVE_PROFILE_PID,
+   PANVK_G2_LIVE_INDIRECT_REG_TASK,
    PANVK_G2_LIVE_COUNT = 64,
 };
 extern const volatile int32_t *panvk_g2_live_map;

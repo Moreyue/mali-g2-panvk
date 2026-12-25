@@ -827,7 +827,9 @@ panvk_per_arch(cmd_dispatch_shader)(
       wg_per_task = pan_calc_workgroups_per_task(&cs->cs.local_size,
                                                  &phys_dev->kmod.dev->props);
 #if PAN_ARCH == 15
-   if (indirect && !cmdbuf->state.g2_meta_compute && debug_get_option_g2_indirect_reg_task()) {
+   if (indirect && !cmdbuf->state.g2_meta_compute &&
+       panvk_g2_live(PANVK_G2_LIVE_INDIRECT_REG_TASK,
+                     debug_get_option_g2_indirect_reg_task()) == 1) {
       const unsigned groups = g2_indirect_task_increment(cs, &phys_dev->kmod.dev->props,
                                                          wg_per_task);
       if (panvk_g2_diagnostics && groups != wg_per_task)
