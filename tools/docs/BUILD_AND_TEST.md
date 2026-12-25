@@ -188,6 +188,8 @@ DroidDeck 0.9.0 中，Tiny Glade Demo 的“请检查显卡驱动程序”对应
 2. `0.sf` 出现后立即并行以应用 UID 运行 [`python3 live_frames.py sample "$RUN" "$LIVE" "$PID" "$COUNTER"`](../analysis/live_frames.py)。`$COUNTER` 指向 `counter_timeline`。默认切换槽 6 的间接计算任务，exp475a 起加 `--slot 7` 改测跳过零实例间接绘制。exp478a 起加 `--slot 8` 对照 varying 着色时机（0 为 Deferred，1 为 Early）。每次开始录制命令缓冲时读取一次，两档均按 Deferred 跟踪依赖。其余槽保持默认。所选槽按 `01101001` 切换，每段过渡 0.45 秒、计时 2 秒，结束恢复原值。`slot.json` 记录槽号，旧目录默认为 6。若两用户目录分开，汇总前将上屏记录放到 `$RUN/win`。
 3. 两端采完后在平板或电脑运行 `python3 live_frames.py read "$RUN" --fixed-view`。除上屏历史重叠、顺序和计数器覆盖外，固定视角还按段检查每次上屏的计算和片元作业数。任一项的八段中位数至少为 1 且有段偏离该值超过 20%，整轮拒绝，防止把合成器刷新当成游戏帧。移动视角时省略此参数。按窗口内完整上屏间隔归一，分别取每档四段的中位数。测槽 8 时核对位置与 varying 的 warp 数、等待位置着色的周期、可见 DVS 图元数、DVS warp 数和指令缓存供给不足的周期，同时比较 tiler 活跃周期和外存读写量（2.72 §74）。正常退出后还原临时库和游戏配置。
 
+**检查刷新率（2.72 §76）。** 验证 60 fps 时用 `python3 live_frames.py read "$RUN" --fixed-view --target-fps 60 >summary.json`。工具逐份读取 `win/*.sf` 首行的刷新周期，允许整纳秒取整误差。其余检查通过后，若任一份低于 60 Hz，仍写出完整摘要，再以状态码 1 退出。`refresh.min_hz` 给出最低刷新率，`period_ns_counts` 按周期统计份数，`below_target` 列出不达标的文件。省略 `--target-fps` 时沿用原输出。通过此检查只说明采样时报告的刷新率足够，还须核对各段实际上屏间隔及长帧。比较两档性能时也要核对刷新率是否中途切换。
+
 ### 同一场景保留连续帧
 
 先留一段无抓帧层的上屏间隔，记录驱动版本、开关、画质和视角。用下面的短窗口定位热点。需要离线查 Vulkan 调用、着色器或资源时，再给诊断会话加 GFXReconstruct。两种采集都增加开销，不能拿它们的帧率当性能成绩。保持系统调频，不运行调频脚本。
@@ -494,6 +496,22 @@ FSRUN_GROUPS=64x1 FSRUN_SSBO_s0b0=zero.bin FSRUN_OUTPUT=s0b0 \
   FSRUN_ROBUST=1 FSRUN_DUMP=shift.bin vulkan_fsrun "$DRIVER" shift.spv 4096 1 3
 cmp ref.bin shift.bin
 ```
+
+**整数移位加法与零扩展（2.72 §77）。** [word_math.comp](../fixtures/word_math.comp) 覆盖常量和动态移位、重复使用的结果、8 位和 16 位无符号数参与的加法与乘法，以及有符号对照。在仓库根目录生成模块和 [CPU 参考](../analysis/word_math.py)，用 Resilio 将 `math.spv`、`math-ref.bin`、`math-zero.bin` 送到平板。在同一目录以普通用户运行下半段，`DRIVER` 分别指向基线和待测 Linux 库。每次都要与参考逐字节比较，4096 个线程各写 32 个 32 位字，共 524288 字节。
+
+```sh
+glslangValidator -V --target-env vulkan1.1 tools/fixtures/word_math.comp -o math.spv
+spirv-val --target-env vulkan1.1 math.spv
+python3 -B tools/analysis/word_math.py math-ref.bin
+dd if=/dev/zero of=math-zero.bin bs=524288 count=1
+
+# 平板
+FSRUN_GROUPS=64x1 FSRUN_SSBO_s0b0=math-zero.bin FSRUN_OUTPUT=s0b0 \
+  FSRUN_ROBUST=1 FSRUN_DUMP=math.bin vulkan_fsrun "$DRIVER" math.spv 4096 1 3
+cmp math-ref.bin math.bin
+```
+
+另用 [word_mix.comp](../fixtures/word_mix.comp) 分离运算和大量输出写入的开销。上面编译和校验的文件改为 `word_mix.comp` 和 `mix.spv`，生成参考时加 `--mix`，零缓冲大小改成 32768 字节。网格不变，每个线程在寄存器内循环 64 次后写两个字。先比输出，再用 `FSRUN_WINDOW=1` 记录多次提交，分别比较每次派发的计数和每次提交的等待时间。
 
 **固定次数的采样循环（2.72 §67）。** 在仓库根目录编译 [sampling_loop.comp](../fixtures/sampling_loop.comp)。`TRIPS` 依次取 2、4、8、16、17、32，分别测阈值 4、4、8、16、16、16。另在 16 次时分别加 `-DFORCE_UNROLL`、`-DKEEP_LOOP`，用阈值 4 验证显式提示。各模块用 `spirv-val` 检查。比较 llvmpipe 与 Mali 前，两端使用同一份小端 RGBA16F 原始纹理（SHA256 前缀 `440550e9`）。`PAN_G2_UNROLL` 取阈值乘 256，另设 0 对照默认路径，每次换用独立的输出文件。
 
