@@ -4659,6 +4659,21 @@ g2_merge_join_copies(bi_context *ctx)
    }
 }
 
+static bool
+g2_immutable_move(const bi_instr *I)
+{
+   if ((I->op != BI_OPCODE_MOV_I32 && I->op != BI_OPCODE_IADD_IMM_I32) ||
+       I->dest[0].type != BI_INDEX_REGISTER || I->dest[0].value >= BI_MAX_REGS ||
+       I->dest[0].offset || I->dest[0].swizzle != BI_SWIZZLE_H01 ||
+       I->src[0].type != BI_INDEX_FAU)
+      return false;
+
+   if (I->op == BI_OPCODE_IADD_IMM_I32)
+      return !I->patch_imm_const_offset && bi_is_value_equiv(I->src[0], va_zero_lut());
+
+   return (I->src[0].value & (BIR_FAU_UNIFORM | BIR_FAU_IMMEDIATE)) != 0;
+}
+
 /* PAN_G2_ISEL bit 21: inside a block, a register copy whose destination already holds the
  * source's value is dropped. Texture coordinate vectors that share components (the same z
  * and LOD for several taps) are rebuilt into the same staging registers by RA, and the
@@ -4669,17 +4684,29 @@ static void
 g2_drop_redundant_copies(bi_context *ctx)
 {
    uint8_t leader[64];
+   const bool constants = pan_g2_isel() & BITFIELD_BIT(23);
 
    bi_foreach_block(ctx, block) {
+      const bi_instr *known[BI_MAX_REGS] = {0};
       for (unsigned r = 0; r < 64; ++r)
          leader[r] = r;
 
       bi_foreach_instr_in_block_safe(block, I) {
          /* A blend shader runs in this register file and clobbers what it likes. */
          if (I->op == BI_OPCODE_BLEND) {
+            memset(known, 0, sizeof(known));
             for (unsigned r = 0; r < 64; ++r)
                leader[r] = r;
             continue;
+         }
+         const bool immutable = constants && g2_immutable_move(I);
+         if (immutable) {
+            const bi_instr *prev = known[I->dest[0].value];
+            if (prev && prev->op == I->op && bi_is_value_equiv(prev->src[0], I->src[0]) &&
+                (I->op == BI_OPCODE_MOV_I32 || prev->index == I->index)) {
+               bi_remove_instruction(I);
+               continue;
+            }
          }
          if (I->op == BI_OPCODE_MOV_I32 && I->nr_dests == 1 &&
              I->dest[0].type == BI_INDEX_REGISTER && I->src[0].type == BI_INDEX_REGISTER &&
@@ -4697,6 +4724,7 @@ g2_drop_redundant_copies(bi_context *ctx)
             }
             /* d now holds the source's value; if d was its own leader, sl != d here. */
             leader[d] = sl == d ? d : sl;
+            known[d] = known[I->src[0].value];
             continue;
          }
 
@@ -4710,6 +4738,7 @@ g2_drop_redundant_copies(bi_context *ctx)
                      leader[r] = r;
                }
                leader[w] = w;
+               known[w] = immutable ? I : NULL;
             }
          }
       }
@@ -4832,7 +4861,7 @@ pan_g2_fuse_csel(void)
    return debug_get_option_g2_fuse_csel();
 }
 
-/* PAN_G2_ISEL (default 3899647 = bits 0-7, 15-17 and 19-21), v15 instruction selection around tests of uniform flag words, which
+/* PAN_G2_ISEL (bits 0-7, 15-17 and 19-21, plus 23 outside Android), v15 instruction selection around tests of uniform flag words, which
  * end every shader Lost Odyssey translates:
  *   bit 0: an if on (x != 0) or (x == 0) branches on x itself, without the compare.
  *   bit 1: a compare read only by selects is folded into each of them (PAN_G2_FUSE_CSEL only
@@ -4884,7 +4913,7 @@ pan_g2_fuse_csel(void)
  */
 /* Default bits 0-7 and 17 (131327) since chain238, plus bit 19 (655615) since chain251, plus bits
  * 15, 16, 20 and 21 (3899647) since chain283. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_isel, "PAN_G2_ISEL", 3899647)
+DEBUG_GET_ONCE_NUM_OPTION(g2_isel, "PAN_G2_ISEL", DETECT_OS_ANDROID ? 3899647 : 12288255)
 
 unsigned
 pan_g2_isel(void)
