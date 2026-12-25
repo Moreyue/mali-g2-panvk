@@ -89,6 +89,7 @@ grid_sequence(VkCommandBuffer cmd, VkCommandBuffer secondary, VkPipelineLayout p
       {3, 4, 3}, {5, 3, 2}, {2, 2, 4}, {5, 3, 2}, {5, 3, 2}, {5, 3, 2},
       {5, 3, 2}, {5, 3, 2}, {5, 3, 2}, {4, 1, 1},
    };
+   VkDeviceSize offset = 0;
    for (uint32_t i = 0; i < sizeof(grids) / sizeof(grids[0]); i++) {
       const VkCommandBuffer dst = i == 8 ? secondary : cmd;
       if (i == 8)
@@ -102,10 +103,21 @@ grid_sequence(VkCommandBuffer cmd, VkCommandBuffer secondary, VkPipelineLayout p
          F(vkCmdBindPipeline)(dst, VK_PIPELINE_BIND_POINT_COMPUTE, i == 8 || i == 12 ? wide : p);
          F(vkCmdBindDescriptorSets)(dst, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds, 0, NULL);
       }
-      F(vkCmdPushConstants)(dst, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(i), &i);
-      if (i == 6) {
-         memcpy(indirect, &grids[i], sizeof(grids[i]));
-         F(vkCmdDispatchIndirect)(dst, args, 0);
+      if (i >= 5 && i <= 7) {
+         /* Keep the same slot and pipeline for direct/indirect/indirect/direct. */
+         F(vkCmdPipelineBarrier)(dst, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
+            &(VkMemoryBarrier){.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+               .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+               .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT},
+            0, NULL, 0, NULL);
+      } else {
+         F(vkCmdPushConstants)(dst, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(i), &i);
+      }
+      if (i == 5 || i == 6 || (i >= 11 && i <= 13)) {
+         memcpy((uint8_t *)indirect + offset, &grids[i], sizeof(grids[i]));
+         F(vkCmdDispatchIndirect)(dst, args, offset);
+         offset += sizeof(grids[i]);
       } else {
          F(vkCmdDispatch)(dst, grids[i].x, grids[i].y, grids[i].z);
       }

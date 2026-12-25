@@ -189,9 +189,25 @@ static void check_sequence(unsigned mode)
       abort();
    printf("4 batches of 128 direct dispatches: %u grid moves\n", moves);
 
+   moves = 0;
+   for (unsigned n = 0; n < 512; n++) {
+      if (!(n % 128)) {
+         memset(&cmd.state, 0, sizeof(cmd.state));
+         memset(regs + 32, 0xa5, 8 * sizeof(*regs));
+      }
+      moves += emit(&cmd, &cs, NULL, regs);
+      if (regs[32] || regs[33] != 63 || regs[34] || regs[35] || regs[36])
+         abort();
+      memset(regs + 37, n, 3 * sizeof(*regs));
+   }
+   if (moves != ((mode & 16) ? 4 : 512) * ((mode & 1) ? 4 : 5))
+      abort();
+   printf("4 batches of 128 indirect dispatches: %u grid moves\n", moves);
+
    for (unsigned n = 0; n < 2048; n++) {
       const unsigned step = n % 32;
-      const bool indirect = step == 9;
+      const bool indirect = (step >= 7 && step <= 9) || step == 13 ||
+                            step == 18 || step == 23;
       cmd.state.cond_render.enabled = step == 13;
       cmd.state.g2_meta_compute = step == 17;
       cs.gs.poly = step == 21;
@@ -201,6 +217,7 @@ static void check_sequence(unsigned mode)
       if (step == 4) cs.info.cs.allow_merging_workgroups ^= 1;
       if (step == 5) cs.cs.local_size = (struct pan_compute_dim){8, 8, 4};
       if (step == 6) cs.cs.local_size = (struct pan_compute_dim){1, 1, 1};
+      if (step == 8) cs.cs.local_size = (struct pan_compute_dim){8, 4, 2};
       if (step == 25) dim = (struct pan_compute_dim){1, 0, 0};
       if (step == 28) dim = (struct pan_compute_dim){UINT32_MAX, 1, 1};
       memcpy(want, regs, sizeof(regs));
@@ -217,8 +234,11 @@ static void check_sequence(unsigned mode)
       emit(&cmd, &cs, indirect ? NULL : &dim, regs);
       if (memcmp(regs, want, sizeof(regs)))
          abort();
-      if (indirect || cs.gs.poly || cmd.state.g2_meta_compute || cmd.state.cond_render.enabled)
+      if (cs.gs.poly || cmd.state.g2_meta_compute || cmd.state.cond_render.enabled ||
+          (indirect && !(mode & 16)))
          memset(regs + 32, 0x5a, 8 * sizeof(*regs));
+      else if (indirect)
+         memset(regs + 37, n, 3 * sizeof(*regs));
    }
 }
 

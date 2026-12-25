@@ -708,26 +708,29 @@ emit_dispatch_grid(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
    }
 
 #if PAN_ARCH == 15
-   if (debug_get_option_g2_dispatch_pack() & 4) {
+   const unsigned pack = debug_get_option_g2_dispatch_pack();
+   if (pack & (4 | 16)) {
       __typeof__(cmdbuf->state.g2_grid) *grid = &cmdbuf->state.g2_grid;
-      if (!dim || cs_cur_block(b) || cs->gs.poly ||
+      if ((!dim && !(pack & 16)) || cs_cur_block(b) || cs->gs.poly ||
           cmdbuf->state.cond_render.enabled || cmdbuf->state.g2_meta_compute) {
          grid->valid = false;
       } else {
-         const bool reuse = grid->valid;
+         const bool reuse = grid->valid && ((pack & 4) || !dim || grid->indirect);
          if (reuse) {
             if (grid->wg_size != wg_size.opaque[0])
                cs_move32_to(b, cs_sr_reg32(b, COMPUTE, WG_SIZE), wg_size.opaque[0]);
-            if (grid->dim.x != dim->x)
+            if (dim && (grid->indirect || grid->dim.x != dim->x))
                cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_X), dim->x);
-            if (grid->dim.y != dim->y)
+            if (dim && (grid->indirect || grid->dim.y != dim->y))
                cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_Y), dim->y);
-            if (grid->dim.z != dim->z)
+            if (dim && (grid->indirect || grid->dim.z != dim->z))
                cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_Z), dim->z);
          }
          grid->valid = true;
+         grid->indirect = !dim;
          grid->wg_size = wg_size.opaque[0];
-         grid->dim = *dim;
+         if (dim)
+            grid->dim = *dim;
          if (reuse)
             return;
       }
@@ -761,6 +764,10 @@ panvk_per_arch(cmd_dispatch_shader)(
    /* The stages src/poly makes of a draw read graphics sysvals, which are something else at the
     * same offsets. */
    const bool num_wg_sysval = !cs->gs.poly;
+#if PAN_ARCH == 15
+   const bool patch_num_wg = indirect && num_wg_sysval &&
+      shader_uses_sysval(cs, compute, num_work_groups);
+#endif
 
    /* Only used for indirect dispatch */
    unsigned wg_per_task = 0;
@@ -808,7 +815,10 @@ panvk_per_arch(cmd_dispatch_shader)(
                       info->indirect.buffer_dev_addr);
          cs_load_to(b, cs_sr_reg_tuple(b, COMPUTE, JOB_SIZE_X, 3),
                     cs_scratch_reg64(b, 0), BITFIELD_MASK(3), 0);
-         cs_move64_to(b, cs_scratch_reg64(b, 0), push_uniforms);
+#if PAN_ARCH == 15
+         if (patch_num_wg || !(debug_get_option_g2_dispatch_pack() & 16))
+#endif
+            cs_move64_to(b, cs_scratch_reg64(b, 0), push_uniforms);
 
          if (num_wg_sysval && shader_uses_sysval(cs, compute, num_work_groups.x)) {
             cs_store32(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_X),
@@ -883,6 +893,10 @@ panvk_per_arch(cmd_dispatch_shader)(
       panvk_per_arch(cmd_signal_barrier)(cmdbuf, info->barrier);
 
    clear_dirty_after_dispatch(cmdbuf);
+#if PAN_ARCH == 15
+   if (patch_num_wg)
+      compute_state_set_dirty(cmdbuf, PUSH_UNIFORMS);
+#endif
 }
 
 #if PAN_ARCH == 15

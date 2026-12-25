@@ -2,7 +2,7 @@
 import argparse
 from hashlib import sha256
 from pathlib import Path
-from struct import pack_into
+from struct import pack_into, unpack_from
 
 
 def reference():
@@ -16,8 +16,11 @@ def reference():
         for z in range(nz):
             for y in range(ny):
                 for x in range(nx * width):
-                    pos = slot * 4096 + z * 512 + y * 64 + x
-                    pack_into("4B", out, 4 * pos, nx, ny, nz, width)
+                    target = 4 if 5 <= slot <= 7 else slot
+                    pos = target * 4096 + z * 512 + y * 64 + x
+                    value = nx | ny << 8 | nz << 16 | width << 24
+                    old, = unpack_from("<I", out, 4 * pos)
+                    pack_into("<I", out, 4 * pos, old + value)
     return out
 
 

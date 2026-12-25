@@ -6,6 +6,7 @@ lib=${1:?driver library path required}
 export MESA_SHADER_CACHE_DISABLE=true CSRUN_ROBUST=1
 unset CSRUN_LOAD CSRUN_GRID_CHECK
 work=$(mktemp -d ./compact.XXXXXX)
+export TMPDIR="$PWD/$work"
 trap 'rm -f "$work"/62.spv.* "$work"/75.spv.* "$work"/84.spv.*; rmdir "$work"' EXIT
 expected='62.spv: 0=1e2dfd0d 1=c2571f50 differ=0
 75.spv: 0=1e2dfd0d 1=ad589e61 differ=0'

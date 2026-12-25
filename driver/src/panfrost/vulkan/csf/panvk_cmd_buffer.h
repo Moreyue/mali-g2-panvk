@@ -937,7 +937,7 @@ struct panvk_cmd_buffer {
       struct g2_track g2_track;
       struct g2_cc g2_cc;
       struct {
-         bool valid;
+         bool valid, indirect;
          uint32_t wg_size;
          struct pan_compute_dim dim;
       } g2_grid;

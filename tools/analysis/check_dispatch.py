@@ -51,7 +51,7 @@ def main():
         subprocess.run([exe], check=True)
         exe = Path(tmp) / "check_dispatch"
         build_test(args.build.resolve(), exe, "dispatch")
-        for cfg in range(16):
+        for cfg in range(32):
             print(f"PANVK_G2_DISPATCH_PACK={cfg}", flush=True)
             subprocess.run([exe], input="".join(grids), text=True, check=True,
                            env=dict(os.environ, PANVK_G2_DISPATCH_PACK=str(cfg), PANVK_G2_WLS_PAD="1"))
