@@ -22,6 +22,7 @@
  *   FSRUN_OUTPUT=s<S>b<N>     select a compute storage image for readback
  *   FSRUN_TEX_FILE_b<N>=file  raw tightly packed mip 0 of a single 2D image
  *   FSRUN_GROUPS=XxY          explicit compute group counts, independent of output size
+ *   FSRUN_INDIRECT=1          submit FSRUN_GROUPS through a host-filled indirect buffer
  *   FSRUN_ROBUST=1            require robustBufferAccess
  *   FSRUN_ROBUST_IMAGE=1      require robustImageAccess (Vulkan 1.3)
  *   FSRUN_WINDOW=1            print submit loop bounds in CLOCK_MONOTONIC_RAW ns
@@ -394,6 +395,11 @@ main(int argc, char **argv)
       fprintf(stderr, "FSRUN_GROUPS requires a compute shader and positive XxY\n");
       return 2;
    }
+   const int indirect = getenv("FSRUN_INDIRECT") && atoi(getenv("FSRUN_INDIRECT"));
+   if (indirect && !gx) {
+      fprintf(stderr, "FSRUN_INDIRECT requires FSRUN_GROUPS\n");
+      return 2;
+   }
    const VkShaderStageFlags stage = compute ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
    const VkPipelineStageFlags shader_stage =
       compute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
@@ -557,7 +563,7 @@ main(int argc, char **argv)
    DLOAD(vkCmdEndRenderPass); DLOAD(vkCmdDraw); DLOAD(vkCmdClearAttachments); DLOAD(vkCmdSetViewport); DLOAD(vkCmdSetScissor);
    DLOAD(vkCmdPipelineBarrier); DLOAD(vkCmdCopyImageToBuffer); DLOAD(vkCmdCopyBufferToImage);
    DLOAD(vkCreateFence); DLOAD(vkResetFences); DLOAD(vkQueueSubmit); DLOAD(vkWaitForFences);
-   DLOAD(vkCreateComputePipelines); DLOAD(vkCmdDispatch);
+   DLOAD(vkCreateComputePipelines); DLOAD(vkCmdDispatch); DLOAD(vkCmdDispatchIndirect);
 
 #define BUFFER(buf, mapped, bytes, use) \
    VkBuffer buf; uint8_t *mapped; do { \
@@ -1009,6 +1015,13 @@ main(int argc, char **argv)
    const VkClearRect c_rect = {.rect = {{0, 0}, {w, h}}, .baseArrayLayer = 0, .layerCount = 1};
    const VkRect2D sc_right = {{(int32_t)(w / 2), 0}, {w - w / 2, h}};
    VkRect2D sc = {{0, 0}, {w, h}};
+   VkBuffer dispatch_buffer = VK_NULL_HANDLE;
+   if (indirect) {
+      const VkDispatchIndirectCommand args = {gx, gy, 1};
+      BUFFER(buffer, mapped, sizeof(args), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+      memcpy(mapped, &args, sizeof(args));
+      dispatch_buffer = buffer;
+   }
    CHECK(vkBeginCommandBuffer(cmds[1], &cbbi));
    for (uint32_t p = 0; p < passes && compute; p++) {
       vkCmdBindPipeline(cmds[1], bind_point, pipeline);
@@ -1017,8 +1030,11 @@ main(int argc, char **argv)
             vkCmdBindDescriptorSets(cmds[1], bind_point, layout, s, 1, &sets[s], set_dyn[s], dyn_offs);
       if (push_size)
          vkCmdPushConstants(cmds[1], layout, stage, 0, push_size, push);
-      vkCmdDispatch(cmds[1], gx ? gx : (w + local[0] - 1) / local[0],
-                    gy ? gy : (h + local[1] - 1) / local[1], 1);
+      if (indirect)
+         vkCmdDispatchIndirect(cmds[1], dispatch_buffer, 0);
+      else
+         vkCmdDispatch(cmds[1], gx ? gx : (w + local[0] - 1) / local[0],
+                       gy ? gy : (h + local[1] - 1) / local[1], 1);
    }
    for (uint32_t p = 0; p < passes && !compute; p++) {
       VkClearValue clears[MAX_RT + 1];
