@@ -54,7 +54,7 @@
  *   FSRUN_VS=file             vertex shader to use in place of the built-in full-screen
  *                             triangle, for a fragment shader that reads varyings (for example
  *                             fixtures/fsrun_vary16.vert: a vec4 at each of locations 0-15)
- *   FSRUN_PASSES=n            render passes per submission (default 1)
+ *   FSRUN_PASSES=n            render passes or ordered compute dispatches per submission
  *   FSRUN_DRAWS=n             full-screen draws per render pass (default 1): overdraw with the
  *                             same shader and state
  *   FSRUN_DEPTH=1             add a D32 depth attachment (cleared to 1.0), depth test
@@ -353,7 +353,17 @@ main(int argc, char **argv)
    uint32_t dyn_offs[64];
    for (unsigned i = 0; i < 64; i++)
       dyn_offs[i] = dyn_off;
-   uint32_t passes = getenv("FSRUN_PASSES") ? strtoul(getenv("FSRUN_PASSES"), NULL, 10) : 1;
+   uint32_t passes = 1;
+   const char *pass_count = getenv("FSRUN_PASSES");
+   if (pass_count) {
+      char *end;
+      unsigned long count = strtoul(pass_count, &end, 10);
+      if (*pass_count < '0' || *pass_count > '9' || *end || !count || count > UINT32_MAX) {
+         fprintf(stderr, "FSRUN_PASSES must be a positive 32-bit integer\n");
+         return 2;
+      }
+      passes = count;
+   }
    const int only_set = getenv("FSRUN_SET") != NULL;
    uint32_t want_set = only_set ? strtoul(getenv("FSRUN_SET"), NULL, 10) : 0;
    if (want_set >= MAX_SETS) { fprintf(stderr, "FSRUN_SET: at most %u sets\n", MAX_SETS - 1); return 1; }
@@ -1049,6 +1059,14 @@ main(int argc, char **argv)
    }
    CHECK(vkBeginCommandBuffer(cmds[1], &cbbi));
    for (uint32_t p = 0; p < passes && compute; p++) {
+      if (p) {
+         const VkMemoryBarrier order = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+         vkCmdPipelineBarrier(cmds[1], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                              1, &order, 0, NULL, 0, NULL);
+      }
       vkCmdBindPipeline(cmds[1], bind_point, pipeline);
       for (uint32_t s = 0; s <= max_set; s++)
          if (set_bindings[s])
