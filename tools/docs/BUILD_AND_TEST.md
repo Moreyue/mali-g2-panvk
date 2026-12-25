@@ -470,6 +470,27 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 ## 离线分析
 
+### 顶点阶段按索引读取 UBO
+
+exp482a 起分别设置 `PAN_G2_UBO_PUSH=23`（默认）和 `PAN_G2_UBO_PUSH=87`（开启位 6）运行下列对照。两档都用同一个驱动文件。
+
+在空目录中将 `REPO`、`FSRUN`、`DRIVER` 分别设为仓库、[vulkan_fsrun](../vulkan_fsrun.c) 和驱动库的绝对路径。[fsrun_affine.py](../fixtures/fsrun_affine.py) 在当前目录生成两个 UBO 的输入和 `ref/` 下的 CPU 参考图。`FSRUN_VS_SHARED=1` 让顶点着色器使用片元模块反射出的描述符布局，因此编译片元模块时保留未使用的 UBO 声明。
+
+```sh
+python3 "$REPO/tools/fixtures/fsrun_affine.py"
+glslangValidator -V "$REPO/tools/fixtures/fsrun_affine.vert" -o vert.spv
+glslangValidator -V "$REPO/tools/fixtures/fsrun_affine.frag" -o frag.spv
+FSRUN_VS=vert.spv FSRUN_VS_SHARED=1 FSRUN_ROBUST=1 \
+  FSRUN_UBO_s0b0=data.bin FSRUN_UBO_s0b1=idx1.bin \
+  FSRUN_VERTICES=3072 FSRUN_DUMP=result.bin \
+  "$FSRUN" "$DRIVER" frag.spv 8 8 1 109
+cmp result.bin ref/1-0.raw
+```
+
+加 `FSRUN_DYN_UBO=256` 对照动态偏移。用 `FSRUN_UBO_RANGE_s0b0=1424` 或 `1432` 单独限制数据缓冲区，分别与 `ref/1-1424.raw`、`ref/1-1432.raw` 比较。1432 字节只覆盖第三个向量的前两个分量。平板部分路径会把范围向上取整到 16 字节边界，读到整个向量。该差异须按普通和动态 UBO 分开记录，与参考不符的用例不能计为通过。
+
+计时时去掉 `FSRUN_DUMP`，设置 `FSRUN_WINDOW=1` 并增加帧数。按上文格式给窗口日志加档位后，运行 `python3 "$REPO/tools/analysis/fsrun_summary.py" measure.log cycles.bin --graphics`。此模式只接受单个颜色目标，`per_pass` 将窗口计数除以 `frames × passes` 后跨进程取中位数。
+
 ### 计算派发网格和存储描述符
 
 在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本先跑 [BIR 调度](../analysis/check_wait_reads.c)、[TLS 访问合并](../analysis/check_spill_runs.c)和 [uniform 转换重算](../analysis/check_uniform_remat.c)的正反例，再按 `PANVK_G2_DISPATCH_PACK` 0–31 共 32 档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用及超限回退。对录制结束时由 CPU 填写的 0–16 项逐字节比对完整描述符，包含 WLS 字段。另按 3 种 `PANVK_G2_VT_TRACK` 设置和 7 种 WLS 阈值检查 WAIT 掩码与依赖。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
