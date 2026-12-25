@@ -41,13 +41,15 @@ def parse(text):
     return key, api, rows, int(cpu[1])
 
 
-def summarize(runs):
+def summarize(runs, dx_gcm_ab=False):
     key = runs[0][0]
     if any(r[0] != key for r in runs):
         raise ValueError("GPU, workload, ABI or output hashes differ")
     apis = ["vulkan", "d3d12"]
-    if len(runs) == 6 and key[1] == "chain":
+    if len(runs) == (8 if dx_gcm_ab else 6) and key[1] == "chain":
         apis.insert(1, "vulkan-uav")
+    if dx_gcm_ab:
+        apis.append("d3d12-36")
     if [r[1] for r in runs] != apis + apis[::-1]:
         raise ValueError("missing or reordered API runs")
     abi, mode, groups, dispatches, count, warmup, digest, adapter, shared = key
@@ -89,6 +91,9 @@ def summarize(runs):
             if lhs in cpu_ns and rhs in cpu_ns else None)
 
     compare("dx_minus_vk", "d3d12", "vulkan")
+    if dx_gcm_ab:
+        compare("dx36_minus_dx4", "d3d12-36", "d3d12")
+        compare("dx36_minus_vk", "d3d12-36", "vulkan")
     if "vulkan-uav" in apis:
         compare("uav_minus_vk", "vulkan-uav", "vulkan")
         compare("dx_minus_uav", "d3d12", "vulkan-uav")
@@ -104,12 +109,23 @@ def main():
     p.add_argument("--linuxfs", type=Path, help="DroidDeck Linux filesystem root")
     p.add_argument("--driver", type=Path, help="absolute path to Linux PanVK")
     p.add_argument("--uav", action="store_true", help="include the broad Vulkan barrier control")
+    p.add_argument("--dx-gcm-ab", action="store_true",
+                   help="ARM64 PanVK shared workload: compare DX12 GCM 4 and 36 with fixed Vulkan controls")
     p.add_argument("--workload", choices=("basic", "shared", "both"),
                    help="basic by default, auto-detected when reading saved runs")
     p.add_argument("--samples", type=int, default=31, choices=range(1, 257), metavar="N")
     args = p.parse_args()
     target = args.target
     prefix = shlex.split(args.prefix)
+    ab_file = args.out / "dx-gcm-ab.json"
+    if target == "read" and ab_file.is_file():
+        args.dx_gcm_ab = True
+    if args.dx_gcm_ab:
+        if target != "read" and (target != "linux-arm64" or not args.driver):
+            p.error("--dx-gcm-ab requires the Linux ARM64 driver")
+        if args.workload not in (None, "shared"):
+            p.error("--dx-gcm-ab is limited to the shared workload")
+        args.workload, args.uav = "shared", True
     if args.linuxfs or args.driver:
         if target != "linux-arm64" or prefix or not (args.driver and args.linuxfs):
             p.error("--linuxfs and --driver belong together on linux-arm64 without --prefix")
@@ -133,6 +149,14 @@ def main():
         (args.out / "sha256.json").write_text(json.dumps({
             f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files}, indent=2))
     report = {"units": "microseconds per batch", "pairs": ["median", "p95"], "cases": []}
+    if args.dx_gcm_ab:
+        settings = {"vk": 4, "uav": 4, "dx": 4, "dx36": 36}
+        if target == "read":
+            if json.loads(ab_file.read_text()) != settings:
+                raise ValueError("unexpected GCM controls")
+        else:
+            ab_file.write_text(json.dumps(settings))
+        report["PAN_G2_GCM_VN"] = settings
     workload = args.workload or "basic"
     if target == "read" and not args.workload and any(args.out.glob("shared-*.txt")):
         workload = "both" if any(args.out.glob("chain-*.txt")) else "shared"
@@ -146,6 +170,8 @@ def main():
         for groups, shared in cases:
             runs = []
             order = ["vk", "dx"]
+            if args.dx_gcm_ab:
+                order.append("dx36")
             name = ("shared-" if shared else "") + f"{mode}-{groups}"
             if mode == "chain" and (args.uav or (target == "read" and
                     (args.out / f"{name}-1-uav.txt").exists())):
@@ -155,20 +181,26 @@ def main():
                 path = stem.with_suffix(".txt")
                 if target != "read":
                     suffix = {"linux-host": "-host", "linux-arm64": "-arm64"}.get(target, ".exe")
-                    binary = "vk" if exe == "uav" else exe
+                    binary = "vk" if exe in ("vk", "uav") else "dx"
                     cmd = prefix + [str((args.bin / (binary + suffix)).resolve()),
                                     "chain-uav" if exe == "uav" else mode, str(groups),
                                     str(dispatches), str(args.samples)]
                     if shared:
                         cmd.append("--shared")
+                    env = (dict(os.environ, PAN_G2_GCM_VN=str(settings[exe]))
+                           if args.dx_gcm_ab else None)
                     with path.open("xb") as out, stem.with_suffix(".log").open("xb") as log:
-                        subprocess.run(cmd, stdout=out, stderr=log, check=True, timeout=90)
+                        subprocess.run(cmd, stdout=out, stderr=log, env=env, check=True, timeout=90)
                 run = parse(path.read_text())
+                if exe == "dx36":
+                    if run[1] != "d3d12":
+                        raise ValueError(f"expected DX12 in {path}")
+                    run = (run[0], "d3d12-36", run[2], run[3])
                 if (run[0][1:4] != (mode, groups, dispatches) or run[0][-1] != shared or
                         (target != "read" and (run[0][0] != target or run[0][4] != args.samples))):
                     raise ValueError(f"wrong executable or parameters in {path}")
                 runs.append(run)
-            report["cases"].append(summarize(runs))
+            report["cases"].append(summarize(runs, args.dx_gcm_ab))
     if len({(case["abi"], case["adapter"]) for case in report["cases"]}) != 1:
         raise ValueError("mixed GPUs or runtime ABIs")
     summary = json.dumps(report, separators=(",", ":"))

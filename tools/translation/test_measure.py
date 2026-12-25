@@ -1,6 +1,13 @@
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from measure import parse, summarize
+from measure import main, parse, summarize
 import record
 
 
@@ -12,6 +19,53 @@ def probe(api, *, abi="linux-arm64", digest="12345678", gpu=6000):
 
 
 class MeasureTests(unittest.TestCase):
+    def test_dx_gcm_ab_runs_and_replay(self):
+        calls = []
+
+        def launch(cmd, *, stdout, env, **kwargs):
+            exe, mode = Path(cmd[3]).name, cmd[4]
+            flag = env["PAN_G2_GCM_VN"]
+            calls.append((exe, mode, flag))
+            api = "d3d12" if exe == "dx-arm64" else "vulkan"
+            if mode == "chain-uav":
+                api, mode = "vulkan-uav", "chain"
+            words = 256 * 64 * (128 if mode == "split" else 1)
+            log = probe(api, gpu=5000 if flag == "36" else 6000)
+            log = log.replace("mode=chain groups=2 dispatches=8", f"mode={mode} groups=256 dispatches=128")
+            log = log.replace("words=128", f"words={words}").replace("warmup=3", "warmup=3 shared=1")
+            stdout.write(log.encode())
+
+        def invoke(*argv):
+            with patch("sys.argv", ["measure.py", *map(str, argv)]), contextlib.redirect_stdout(io.StringIO()) as out:
+                main()
+                return json.loads(out.getvalue())
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, PAN_G2_GCM_VN="12"):
+            root = Path(tmp).resolve()
+            for name in ("vk-arm64", "dx-arm64", "driver.so", "libvkd3d-proton-d3d12.so",
+                         "libvkd3d-proton-d3d12core.so"):
+                (root / name).touch()
+            results = root / "run"
+            with patch("measure.subprocess.run", side_effect=launch):
+                report = invoke("linux-arm64", results, "--bin", root, "--driver", root / "driver.so",
+                                "--linuxfs", root, "--samples", 2, "--dx-gcm-ab")
+            expected = []
+            for mode in ("chain", "split"):
+                seq = [("vk-arm64", mode, "4")]
+                if mode == "chain":
+                    seq.append(("vk-arm64", "chain-uav", "4"))
+                seq.extend([("dx-arm64", mode, "4"), ("dx-arm64", mode, "36")])
+                expected.extend(seq + seq[::-1])
+            self.assertEqual(calls, expected)
+            self.assertEqual(os.environ["PAN_G2_GCM_VN"], "12")
+            self.assertEqual(invoke("read", results), report)
+            for case in report["cases"]:
+                self.assertEqual(case["dx36_minus_dx4_median_us"]["gpu"], -1.0)
+            path = results / "shared-chain-256-3-dx36.txt"
+            path.write_text(path.read_text().replace("hash=12345678", "hash=deadbeef"))
+            with self.assertRaisesRegex(ValueError, "hashes differ"):
+                invoke("read", results)
+
     def test_record_only_is_not_a_timing_run(self):
         header = ("record-only api=d3d12 abi=linux-arm64 mode=chain groups=1 "
                   "dispatches=128 samples=1 warmup=3\nadapter=" + "a" * 32 +
