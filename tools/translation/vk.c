@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "work_spv.h"
+#include "tile_spv.h"
 
 static unsigned
 vkbench_memory_type(const VkPhysicalDeviceMemoryProperties *memory,
@@ -232,8 +233,8 @@ run_bench(const struct config *c)
    VKBENCH_CHECK(vkCreatePipelineLayout(device, &layout_info, NULL, &layout));
    VkShaderModuleCreateInfo shader_info = {
       .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-      .codeSize = sizeof(work_spv),
-      .pCode = work_spv,
+      .codeSize = c->shared ? sizeof(tile_spv) : sizeof(work_spv),
+      .pCode = c->shared ? tile_spv : work_spv,
    };
    VKBENCH_CHECK(vkCreateShaderModule(device, &shader_info, NULL, &shader));
    VkComputePipelineCreateInfo pipeline_info = {

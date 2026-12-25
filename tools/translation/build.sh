@@ -6,6 +6,7 @@ src=$(cd "$(dirname "$0")" && pwd)
 out=${1:?output directory}
 mkdir -p "$out"
 glslangValidator -V --target-env vulkan1.1 --vn work_spv -o "$out/work_spv.h" "$src/work.comp"
+glslangValidator -V --target-env vulkan1.1 -DBENCH_SHARED=1 --vn tile_spv -o "$out/tile_spv.h" "$src/work.comp"
 [ "${2:-}" != headers ] || exit 0
 target=${2:?host or arm64}
 v3=${VKD3D_SOURCE:-/root/v3/src}

@@ -13,4 +13,5 @@ unset LD_PRELOAD
 umask 077
 export PYTHONHOME="$fs/usr" HOME="$PWD" TMPDIR="$PWD"
 exec "$lib/ld-linux-aarch64.so.1" --library-path "$lib" "$fs/usr/bin/python3" -B -s -P \
-    ./measure.py linux-arm64 "$out" --linuxfs "$fs" --driver "$driver" --uav --samples "${SAMPLES:-31}"
+    ./measure.py linux-arm64 "$out" --linuxfs "$fs" --driver "$driver" --uav \
+    --workload "${WORKLOAD:-both}" --samples "${SAMPLES:-31}"

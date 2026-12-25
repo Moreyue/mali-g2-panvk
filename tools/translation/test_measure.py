@@ -23,10 +23,26 @@ class MeasureTests(unittest.TestCase):
         barrier = prefix + "barrier " + record.WIDE + "\n"
         events = (dispatch + barrier) * 512
         record.summarize(header, events, "d3d12", "chain")
+        tile = header.replace("warmup=3", "warmup=3 shared=1")
+        shared = events.replace("wls=0", "wls=2304")
+        record.summarize(tile, shared, "d3d12", "chain", True)
+        for log, trace, flag in ((tile, events, True), (header, shared, False),
+                                 (header, shared, True)):
+            with self.assertRaises(ValueError):
+                record.summarize(log, trace, "d3d12", "chain", flag)
         for bad in (events[:-len(barrier)], events[len(dispatch):],
                     events.replace(record.WIDE, record.NARROW)):
             with self.assertRaises(ValueError):
                 record.summarize(header, bad, "d3d12", "chain")
+
+    def test_shared_pair_requires_matching_workloads(self):
+        def tile(api):
+            return parse(probe(api).replace("warmup=3", "warmup=3 shared=1"))
+
+        vk, dx = tile("vulkan"), tile("d3d12")
+        self.assertTrue(summarize([vk, dx, dx, vk])["shared"])
+        with self.assertRaises(ValueError):
+            summarize([vk, dx, parse(probe("d3d12")), vk])
 
     def test_wide_barrier_control(self):
         vk = parse(probe("vulkan"))

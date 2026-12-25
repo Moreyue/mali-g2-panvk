@@ -13,12 +13,13 @@ import subprocess
 def parse(text):
     lines = text.splitlines()
     m = re.fullmatch(r"bench api=(vulkan|vulkan-uav|d3d12) abi=([\w-]+) mode=(chain|split) "
-                     r"groups=(\d+) dispatches=(\d+) samples=(\d+) warmup=(\d+)",
+                     r"groups=(\d+) dispatches=(\d+) samples=(\d+) warmup=(\d+)( shared=1)?",
                      lines[0] if lines else "")
     if not m or len(lines) < 5:
         raise ValueError("missing probe header or timing rows")
     api, abi, mode = m.groups()[:3]
-    groups, dispatches, count, warmup = map(int, m.groups()[3:])
+    groups, dispatches, count, warmup = map(int, m.groups()[3:7])
+    shared = bool(m[8])
     identity = re.fullmatch(r"adapter=([0-9a-f]{16}|[0-9a-f]{32})", lines[1])
     if not identity or not int(identity[1], 16):
         raise ValueError("missing GPU identity")
@@ -36,7 +37,8 @@ def parse(text):
         if not record + submit + wait:
             raise ValueError("empty timing interval")
         rows.append((record, submit, wait, gpu, record + submit + wait))
-    return (abi, mode, groups, dispatches, count, warmup, sig[2], identity[1]), api, rows, int(cpu[1])
+    key = abi, mode, groups, dispatches, count, warmup, sig[2], identity[1], shared
+    return key, api, rows, int(cpu[1])
 
 
 def summarize(runs):
@@ -48,8 +50,8 @@ def summarize(runs):
         apis.insert(1, "vulkan-uav")
     if [r[1] for r in runs] != apis + apis[::-1]:
         raise ValueError("missing or reordered API runs")
-    abi, mode, groups, dispatches, count, warmup, digest, adapter = key
-    result = dict(abi=abi, mode=mode, groups=groups, dispatches=dispatches,
+    abi, mode, groups, dispatches, count, warmup, digest, adapter, shared = key
+    result = dict(abi=abi, mode=mode, shared=shared, groups=groups, dispatches=dispatches,
                   samples_per_run=count, warmup=warmup, hash=digest, adapter=adapter)
     for api in apis:
         pair = [r for r in runs if r[1] == api]
@@ -88,6 +90,8 @@ def main():
     p.add_argument("--linuxfs", type=Path, help="DroidDeck Linux filesystem root")
     p.add_argument("--driver", type=Path, help="absolute path to Linux PanVK")
     p.add_argument("--uav", action="store_true", help="include the broad Vulkan barrier control")
+    p.add_argument("--workload", choices=("basic", "shared", "both"),
+                   help="basic by default, auto-detected when reading saved runs")
     p.add_argument("--samples", type=int, default=31, choices=range(1, 257), metavar="N")
     args = p.parse_args()
     target = args.target
@@ -115,15 +119,25 @@ def main():
         (args.out / "sha256.json").write_text(json.dumps({
             f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files}, indent=2))
     report = {"units": "microseconds per batch", "pairs": ["median", "p95"], "cases": []}
+    workload = args.workload or "basic"
+    if target == "read" and not args.workload and any(args.out.glob("shared-*.txt")):
+        workload = "both" if any(args.out.glob("chain-*.txt")) else "shared"
+    cases = []
+    if workload != "shared":
+        cases.extend([(1, False), (256, False)])
+    if workload != "basic":
+        cases.append((256, True))
+    dispatches = 128
     for mode in ("chain", "split"):
-        for groups, dispatches in ((1, 128), (256, 128)):
+        for groups, shared in cases:
             runs = []
             order = ["vk", "dx"]
+            name = ("shared-" if shared else "") + f"{mode}-{groups}"
             if mode == "chain" and (args.uav or (target == "read" and
-                    (args.out / f"chain-{groups}-1-uav.txt").exists())):
+                    (args.out / f"{name}-1-uav.txt").exists())):
                 order.insert(1, "uav")
             for i, exe in enumerate(order + order[::-1]):
-                stem = args.out / f"{mode}-{groups}-{i}-{exe}"
+                stem = args.out / f"{name}-{i}-{exe}"
                 path = stem.with_suffix(".txt")
                 if target != "read":
                     suffix = {"linux-host": "-host", "linux-arm64": "-arm64"}.get(target, ".exe")
@@ -131,10 +145,12 @@ def main():
                     cmd = prefix + [str((args.bin / (binary + suffix)).resolve()),
                                     "chain-uav" if exe == "uav" else mode, str(groups),
                                     str(dispatches), str(args.samples)]
+                    if shared:
+                        cmd.append("--shared")
                     with path.open("xb") as out, stem.with_suffix(".log").open("xb") as log:
                         subprocess.run(cmd, stdout=out, stderr=log, check=True, timeout=90)
                 run = parse(path.read_text())
-                if (run[0][1:4] != (mode, groups, dispatches) or
+                if (run[0][1:4] != (mode, groups, dispatches) or run[0][-1] != shared or
                         (target != "read" and (run[0][0] != target or run[0][4] != args.samples))):
                     raise ValueError(f"wrong executable or parameters in {path}")
                 runs.append(run)

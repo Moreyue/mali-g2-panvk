@@ -12,7 +12,7 @@
 #endif
 
 struct config {
-   unsigned groups, dispatches, samples, warmup, independent, wide, record_only;
+   unsigned groups, dispatches, samples, warmup, independent, wide, record_only, shared;
 };
 
 static void
@@ -80,23 +80,38 @@ sample(const struct config *c, unsigned frame, uint64_t record_ns,
       timings[frame - c->warmup] = (struct timing){record_ns, submit_ns, wait_ns, gpu_ns};
 }
 
-/* One batch maps word i to A * x + B * i + C modulo 2^32. Compose the
+static uint32_t
+peer_mix(unsigned i)
+{
+   const unsigned peer = (i & ~63u) + (i + 7u) % 64u;
+   const uint32_t s = (peer + 11u) * 2654435769u;
+   const uint32_t row[] = {s, s + 17u, s ^ 0xfedcba98u, s + 33u, s * 3u,
+                           s - 55u, s ^ 0x76543210u, s - 77u, ~s};
+   const unsigned j = i % 4;
+   return (row[j] ^ row[j + 4]) + row[j + 2] * 31u + row[j + 5];
+}
+
+/* Each step adds i + d and optionally (d + 1) * peer_mix(i). Compose the
  * coefficients once so validation doesn't repeat the entire GPU workload. */
 static int
 verify(const struct config *c, const uint32_t *values)
 {
    const unsigned width = c->groups * 64;
    const unsigned words = width * (c->independent ? c->dispatches : 1);
-   uint32_t b = 0, constant = 0;
+   uint32_t b = 0, constant = 0, mix = 0;
    for (unsigned f = 0; f < c->warmup + c->samples; f++) {
       for (unsigned d = 0; d < (c->independent ? 1 : c->dispatches); d++) {
          b = b * 1664525u + 1;
          constant = constant * 1664525u + 1013904223u + d;
+         mix = mix * 1664525u + d + 1u;
       }
    }
    uint32_t hash = 2166136261u;
    for (unsigned i = 0; i < words; i++) {
-      const uint32_t expected = b * (i + (c->independent ? i / width : 0)) + constant;
+      const unsigned step = c->independent ? i / width : 0;
+      uint32_t expected = b * (i + step) + constant;
+      if (c->shared)
+         expected += (mix + b * step) * peer_mix(i);
       if (values[i] != expected) {
          fprintf(stderr, "word %u got %08x expected %08x\n", i, values[i], expected);
          return 1;
@@ -124,18 +139,28 @@ int run_bench(const struct config *c);
 int
 main(int argc, char **argv)
 {
-   if ((argc != 5 && (argc != 6 || strcmp(argv[5], "--record-only"))) ||
+   if (argc < 5 ||
        (strcmp(argv[1], "chain") && strcmp(argv[1], "split")
 #ifndef BENCH_D3D12
                      && strcmp(argv[1], "chain-uav")
 #endif
                      )) {
-      fprintf(stderr, "usage: %s chain|split groups dispatches samples [--record-only]\n", argv[0]);
+      fprintf(stderr, "usage: %s chain|split groups dispatches samples [--shared] [--record-only]\n", argv[0]);
       return 2;
    }
    struct config c = {arg(argv[2], 65535), arg(argv[3], 4096),
                       arg(argv[4], 256), 3, !strcmp(argv[1], "split"),
-                      !strcmp(argv[1], "chain-uav"), argc == 6};
+                      !strcmp(argv[1], "chain-uav"), 0, 0};
+   for (int i = 5; i < argc; i++) {
+      if (!strcmp(argv[i], "--shared") && !c.shared)
+         c.shared = 1;
+      else if (!strcmp(argv[i], "--record-only") && !c.record_only)
+         c.record_only = 1;
+      else {
+         fprintf(stderr, "unknown or duplicate option: %s\n", argv[i]);
+         return 2;
+      }
+   }
    if ((uint64_t)c.groups * c.dispatches > 262144) {
       fprintf(stderr, "groups * dispatches exceeds 262144\n");
       return 2;
@@ -153,9 +178,9 @@ main(int argc, char **argv)
 #else
    const char *abi = "linux-host";
 #endif
-   printf("%s api=%s abi=%s mode=%s groups=%u dispatches=%u samples=%u warmup=%u\n",
+   printf("%s api=%s abi=%s mode=%s groups=%u dispatches=%u samples=%u warmup=%u%s\n",
           c.record_only ? "record-only" : "bench", api, abi, c.independent ? "split" : "chain",
-          c.groups, c.dispatches, c.samples, c.warmup);
+          c.groups, c.dispatches, c.samples, c.warmup, c.shared ? " shared=1" : "");
    int status = run_bench(&c);
    if (status)
       return status;

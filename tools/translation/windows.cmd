@@ -6,6 +6,7 @@ if "%~1"=="" exit /b 2
 if not exist "%~1" mkdir "%~1"
 pushd "%~1" || exit /b 1
 fxc /nologo /T cs_5_1 /E main /O3 /Fh work_dxbc.h /Vn work_dxbc "%src%work.hlsl" || goto error
+fxc /nologo /T cs_5_1 /E main /O3 /D BENCH_SHARED=1 /Fh tile_dxbc.h /Vn tile_dxbc "%src%work.hlsl" || goto error
 cl /nologo /O2 /std:c11 /MT /I. "%src%dx.c" /Fe:dx.exe d3d12.lib || goto error
 rem Use the installed SDK import library, or generate one from Vulkan entry points.
 if defined VULKAN_SDK (

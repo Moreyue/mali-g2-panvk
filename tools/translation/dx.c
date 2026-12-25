@@ -12,6 +12,7 @@
 #include <vkd3d_device_vkd3d_ext.h>
 #endif
 #include "work_dxbc.h"
+#include "tile_dxbc.h"
 
 /* A failed API call ends the standalone probe without publishing timings. */
 #define CHECK(expr) do { \
@@ -106,8 +107,8 @@ run_bench(const struct config *c)
    ID3D10Blob_Release(blob);
    D3D12_COMPUTE_PIPELINE_STATE_DESC pd = {0};
    pd.pRootSignature = root;
-   pd.CS.pShaderBytecode = work_dxbc;
-   pd.CS.BytecodeLength = sizeof(work_dxbc);
+   pd.CS.pShaderBytecode = c->shared ? tile_dxbc : work_dxbc;
+   pd.CS.BytecodeLength = c->shared ? sizeof(tile_dxbc) : sizeof(work_dxbc);
    ID3D12PipelineState *pso;
    CHECK(ID3D12Device_CreateComputePipelineState(dev, &pd, &IID_ID3D12PipelineState,
                                                (void **)&pso));
