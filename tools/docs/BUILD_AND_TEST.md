@@ -170,6 +170,13 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
 
    从 1 开始选取进入目标场景后的 2–3 帧。Wine 下核对进程的 argv[0]，本版按正斜杠取末段，再截到首个空格。先从进程映射确认抓帧层和驱动。不要让短窗口与初始快照写盘重叠。文件关闭后先执行 `python tools/analysis/gfxr_index.py sample.gfxr` 核对块边界、状态快照和各帧调用数，通常先在平板运行索引。需要完整参数时才通过 Resilio 传回原件并比对 SHA256。完整文件可用 `~/gfxr438/build-host/tools/info/gfxrecon-info` 和同目录树的 `convert/gfxrecon-convert --format jsonl` 解码。索引只读头部，不能证明资源正确或可以重放。检查抓帧层日志，尤其留意设备地址捕获与重放能力。结束后恢复启动环境。包含游戏资源的原始捕获、截图和私有配置不入库。
 
+   **只取初始快照（2.72 §59）。** 用 [gfxr_snapshot.py](../analysis/gfxr_snapshot.py) 按捕获中的资源 ID 取首个完整状态快照的缓冲区和颜色图 mip 0，不需重放。下例仅适用于该捕获，`snapshot` 必须是新目录。LZ4 压缩文件需要 `liblz4.so.1`。平板可先只回传含大小和 SHA256 的 JSON，原始数据保留在本地。快照不含后续派发前发生的写入。
+
+   ```sh
+   python3 gfxr_snapshot.py tg-439b-1600-1602.gfxr snapshot \
+     --buffers 273 13184 13185 13186 --images 514 13098 13164 13169 13182 13190 > hash.json
+   ```
+
    首次离屏回放可在 WSL 中指定软件渲染器，避免占用平板。例子适用于该主机的 Mesa 安装，输出目录预先建好。
 
    ```sh
@@ -194,7 +201,7 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
      --dump-resources-dir "$PWD/dr" "$CAPTURE"
    ```
 
-   用 [gfxr_fsrun.py](../analysis/gfxr_fsrun.py) 从 `dr/*_dr.json` 生成独立的输入目录。脚本支持二维直接派发、已解析工作组数的间接派发、UBO、只读 SSBO、只读取 mip 0 的二维采样图和一张或多张独立存储图。间接网格用直接派发重放，无法测量原间接指令时序。采样图和 UBO 取派发前的 `file`，UBO 已经切片。每张存储图从 `beforeFile` 初始化，第一张的派发后内容保存为 `reference.bin`，其余按集合与绑定编号保存为 `reference-s<S>b<N>.bin`。另行核对 SPIR-V 的视图映射、常量和设备地址，脚本不会重建它们。不能用帧初快照直接替代派发前输入。
+   用 [gfxr_fsrun.py](../analysis/gfxr_fsrun.py) 从 `dr/*_dr.json` 生成独立的输入目录。脚本支持二维直接派发、已解析工作组数的间接派发、UBO、只读 SSBO、只读取 mip 0 的二维采样图和一张或多张独立存储图。默认按解析出的网格直接派发。采样图和 UBO 取派发前的 `file`，UBO 已经切片。每张存储图从 `beforeFile` 初始化，第一张的派发后内容保存为 `reference.bin`，其余按集合与绑定编号保存为 `reference-s<S>b<N>.bin`。另行核对 SPIR-V 的视图映射、常量和设备地址，脚本不会重建它们。不能用帧初快照直接替代派发前输入。
 
    将 `REPO`、`FSRUN`、`SPV` 分别设为仓库、主机 [vulkan_fsrun](../vulkan_fsrun.c) 和原始模块的绝对路径。示例的 `FSRUN_GROUPS` 为 80×46，输出为 1920×368。`FSRUN_TEX_SIZE_s<S>b<N>` 和 `FSRUN_TEX_FILE_s<S>b<N>` 指定单张图的尺寸和紧排 mip 0 原始数据。按捕获启用 `robustBufferAccess`，独立的 `FSRUN_ROBUST_IMAGE` 默认关闭。
 
@@ -216,7 +223,7 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
 
    **景深和 TAA 分开导出（2.72 §58）。** 保留提交 197402、命令缓冲 192919，每次只在 `Dispatch` 数组填一个索引，分别运行 `--dump-resources` 到独立空目录，再分别生成输入。合并导出时 TAA 的 `s0b9` 曾误用景深的缓冲区切片。脚本拒绝跨派发共用的缓冲区文件和执行前后内容不同的 SSBO。`FSRUN_SSBO_s<S>b<N>` 指定初始数据，描述符范围为文件长度。按捕获核对独立采样器，非比较采样器可用 `FSRUN_NEAREST_s<S>b<N>=1` 选择最近邻。
 
-   - 景深 `197058` 用 `_dof_fullres.cs.hlsl_cs_main_6f1dd5dd8a66e104.spv`。核对 `s0b9` 偏移 137264、长度 64 字节。加载 `env.sh` 后再执行 `export FSRUN_NEAREST_s0b2=1`。网格 1220×1，回读 `s0b15`。
+   - 景深 `197058` 用 `_dof_fullres.cs.hlsl_cs_main_6f1dd5dd8a66e104.spv`。核对 `s0b9` 偏移 137264、长度 64 字节。加载 `env.sh` 后再执行 `export FSRUN_NEAREST_s0b2=1`。网格 1220×1，回读 `s0b15`。要测间接命令，保留 `FSRUN_GROUPS=1220x1` 并加 `FSRUN_INDIRECT=1`。主机将 X、Y、1 写入参数缓冲区，实际发出 `vkCmdDispatchIndirect`。未指定网格时会拒绝运行。此方式不恢复上游 GPU 生成参数的依赖。
    - TAA `197075` 用 `_taa.cs.hlsl_cs_main_0.spv`。核对 `s0b9` 偏移 137328、长度 60 字节。用独立环境加载 `env.sh`，网格 160×92。默认回读 `s0b13`，另设 `FSRUN_OUTPUT=s0b14` 核对 `reference-s0b14.bin`。
 
    上述比较只验证同一主机软件驱动的单次派发和整帧回放。另行计时时关闭诊断和输出导出，设 `FSRUN_WINDOW=1` 记录提交循环的 `CLOCK_MONOTONIC_RAW` 起止纳秒，排除初始化和读回。按同一时钟下的采样中点筛选计数器，再除以窗口内的派发次数。
