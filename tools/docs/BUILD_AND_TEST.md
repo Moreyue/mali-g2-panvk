@@ -286,6 +286,24 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 ## 离线分析
 
+### 计算派发网格和存储描述符
+
+在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本按 `PANVK_G2_DISPATCH_PACK` 0–3 四档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
+
+```sh
+python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
+```
+
+实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute453` 目录跑四组检查，通过后再用 `quick453` 对照两种 API。其余开关恢复默认，两个结果目录都要是新目录。
+
+```sh
+PANVK_G2_DISPATCH_PACK=0 sh compute_checks.sh "$ANDROID_DRIVER"
+PANVK_G2_DISPATCH_PACK=3 sh compute_checks.sh "$ANDROID_DRIVER"
+# 切换到 quick453 解压目录
+PANVK_G2_DISPATCH_PACK=0 sh tablet.sh "$DRIVER" result-pack0
+PANVK_G2_DISPATCH_PACK=3 sh tablet.sh "$DRIVER" result-pack3
+```
+
 ### 四组计算着色器检查
 
 优先用 Resilio 的 `drv/compute453.zip`，一次覆盖 quick453a、quick452、quick451（含 `--half`）和 quick449。重建时在 WSL 的仓库根目录执行以下命令。

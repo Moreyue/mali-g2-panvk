@@ -116,6 +116,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_QUIET_SKIP` | 3 | 位 0：屏障里自上次 signal 后没有新工作的源队列不再 signal；位 1：管线屏障的跨队列等待推迟到等待方录新命令、自己 signal 前。LAZY_WAITS 打开时见 2.4 |
 | `PANVK_G2_OWED_COMPUTE` | 0 | 需要 `PANVK_G2_QUIET_SKIP` 位 1、`LAZY_WAITS` 关。位 0：只有没录过工作的计算队列在等片元队列时，IRD 放宽照常进行，计算队列的等待记成欠账，到它要录命令、signal、命令缓冲结束等时机再结清；位 1：计算队列的只读缓存失效一起推后；位 2（值 4）**不安全**，只做反向对照。未上机（2.49） |
 | `PANVK_G2_DISPATCH_NOSIG` | 1 | 应用的派发后不再 signal 计算队列的同步对象（屏障自己会排空再 signal） |
+| `PANVK_G2_DISPATCH_PACK` | **0**（exp454a 起） | v15，3 同时开启两项。位 0 用 MOVE48 成对写入派发网格寄存器，高字超过 65535 时该对回退到两条 MOVE32。动态网格仅合并 X、Y 偏移的清零。位 1 在同一命令缓冲内为 TLS 和 WLS 均为 0 的计算派发复用独立的空存储描述符，非空描述符仍单独分配（2.72 §38） |
 | `PANVK_G2_FRAG_IMPLICIT_INV` | 0 | 1 时片元队列在屏障处不再显式失效只读缓存，依赖 RUN_FRAGMENT 自带的失效（2.3） |
 | `PANVK_G2_FLUSH_DEDUP` | 0 | 1 时连续屏障之间没有新指令、也没有新的自等时，跳过已经做过的缓存刷新（2.3） |
 | `PANVK_G2_LAZY_WAITS` | 0 | 1 时 VT 对 FRAG 的等待和计算队列的等待推迟到可能读到结果的 draw/dispatch 前再发（2.4） |

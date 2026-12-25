@@ -367,3 +367,8 @@ Policy marker: biblioklept
    - 固定 `PAN_G2_GCM_VN=12` 重录 §36 的基础负载和 4 档共享内存负载，每档 5 种模式。除驱动哈希外记录一致。另用[独立用例](BUILD_AND_TEST.md#跨基本块常量复用)在 QEMU 下按 Linux 和模拟 Android 两套配置编译，均为 154 → 130 条。WSL 下换用主机版 `vulkan_csrun`，以 `nobody` 运行 llvmpipe，完整 4 MiB 输出摘要与 CPU 参考一致，脚本也能拒绝错误摘要。
    - 整包基于 `07b0c9c`，驱动补丁与 `69af0a4` 相同。电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp453a-07b0c9c-24c579a0.zip` 和 `drv/quick453a.zip` 的 SHA256 分别为 `246bc51f350bdbf335a8647257135b108d285e3375fb36bd2f9abff6262668e0`、`79ca40c3b1c7b4492279d480f6d37a9fe8216dd58eda0b0b72a4e50199b93058`。平板离线，未安装、未发布，Mali 输出和性能待测。
    - [合并检查包](BUILD_AND_TEST.md#四组计算着色器检查) `drv/compute453.zip` 的 SHA256 为 `156ed5db9d68eeac3f6e7cc549b1e13f54b0f44027e78e0a215ca3e93f118448`。含 9 个 SPIR-V，四个原包中的同名文件逐字节一致。WSL 换用主机执行器并更新清单后，`nobody` 下 llvmpipe 四组通过。root 和清单不符均被拒绝，故意改错一项后其余三项继续运行，最终返回失败。
+
+38. **合并计算派发网格写入并复用空存储描述符（exp454a，2026-12-25）**。提交 `58e4ae4` 增加 v15 的 `PANVK_G2_DISPATCH_PACK`，默认 0。[主机检查](BUILD_AND_TEST.md#计算派发网格和存储描述符)解码实际 CSF 指令，四档各通过 125 组边界网格。启用位 0 后，§17 日志中 11482 次直接派发的网格设置从 68892 条减至 34446 条，动态网格每次从 3 条减至 2 条。
+   - 将 GFXReconstruct 三帧的派发记录与 `calls.jsonl` 逐项核对。每帧直接派发 238 次、间接 213 次，直接网格最大 X 为 5120、Z 为 1。按此推算，网格设置每帧 2067 → 1140 条，少 7416 字节，未测耗时。
+   - 每档清空命令缓冲状态 3 次，共模拟 3072 次混合派发。启用位 1 后，底层模拟分配的描述符从 3075 个减至 2310 个。ARM64 QEMU 下用 `record.py` 对四档各录制 basic、shared 两种负载和五种模式，40 组结果除驱动哈希外均与 exp453a 一致。
+   - 整包基于 `6010096`，驱动补丁与 `58e4ae4` 相同。电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp454a-6010096-ecbe62b8.zip` 的 SHA256 为 `8f6ebab6be2d3e904bb4a8d139a629bd12b5f92c9deafffb90b24623a89566c4`。平板离线，未安装、未发布，Mali 输出和性能待测。
