@@ -62,23 +62,41 @@ class LiveFramesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "lost"):
             live.summarize(self.d)
 
-    def test_empty_draw_slot_isolated_and_restored(self):
+    def test_idvs_counters_per_present(self):
+        path = self.d / "perf.bin"
+        rows = [list(row) for row in live.RECORD.iter_unpack(path.read_bytes())]
+        for row in rows:
+            row[151], row[166], row[194], row[201], row[492] = 50, 2, 12, 70, 31
+        path.write_bytes(b"".join(live.RECORD.pack(*row) for row in rows))
+        m = live.summarize(self.d)["medians"][0]
+        self.assertEqual(m["position_warps_per_frame"], 50)
+        self.assertEqual(m["varying_warps_per_frame"], 2)
+        self.assertEqual(m["position_wait_per_frame"], 12)
+        self.assertEqual(m["visible_dvs_per_frame"], 70)
+        self.assertEqual(m["dvs_warps_per_frame"], 31)
+
+    def test_live_slot_isolated_and_restored(self):
+        for index in (7, 8):
+            with self.subTest(index=index):
+                self.check_live_slot(index)
+
+    def check_live_slot(self, index):
         slot = self.d / "live"
         original = b"\xff"*256
         slot.write_bytes(original)
-        out = self.d / "sample"
+        out = self.d / f"sample{index}"
         out.mkdir()
         seen = []
         def read_slots():
-            seen.append(live.struct.unpack_from("<ii", slot.read_bytes(), 24))
+            seen.append(live.struct.unpack_from("<iii", slot.read_bytes(), 4 * (index - 1)))
         with patch.object(live, "check_mapping"), patch.object(live, "mark", side_effect=read_slots), \
                 patch.object(live.time, "sleep"), patch.object(live.subprocess, "Popen") as proc:
             proc.return_value.poll.return_value = None
             proc.return_value.wait.return_value = 0
-            live.sample(out, slot, 1, "counter_timeline", 7)
-        self.assertEqual(seen, [(-1, m) for m in live.ORDER for _ in range(2)])
+            live.sample(out, slot, 1, "counter_timeline", index)
+        self.assertEqual(seen, [(-1, m, -1) for m in live.ORDER for _ in range(2)])
         self.assertEqual(slot.read_bytes(), original)
-        self.assertEqual(json.loads((out / "slot.json").read_text()), 7)
+        self.assertEqual(json.loads((out / "slot.json").read_text()), index)
 
     def test_sampler_failure_restores_slot(self):
         data = b"\xff"*256

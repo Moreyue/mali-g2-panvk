@@ -473,7 +473,7 @@ g2_can_pipeline_zs(const struct pan_fb_layout *fb)
 
 #if PAN_ARCH == 15
 #define PANVK_IDVS_SHADING_MODE                                                 \
-   (cmdbuf->state.g2_idvs_early && !(panvk_per_arch(g2_idvs_early)() & 4)                          \
+   (cmdbuf->state.g2_idvs_early_hw                                              \
        ? MALI_IDVS_SHADING_MODE_EARLY : MALI_IDVS_SHADING_MODE_DEFERRED)
 #else
 #define PANVK_IDVS_SHADING_MODE                                                 \
@@ -791,7 +791,7 @@ g2_pprof_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader_variant
    d->ls = (uint32_t)vs->info.stats.valhall.ls;
    d->attribs = util_bitcount(cmdbuf->vk.dynamic_graphics_state.vi->attributes_valid);
    d->flags = vs->info.writes_global | (cmdbuf->state.gfx.fs.shader == NULL) << 1 |
-              cmdbuf->state.g2_idvs_early << 2;
+              cmdbuf->state.g2_idvs_early_hw << 2;
    d->draw = *draw;
    if (panvk_g2_profile_pid)
       panvk_g2_trace("draw slot=%u vs=%08x bytes=%u flags=%u indirect=%u count=%u instances=%u",

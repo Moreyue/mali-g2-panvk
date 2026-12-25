@@ -3956,6 +3956,10 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
    /* Earlier command buffers may have left it to this one. */
    cmdbuf->state.g2_inv_owed = g2_inv_lazy_mask();
    cmdbuf->state.g2_idvs_early = g2_early_begin(to_panvk_device(cmdbuf->vk.base.device));
+   const unsigned idvs_mode = panvk_per_arch(g2_idvs_early)();
+   cmdbuf->state.g2_idvs_early_hw =
+      idvs_mode == 0 ? panvk_g2_live(PANVK_G2_LIVE_IDVS_EARLY, 0) == 1
+                     : cmdbuf->state.g2_idvs_early && !(idvs_mode & 4);
 #endif
 
    if (PANVK_DEBUG(FORCE_SIMULTANEOUS)) {

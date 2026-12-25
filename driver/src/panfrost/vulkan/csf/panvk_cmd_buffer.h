@@ -943,6 +943,7 @@ struct panvk_cmd_buffer {
       } g2_grid;
       /* PANVK_G2_IDVS_EARLY: draws shade their varyings with their positions. */
       bool g2_idvs_early;
+      bool g2_idvs_early_hw;
       /* PANVK_G2_INV_LAZY: subqueues that have to invalidate the read-only caches before their
        * next shader that reads images. */
       uint32_t g2_inv_owed;

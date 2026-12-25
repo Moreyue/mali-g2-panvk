@@ -1,4 +1,4 @@
-"""Time indirect task grouping (slot 6) or empty draw skipping (slot 7) against presents.
+"""Compare indirect tasks (6), empty draws (7) or early varying shading (8) against presents.
 
 Run sample as the app and record overlapping --latency dumps as shell, in parallel.
 Read either on device or after sync. Only Python's standard library is needed.
@@ -22,6 +22,9 @@ COUNTERS = {
     "gpu_per_frame": 6, "compute_per_frame": 34, "fragment_per_frame": 50,
     "compute_jobs_per_present": 35, "fragment_jobs_per_present": 51,
     "tiler_jobs_per_present": 67, "tiler_active_per_present": 134,
+    "position_warps_per_frame": 151, "varying_warps_per_frame": 166,
+    "position_wait_per_frame": 194, "visible_dvs_per_frame": 201,
+    "dvs_warps_per_frame": 492, "icache_starved_per_frame": 418,
     "core_active_per_frame": 412, "tex_starved_per_frame": 424,
     "tex_stalled_per_frame": 498, "lsc_stalled_per_frame": 502,
     "tex_external_read_beats_per_frame": 445, "l2_external_read_beats_per_frame": 290,
@@ -153,7 +156,8 @@ if __name__ == "__main__":
     record.add_argument("live", type=Path)
     record.add_argument("pid", type=int)
     record.add_argument("sampler", type=Path)
-    record.add_argument("--slot", type=int, choices=(6, 7), default=6)
+    record.add_argument("--slot", type=int, choices=(6, 7, 8), default=6,
+                        help="slot 8 requires PANVK_G2_IDVS_EARLY=0 before startup")
     read = sub.add_parser("read")
     read.add_argument("folder", type=Path)
     read.add_argument("--fixed-view", action="store_true",
