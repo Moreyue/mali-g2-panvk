@@ -1,4 +1,9 @@
 #version 450
+#ifdef SPILL_HALF
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#define SPILL_BRANCH 1
+#endif
 #extension GL_EXT_control_flow_attributes : require
 #ifndef WORDS
 #define WORDS 72
@@ -22,10 +27,18 @@ void main()
    [[dont_unroll]] for (uint round = 0; round <= (id & 3u); ++round) {
       [[branch]] if (((round + id) & 1u) != 0u) {
          [[unroll]] for (uint i = 0; i < WORDS; ++i)
+#ifdef SPILL_HALF
+            acc = (acc + pack32(u16vec2(taps[WORDS - 1u - i] >> 16, acc))) * 2246822519u;
+#else
             acc = (acc + taps[WORDS - 1u - i]) * 2246822519u;
+#endif
       } else {
          [[unroll]] for (uint i = 0; i < WORDS; ++i)
+#ifdef SPILL_HALF
+            acc = (acc ^ pack32(u16vec2(acc >> 16, taps[i]))) * 2654435769u;
+#else
             acc = (acc ^ taps[i]) * 2654435769u;
+#endif
       }
    }
 #else
