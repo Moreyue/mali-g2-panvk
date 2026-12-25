@@ -1393,7 +1393,21 @@ g2_tex_dual_match(nir_tex_instr *a, nir_tex_instr *b)
    return true;
 }
 
-/* PAN_G2_ISEL bit 20: on the lowered NIR the C backend compiles (so replay_nir sees it too),
+/* Keep the two results in two registers. The second texture can only
+ * return a prefix of its channels, so it must supply the red channel.
+ */
+static bool
+g2_tex_dual_scalar(nir_tex_instr *tex)
+{
+   struct pan_va_tex_flags flags;
+   memcpy(&flags, &tex->backend_flags, sizeof(flags));
+   return tex->op == nir_texop_txl && tex->sampler_dim == GLSL_SAMPLER_DIM_2D &&
+          !tex->is_array && !tex->is_shadow && !flags.texel_offset &&
+          flags.lod_mode == BI_VA_LOD_MODE_ZERO_LOD && tex->def.bit_size == 32 &&
+          util_bitcount(nir_def_components_read(&tex->def)) == 1;
+}
+
+/* PAN_G2_ISEL bits 20 (fragment) and 25 (scalar vertex/compute): on the lowered NIR,
  * two TEX_SINGLE-class ops in one block that read the same coordinates through narrow handles
  * become one nir_texop_dual_pan, which bi_emit_tex_valhall packs as TEX_DUAL. The pair is
  * sampled where the first one was; the second one's sources are the same values. */
@@ -1401,6 +1415,7 @@ bool
 pan_nir_g2_fuse_tex_dual(nir_shader *nir)
 {
    bool progress = false;
+   const bool scalar = nir->info.stage != MESA_SHADER_FRAGMENT;
 
    nir_foreach_function_impl(impl, nir) {
       bool impl_progress = false;
@@ -1411,17 +1426,25 @@ pan_nir_g2_fuse_tex_dual(nir_shader *nir)
       nir_foreach_block(block, impl) {
          util_dynarray_clear(&open);
          nir_foreach_instr_safe(instr, block) {
-            if (instr->type != nir_instr_type_tex)
+            if (instr->type != nir_instr_type_tex) {
+               /* Never move a scalar sample across a barrier or memory write. */
+               if (scalar && instr->type != nir_instr_type_alu &&
+                   instr->type != nir_instr_type_load_const)
+                  util_dynarray_clear(&open);
                continue;
+            }
 
             nir_tex_instr *tex = nir_instr_as_tex(instr);
             uint32_t hb;
-            if (!g2_tex_dual_candidate(tex, &hb))
+            if (!g2_tex_dual_candidate(tex, &hb) ||
+                (scalar && !g2_tex_dual_scalar(tex)))
                continue;
 
+            const bool swap = scalar && nir_def_components_read(&tex->def) != 1;
             nir_tex_instr **match = NULL;
             util_dynarray_foreach(&open, nir_tex_instr *, prev) {
-               if (g2_tex_dual_match(*prev, tex)) {
+               if ((!swap || nir_def_components_read(&(*prev)->def) == 1) &&
+                   g2_tex_dual_match(*prev, tex)) {
                   match = prev;
                   break;
                }
@@ -1441,6 +1464,8 @@ pan_nir_g2_fuse_tex_dual(nir_shader *nir)
 
             int h = nir_tex_instr_src_index(ta, nir_tex_src_texture_handle);
             b.cursor = nir_before_instr(&ta->instr);
+            if (swap)
+               SWAP(ha, hb);
             nir_src_rewrite(&ta->src[h].src, nir_imm_ivec2(&b, ha, hb));
 
             const unsigned n = ta->def.num_components;
@@ -1448,8 +1473,8 @@ pan_nir_g2_fuse_tex_dual(nir_shader *nir)
             ta->def.num_components = n * 2;
 
             b.cursor = nir_after_instr(&ta->instr);
-            nir_def *res_b = nir_channels(&b, &ta->def, BITFIELD_MASK(n) << n);
-            nir_def *res_a = nir_channels(&b, &ta->def, BITFIELD_MASK(n));
+            nir_def *res_b = nir_channels(&b, &ta->def, BITFIELD_MASK(n) << (swap ? 0 : n));
+            nir_def *res_a = nir_channels(&b, &ta->def, BITFIELD_MASK(n) << (swap ? n : 0));
             nir_def_rewrite_uses_after(&ta->def, res_a);
             nir_def_replace(&tex->def, res_b);
             impl_progress = true;

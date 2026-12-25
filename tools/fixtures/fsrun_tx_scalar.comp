@@ -1,0 +1,35 @@
+#version 450
+// PAN_G2_ISEL bit 25. Run vulkan_fsrun with FSRUN_TEX_FORMAT_b4=97.
+// Distinct bindings and output channels expose a reversed handle or result.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D t0;
+layout(binding = 1) uniform sampler2D t1;
+layout(binding = 2) uniform sampler2D t2;
+layout(binding = 3) uniform sampler2D t3;
+layout(binding = 4, rgba16f) writeonly uniform image2D dst;
+
+void main()
+{
+   ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+   vec2 uv = (vec2(id) + 0.5) / vec2(imageSize(dst));
+#ifdef TEST_RED
+   float a = textureLod(t0, uv, 0.0).r;
+#else
+   float a = textureLod(t0, uv, 0.0).b;
+#endif
+   float c = textureLod(t2, uv.yx, 0.0).r;
+#ifdef TEST_BARRIER
+   imageStore(dst, id, vec4(a, c, a, c));
+   memoryBarrierImage();
+   barrier();
+#endif
+#ifdef TEST_MASK
+   float b = textureLod(t1, uv, 0.0).g;
+   vec4 v = textureLod(t3, uv.yx, 0.0);
+   float d = v.a + v.g;
+#else
+   float b = textureLod(t1, uv, 0.0).r;
+   float d = textureLod(t3, uv.yx, 0.0).a;
+#endif
+   imageStore(dst, id, vec4(a, b, c, d));
+}

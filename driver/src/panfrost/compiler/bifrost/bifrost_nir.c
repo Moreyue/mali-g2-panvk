@@ -2842,8 +2842,11 @@ bifrost_compile_shader_nir(nir_shader *nir,
 
    /* PAN_G2_ISEL bit 20: TEX_DUAL. After GCM has placed the texture ops, before the
     * constant handles are scalarized. */
-   const bool tex_dual = arch >= 15 && is_fs && !bi_use_kraid(nir, arch) &&
-                         (pan_g2_isel() & BITFIELD_BIT(20));
+   const bool scalar_dual = nir->info.stage == MESA_SHADER_VERTEX ||
+                            nir->info.stage == MESA_SHADER_COMPUTE;
+   const bool tex_dual = arch >= 15 && (is_fs || scalar_dual) &&
+                         !bi_use_kraid(nir, arch) &&
+                         (pan_g2_isel() & BITFIELD_BIT(is_fs ? 20 : 25));
    if (tex_dual)
       NIR_PASS(_, nir, pan_nir_g2_fuse_tex_dual);
    bi_scalarize_consts_and_phis(nir, arch);
