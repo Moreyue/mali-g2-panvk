@@ -5002,6 +5002,46 @@ g2_merge_tls(bi_context *ctx)
 }
 
 static void
+g2_compact_spill_slots(bi_context *ctx)
+{
+   uint64_t used = 0, fixed = 0;
+   uint8_t remap[64];
+
+   bi_foreach_instr_global(ctx, I) {
+      unsigned words = va_direct_tls_words(I);
+      if (!words)
+         continue;
+      unsigned slot = I->byte_offset / 4;
+      if (slot + words > ARRAY_SIZE(remap))
+         return;
+      uint64_t mask = BITFIELD64_MASK(words) << slot;
+      used |= mask;
+      if (words > 1)
+         fixed |= mask;
+   }
+
+   uint64_t packed = fixed;
+   u_foreach_bit64(slot, used & ~fixed) {
+      unsigned dst = ffsll(~packed) - 1;
+      remap[slot] = dst;
+      packed |= BITFIELD64_BIT(dst);
+   }
+
+   unsigned size = ALIGN_POT(util_last_bit64(packed) * 4, 16);
+   if (size >= ctx->info.tls_size)
+      return;
+
+   bi_foreach_instr_global(ctx, I) {
+      if (va_direct_tls_words(I) != 1)
+         continue;
+      unsigned slot = I->byte_offset / 4;
+      if (!(fixed & BITFIELD64_BIT(slot)))
+         I->byte_offset = remap[slot] * 4;
+   }
+   ctx->info.tls_size = size;
+}
+
+static void
 g2_coalesce_word_copies(bi_context *ctx)
 {
    bi_foreach_block(ctx, block) {
@@ -5082,6 +5122,9 @@ bi_opt_post_ra(bi_context *ctx)
 
    if (ctx->arch >= 15 && ctx->info.tls_size && (pan_g2_isel() & BITFIELD_BIT(24)))
       g2_merge_tls(ctx);
+
+   if (ctx->g2_saved_spills && (pan_g2_spill() & BITFIELD_BIT(5)))
+      g2_compact_spill_slots(ctx);
 
    if (ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE &&
        (pan_g2_gcm_vn() & BITFIELD_BIT(5)))

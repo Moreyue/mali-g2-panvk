@@ -2,6 +2,7 @@
 
 Run self-tests without arguments, or compare two v15 binaries. The default
 input format is PANVK_G2_DUMP_BIN. Pass --raw for replay_nir binaries.
+Use --compacted-size BYTES when only the direct scalar TLS offsets may change.
 Only direct TLS ordering is checked. Arbitrary pointer aliasing, operand register
 hazards and divergent execution outside the logical CFG require other checks.
 """
@@ -17,7 +18,7 @@ sys.path.insert(0, str(ROOT / "driver/src/panfrost/compiler/bifrost/valhall"))
 from va_v15_isa import ISA
 
 
-def load_code(path, raw=False):
+def binary(path, raw=False):
     data = Path(path).read_bytes()
     if not raw:
         if len(data) < 16 or struct.unpack_from("<I", data, 4)[0] != len(data) - 16:
@@ -25,6 +26,11 @@ def load_code(path, raw=False):
         data = data[16:]
     if not data or len(data) % 8:
         raise ValueError("Expected nonempty 64-bit instruction words")
+    return data
+
+
+def load_code(path, raw=False):
+    data = binary(path, raw)
     isa = ISA(15)
     code = []
     for (word,) in struct.iter_unpack("<Q", data):
@@ -60,6 +66,37 @@ def expanded_accesses(code):
             out.extend((name, offset, reg + (offset - start) // 4)
                        for offset in range(start, end, 4))
     return out
+
+
+def check_compaction(before, after, original, candidate, size):
+    """Only a scalar TLS offset may change. Check for aliases even with wide accesses."""
+    if (size < 0 or size % 16 or len(before) != len(after)
+            or len(original) != len(candidate) or len(original) != len(before) * 8):
+        raise ValueError("Invalid TLS size or changed program length")
+    mapping, inverse = {}, {}
+    for pc, (left, right) in enumerate(zip(before, after)):
+        a = direct_tls(left)
+        b = direct_tls(right)
+        delta = (struct.unpack_from("<Q", original, pc * 8)[0] ^
+                 struct.unpack_from("<Q", candidate, pc * 8)[0])
+        if a is None or b is None:
+            if a != b or delta:
+                raise ValueError(f"Non-TLS instruction changed at {pc}")
+            continue
+        op, lo, hi, reg = a
+        new_op, start, end, new_reg = b
+        if (op, hi - lo, reg) != (new_op, end - start, new_reg):
+            raise ValueError(f"Access changed at {pc}")
+        if lo < 0 or start < 0 or end > size:
+            raise ValueError(f"TLS out of bounds at {pc}")
+        # The signed byte offset occupies bits 8..23 in v15 LOAD/STORE.i32.
+        if delta != ((lo ^ start) << 8) or (hi - lo != 4 and delta):
+            raise ValueError(f"Unexpected encoding change at {pc}")
+        for i in range(0, hi - lo, 4):
+            if (mapping.setdefault(lo + i, start + i) != start + i or
+                    inverse.setdefault(start + i, lo + i) != lo + i):
+                raise ValueError(f"Inconsistent or aliased TLS word at {pc}")
+    return mapping
 
 
 def check_widths(code):
@@ -151,6 +188,27 @@ def self_test():
     assert not check_waits([store, ("NOP", "", {"flow": 9}), load, end])[0]
     assert check_waits([store, load, ("NOP", "", {"flow": 1}), end])[0]
     print("15 TLS comparison, boundary and dependency cases passed")
+    def compact(old, new, size=16, extra=0):
+        def encode(seq):
+            return b"".join(struct.pack("<Q", i[2]["offset"] << 8) for i in seq)
+        modified = bytearray(encode(new))
+        modified[0] ^= extra
+        return check_compaction(old, new, encode(old), modified, size)
+
+    high = tls("LOAD", 32, 32, 9, 1)
+    low = tls("LOAD", 32, 8, 9, 1)
+    assert compact([store, high], [store, low]) == {0: 0, 4: 4, 32: 8}
+    assert compact([tls("LOAD", 32, 252, 9, 1)], [low]) == {252: 8}
+    assert check_compaction([end], [end], bytes(8), bytes(8), 0) == {}
+    for case in (([store, high], [store, load]), ([high, high], [low, load]),
+                 ([high], [high]), ([high], [low], 16, 1),
+                 ([store], [tls("STORE", 64, 8, 4, 0)])):
+        try:
+            compact(*case)
+        except ValueError:
+            continue
+        raise AssertionError(case)
+    print("8 TLS compaction cases passed")
 
 
 def main():
@@ -158,7 +216,10 @@ def main():
     parser.add_argument("baseline", nargs="?", type=Path)
     parser.add_argument("candidate", nargs="?", type=Path)
     parser.add_argument("--raw", action="store_true")
+    parser.add_argument("--compacted-size", type=int, help="verify a TLS remap into this many bytes")
     args = parser.parse_args()
+    if args.compacted_size is not None and not args.candidate:
+        parser.error("--compacted-size requires two binaries")
     if args.baseline is None:
         self_test()
         return
@@ -175,8 +236,13 @@ def main():
         results.append(out)
         codes.append(code)
     same = expanded_accesses(codes[0]) == expanded_accesses(codes[1])
-    print(json.dumps(dict(expanded_tls_equal=same, checks=results), indent=2))
-    if not same or any(r["violations"] or r["width_violations"] for r in results):
+    report = dict(expanded_tls_equal=same, checks=results)
+    if args.compacted_size is not None:
+        report["tls_remap"] = check_compaction(*codes, binary(args.baseline, args.raw),
+                                               binary(args.candidate, args.raw), args.compacted_size)
+    print(json.dumps(report, indent=2))
+    if (not same and args.compacted_size is None) or any(
+            r["violations"] or r["width_violations"] for r in results):
         raise SystemExit(1)
 
 
