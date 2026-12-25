@@ -419,3 +419,10 @@ Policy marker: biblioklept
    - Linux 157 个输入的 153 份唯一机器码与 exp459a 一致。ARM64 QEMU 下 vkd3d-proton 和 Vulkan 的 basic、shared 共 10 种模式，四档共 40 组录制、屏障和内存申请记录与旧基线一致。
    - [网格用例](BUILD_AND_TEST.md#七组计算着色器检查)每遍 16 次派发，覆盖间接派发、次级命令缓冲、填充、切换管线和工作组宽度。普通用户用 llvmpipe 跑七组均通过，网格四档各 3 遍的 4 MiB 输出摘要与 CPU 参考一致。脚本拒绝 root、损坏包和错误输出哈希。
    - 电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp460a-1157912-f43e07a0.zip` 和 `drv/compute460.zip` 的 SHA256 分别为 `640181f4ee3baecc56deb7f64cb83a932fdf3c584e7bb9e6945ce74ba72beb24`、`4997826b238dc1903f24cb906f8fbfc3d3ad62767ef976f69d371df4bbae5587`。平板离线，未安装、未发布，Mali 输出和耗时待测。
+
+47. **压紧计算着色器的溢出槽（exp461a，2026-12-25）**。提交 `69a7e5e` 增加 v15 的 `PAN_G2_SPILL` 位 5，默认关闭。位 2 或 4 已把部分溢出值保留在寄存器后，压紧剩余标量 TLS 槽。变体选择不变，编译缓存键已包含该开关。
+   - 各编译 157 个输入。Linux 19 → 51 有 8 个缩小，按单个着色器独立计算有 7 个降档（容量向上取整到 2 的幂）。模拟 Android 17 → 49 有 12 个缩小、11 个降档（含 1 个归零）。§17 重视角全分辨率景深 6f 在 Linux 下从 80 降至 48 字节/线程，独立计算从 128 降至 64。实际按命令缓冲内最大 TLS 分配。
+   - 按 SPIR-V 唯一字节数和 `vkBeginCommandBuffer` 记录复核三帧，GI 候选追踪与上述景深分别同处命令缓冲 707、1500、10827。GI 仍需 192 字节/线程，仅计算这些派发，三帧就至少需要 256 字节档，景深的局部访问范围缩小。后续可评估按派发从 `device->wls.tls[shift]` 选档，同时核对多档常驻的内存成本。
+   - 同开 ISEL 位 24 和 LATENCY 位 7 时有 5 个缩小。三组共 25 对变化的机器码经 [tls_verify.py](../analysis/tls_verify.py) 逐字核对，只有直接标量 TLS 地址改变，宽访问不动，未见别名、越界或漏等。每组各 13 个未知指令字保持一致，15+8 个自测通过。ARM64 QEMU 两档下 DX12 和 Vulkan 的 basic、shared 共 10 种录制与基线一致，这些着色器均无溢出。
+   - 提交 `3b207f7` 增加[第八组检查](BUILD_AND_TEST.md#八组计算着色器检查)。模拟 Android 的直线和分支用例分别从 16 降至 0、80 降至 64 字节/线程。普通用户用 llvmpipe 跑八组通过，两个新用例共 512 个输出字与 CPU 参考一致，脚本拒绝 root、包篡改和错误摘要。
+   - 电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp461a-5eb37ff-49a79d35.zip`、`drv/compute461.zip` 的 SHA256 分别为 `0797180575978b3a10a1c427c3d1ad04d1baae7c5b9d1bcd3e5639310f14d329`、`3f1ff4e815e6f6a3d8f5266d402cff5d981e869053da6de5cc1b5d6c507f1384`。平板离线，未安装、未发布。
