@@ -432,3 +432,7 @@ Policy marker: biblioklept
    - [主机检查](BUILD_AND_TEST.md#计算派发网格和存储描述符)在 16 档各跑 3 轮，每轮重置后检查 1024 次派发。另对 0–16 项回填逐字节核对含 WLS 的完整描述符，21 × 2304 组 WLS 等待检查通过。157 个输入的 153 份唯一机器码与 exp461a 逐字节一致。
    - WSL ARM64 QEMU 配合 fakekbase，8 个着色器各录制 17 次，0/8 的分配和派发统计相同。DX12 和 Vulkan 的 basic、shared 共 10 种录制及分配也一致，这些基准着色器的 TLS 均为 0。
    - 电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp462a-5442b3a-b16c2790.zip` 的 SHA256 为 `c38fbcfce33222c28e923a036fd01fe53e25a46081b76aa8575459e7935d6450`。沿用 compute461 和 quick458。平板离线，未安装。
+
+49. **区分 DX12 和 Vulkan 调用线程与其他线程的 CPU 核时（2026-12-25）**。提交 `cd03879` 为[各项对照](BUILD_AND_TEST.md#dx12-和-vulkan-对照)增加 `_caller_mean_us` 和 `_other_threads_mean_us`。进程减去调用线程得到同进程其余线程的核时，不含进程外服务，不能单独归因于转译层。
+   - 9 个单测通过。Windows 原生和 WSL 的 lavapipe 各跑 6 组、30 个进程，每次采样 7 批。逐组输出哈希相同，回读复算一致。WSL 核时完整，Windows 短测未取得可比的 CPU 核时。ARM64 QEMU 下 10 种录制和分配记录与旧版一致。平板离线，未测 Android 开销。
+   - 电脑端 Resilio 的 `drv/quick462.zip` 仅更新 quick458 的 4 个程序和 `measure.py`，SHA256 为 `2718be2ea9a60f0c510a70668443d5338599f7e1687308cb5b3a4cc914ad98af`。

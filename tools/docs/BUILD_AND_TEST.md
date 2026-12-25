@@ -58,7 +58,7 @@ tools\translation\windows.cmd tools\work\tg\dx453
 bash tools/translation/build.sh tools/work/tg/dx453 arm64
 ```
 
-推荐 `quick458.zip`，与 `quick456.zip` 相比仅更新了 `measure.py` 和 `tablet.sh`。`quick447.zip` 只支持基础负载。将 `vk-arm64`、`dx-arm64`、`vk.exe`、`dx.exe`、`libvkd3d-proton-d3d12.so`、`libvkd3d-proton-d3d12core.so`、`measure.py` 和 [tablet.sh](../translation/tablet.sh) 放在包根目录，`vkd3d-proton/` 保留许可和版本信息，经 Resilio 的 `drv/` 传输。以普通 DroidDeck 用户解压到可执行、可写的目录，从该目录运行。两个 ARM64 程序要有执行权限。`DRIVER` 指向当前 Linux 驱动库的绝对路径，每次运行用新结果目录。
+推荐 `quick462.zip`，与 `quick458.zip` 相比更新了四个基准程序和 `measure.py`，`tablet.sh` 和库不变。`quick447.zip` 只支持基础负载。将 `vk-arm64`、`dx-arm64`、`vk.exe`、`dx.exe`、`libvkd3d-proton-d3d12.so`、`libvkd3d-proton-d3d12core.so`、`measure.py` 和 [tablet.sh](../translation/tablet.sh) 放在包根目录，`vkd3d-proton/` 保留许可和版本信息，经 Resilio 的 `drv/` 传输。以普通 DroidDeck 用户解压到可执行、可写的目录，从该目录运行。两个 ARM64 程序要有执行权限。`DRIVER` 指向当前 Linux 驱动库的绝对路径，每次运行用新结果目录。
 
 ```sh
 SAMPLES=7 sh tablet.sh "$DRIVER" result-arm64
@@ -77,20 +77,22 @@ Vulkan 两组均用 1.3 的 synchronization2。窄屏障仅同步计算阶段目
 - `chain` 连续更新同一范围，每次派发后加屏障。加 `--uav` 后依次运行窄 Vulkan、宽 Vulkan、DX12、DX12、宽 Vulkan、窄 Vulkan。
 - `split` 写独立范围，批末加屏障。依次运行窄 Vulkan、DX12、DX12、窄 Vulkan。未加 `--uav` 的 `chain` 也用这个顺序。
 
-每个进程先预热 3 批，默认再测 31 批。两种 API 都在命令缓冲内安排 GPU 时间戳读回。摘要以微秒/批给出录制、提交、等待、GPU 和整批墙钟的中位数与 P95。`record_submit` 先逐批相加录制与提交时间，再统计中位数和 P95。`process_mean` 为进程内各线程每批平均 CPU 核时，不含外部进程。CPU 核时、GPU 时间和墙钟有重叠，不能相加。
+每个进程先预热 3 批，默认再测 31 批。两种 API 都在命令缓冲内安排 GPU 时间戳读回。摘要以微秒/批给出录制、提交、等待、GPU 和整批墙钟的中位数与 P95。`record_submit` 先逐批相加录制与提交时间，再统计中位数和 P95。CPU 核时、GPU 时间和墙钟有重叠，不能相加。
 
-用 `dx_minus_vk` 比较 DX12 和窄 Vulkan，`uav_minus_vk` 比较屏障范围，`dx_minus_uav` 比较 DX12 和宽 Vulkan。后缀 `_median_us` 和 `_p95_us` 分别表示两种路径的中位数之差和 P95 之差。`_process_mean_us` 是每批平均进程 CPU 核时之差，采不到时为 `null`。`_run_batch_medians_us` 按正序、逆序分别给出整批墙钟的中位数之差。两条 API 路径及驱动都会影响差值，无法单独归因于转译层，也不能推算游戏帧率。
+每批平均 CPU 核时分为全进程 `process_mean`、调用线程 `caller_mean` 和二者之差 `other_threads_mean`。差值涵盖同进程所有其他线程，不含外部服务。任一轮原始核时缺失或为 0 时，对应均值和相关差值为 `null`。若调用线程核时超过进程核时，其他线程核时也记为 `null`。旧日志仍可复算，缺少调用线程数据时无法拆分。
+
+用 `dx_minus_vk` 比较 DX12 和窄 Vulkan，`uav_minus_vk` 比较屏障范围，`dx_minus_uav` 比较 DX12 和宽 Vulkan。后缀 `_median_us` 和 `_p95_us` 分别表示两种路径的中位数之差和 P95 之差。`_process_mean_us`、`_caller_mean_us` 和 `_other_threads_mean_us` 分别给出上述三项 CPU 核时之差。`_run_batch_medians_us` 按正序、逆序分别给出整批墙钟的中位数之差。两条 API 路径及驱动都会影响差值，无法单独归因于转译层，也不能推算游戏帧率。
 
 **64 位基址检查（2.72 §32）。** 用 `glslangValidator -V --target-env vulkan1.1 tools/fixtures/shadd_base.comp -o shadd_base.spv` 编译。将生成的 SPIR-V、Android 版 `vulkan_csrun` 和 [shadd_base_check.sh](../device/shadd_base_check.sh) 放在 `quick449.zip` 根目录。普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限。脚本拒绝 root，分别用 5 和 21 各跑 3 次并校验完整输出。
 
 ```sh
 sh shadd_base_check.sh /绝对路径/Android驱动.so
-# 显示 Both outputs match the reference 后，在 quick458 目录用同版 Linux 驱动对照
+# 显示 Both outputs match the reference 后，在 quick462 目录用同版 Linux 驱动对照
 PAN_G2_BDA_PUSH=5 sh tablet.sh "$DRIVER" result-449-5
 PAN_G2_BDA_PUSH=21 sh tablet.sh "$DRIVER" result-449-21
 ```
 
-**单字运算直接写入目标寄存器（2.72 §43、§44）。** 用 quick458 和同一份 Linux 库（exp458a 起），固定 WLS 阈值 108 MiB。此模式只测 ARM64 的 shared 负载，`WORKLOAD` 留空或设为 `shared`。
+**单字运算直接写入目标寄存器（2.72 §43、§44）。** 用 quick462 和同一份 Linux 库（exp458a 起），固定 WLS 阈值 108 MiB。此模式只测 ARM64 的 shared 负载，`WORKLOAD` 留空或设为 `shared`。
 
 ```sh
 DX_GCM_AB=1 SAMPLES=7 PANVK_G2_WLS_BUDGET_MB=108 sh tablet.sh "$DRIVER" result-mov
@@ -99,7 +101,7 @@ python3 measure.py read result-mov
 
 窄、宽 Vulkan 固定 `PAN_G2_GCM_VN=4`，DX12 依次用 4 和 36，再逆序各跑一次。chain 跑 8 个进程，split 省略宽 Vulkan 跑 6 个，合计 14 个。`read` 自动识别结果目录的 `dx-gcm-ab.json`。核对输出后，用 `dx36_minus_dx4` 查看 DX12 开关差值，用 `dx36_minus_vk` 对照窄 Vulkan。
 
-**WLS 复用对照（2.72 §39）。** 用 quick458 和同一份 Linux 库（exp455b 起）先测 108 MiB，再测默认 0。其余开关保持默认。条件相同时可跳过第一条命令，复用 `result-mov` 中默认 4 的结果作为 108 MiB 组，排除 `d3d12-36`。0 档在模拟的 shared split 中单进程仅大块申请就有 864 MiB。
+**WLS 复用对照（2.72 §39）。** 用 quick462 和同一份 Linux 库（exp455b 起）先测 108 MiB，再测默认 0。其余开关保持默认。条件相同时可跳过第一条命令，复用 `result-mov` 中默认 4 的结果作为 108 MiB 组，排除 `d3d12-36`。0 档在模拟的 shared split 中单进程仅大块申请就有 864 MiB。
 
 ```sh
 WORKLOAD=shared SAMPLES=7 PANVK_G2_WLS_BUDGET_MB=108 sh tablet.sh "$DRIVER" result-wls108
@@ -328,11 +330,11 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
 ```
 
-实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute461` 目录用位 3 跑一轮八组检查，网格用例仍自行切换 0、4、3、7。重视角单独比较 0/8。现有 `quick458` 的着色器无需 TLS，固定 WLS 阈值 108 MiB，只比较位 2 的影响。其余开关恢复默认，两个结果目录都要是新目录。
+实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute461` 目录用位 3 跑一轮八组检查，网格用例仍自行切换 0、4、3、7。重视角单独比较 0/8。现有 `quick462` 的着色器无需 TLS，固定 WLS 阈值 108 MiB，只比较位 2 的影响。其余开关恢复默认，两个结果目录都要是新目录。
 
 ```sh
 PANVK_G2_DISPATCH_PACK=8 sh compute_checks.sh "$ANDROID_DRIVER"
-# 切换到 quick458 解压目录
+# 切换到 quick462 解压目录
 PANVK_G2_WLS_BUDGET_MB=108 PANVK_G2_DISPATCH_PACK=3 sh tablet.sh "$DRIVER" result-pack3
 PANVK_G2_WLS_BUDGET_MB=108 PANVK_G2_DISPATCH_PACK=7 sh tablet.sh "$DRIVER" result-pack7
 ```
@@ -360,7 +362,7 @@ sh tools/compute-checks-build.sh tools/work/tg/compute461.zip
 
 运行 `glslangValidator -V --target-env vulkan1.1 tools/shaders/incoming_const.comp -o incoming_const.spv`。将生成的 SPIR-V、Android 版 `vulkan_csrun` 和 [incoming_const_check.sh](../device/incoming_const_check.sh) 放在 `quick453a.zip` 根目录。用 `python tools/analysis/incoming_const.py` 复核 4 MiB 输出的参考摘要。
 
-普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh incoming_const_check.sh /绝对路径/Android驱动.so`。脚本拒绝 root，清除 `CSRUN_ROBUST`，以 `PAN_G2_GCM_VN` 4 和 12 各跑 3 次。成功时显示 `Both outputs match the reference`（2.72 §37）。DX12 对照使用另一份包 `quick458.zip`。
+普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh incoming_const_check.sh /绝对路径/Android驱动.so`。脚本拒绝 root，清除 `CSRUN_ROBUST`，以 `PAN_G2_GCM_VN` 4 和 12 各跑 3 次。成功时显示 `Both outputs match the reference`（2.72 §37）。DX12 对照使用另一份包 `quick462.zip`。
 
 ### 工作组共享内存基址
 
