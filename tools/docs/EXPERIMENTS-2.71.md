@@ -342,3 +342,10 @@ Policy marker: biblioklept
    - 另对 157 个样本同时启用 `PAN_G2_ISEL=96174335`（位 24、26）和 `PAN_G2_LATENCY=224`（位 7），切换 `PAN_G2_SPILL` 3 → 7 仍有 6 个改变。TLS 宽度和等待检查无报错。`halfres_all` 的 `6f` 少一次合并机会，指令数 2269 → 2270，其余 5 个未增加。实机先单独验证溢出优化。
    - 提交 `eccfd17` 增加[分支用例及板端检查](BUILD_AND_TEST.md#计算着色器的寄存器压力)。llvmpipe 上 8 种分支用例的 2048 个输出、原模式的 256 个输出均与独立 CPU 参考一致，普通用户运行脚本通过。QEMU 下用 Linux 库模拟 Android 的 ISEL、LATENCY、SPILL 设置，1 → 5 时 8 个用例各少 2 写、4 读。Linux 3 → 7 时 8 个均未改变。
    - 电脑端 Resilio 的 `drv/` 已备好 `quick450.zip` 和 `panvk-mali-g2-droiddeck-exp450b-952e771-88c29ac6.zip`，整包 SHA256 为 `db2776f88a4f65da8e56884ce8cb89325d4f07069114d7466cef2eb2155c958f`。未安装、未发布，Mali 输出和实机性能待测。
+
+34. **ALU 直接读取寄存器保留的溢出值（exp451b，2026-12-25）**。提交 `020291d` 增加 v15 计算着色器的 `PAN_G2_SPILL` 位 3，依赖位 2，默认关闭。ARM64 Linux 在 QEMU 和 fakekbase 下对照 7 与 15。§33 的 157 个样本中仅生成 HZB（2151 → 2120 条，17280 → 17024 字节）和 `halfres_all` 的 `6f`（2270 → 2268 条）改变。TLS 宽度和等待检查通过。叠加 `PAN_G2_ISEL=96174335` 和 `PAN_G2_LATENCY=224` 结果相同。
+   - 381 份寄存器分配后的变体中 34 份改变，合计净减 154 条 MOV。逐基本块比对 BIR，非搬运指令的输入和块末寄存器值一致。
+   - 按 §26 的原始配对，两个改变的着色器在 18 个重视角区间中各派发 18 次，平均跨度分别约 0.138 ms 和 0.088 ms，包含等待和可能的重叠。§21 独占时间最长的全分辨率景深、GI 候选追踪和 TAA 最终机器码均未改变。此项覆盖有限，不能用变体总数估算帧率收益。
+   - ARM64 QEMU 下固定 `PAN_G2_SPILL=15`，将 `PAN_G2_BDA_PUSH` 分别设为 5 和 21，各录制 §32 的五组 DX12 和 Vulkan 命令。派发、屏障和 `lazywait` 计数及着色器标识均与 exp449a 对应配置一致，未计时。
+   - 提交 `7923b06` 增加[高低半字交叉读取用例](BUILD_AND_TEST.md#计算着色器的寄存器压力)。模拟 Android 的 ISEL、LATENCY、SPILL 设置，5 → 13 时 8 个半字用例各少 4 条指令，原 8 个分支用例各少 3 或 4 条。Linux 7 → 15 时这 16 个用例均未改变。llvmpipe 两组共 4096 个输出与 CPU 参考一致，普通用户运行脚本通过，也能检出错误样本。
+   - 电脑端 Resilio 的 `drv/` 已备好 `quick451.zip` 和 `panvk-mali-g2-droiddeck-exp451b-813057c-39886074.zip`，整包 SHA256 为 `eb0bf1f78992a2b2ca444ef893f0755c396e41574d281e3ba5b138052af62f60`。平板离线，未安装、未发布，Mali 输出和实机性能待测。
