@@ -4,7 +4,7 @@
 
 Policy marker: biblioklept
 
-## 1. 现状（2026-12-24）
+## 1. 现状（2026-12-25）
 
 XRing O3 的 Mali-G2-Ultra-NX（Valhall v15）上的 PanVK。只改驱动；伴侣 APP「G2 补帧」是用户同意的例外。
 
@@ -15,6 +15,7 @@ XRing O3 的 Mali-G2-Ultra-NX（Valhall v15）上的 PanVK。只改驱动；伴�
 | 持续优化性能，并覆盖大部分游戏（用户 2026-12-21） | 进行中，见第 2 节第 3 项 |
 | 《星之卡比》系统调频下稳定 60 fps，看帧间隔不看平均值（2026-12-22） | **达到**：10 分钟 60.02 帧/s，紧接着热透后 20 分钟 59.97 帧/s、迟到 0.2%、最低的一分钟 59.80（exp414，2.70 §56）。更热时如果 CPU 上限降到 1804 MHz，仍会是 58–59 |
 | TOTK 达到原厂的 150%–200%（2026-12-19） | 世界里早已超过；标题场景卡在应用给剧情定的 30 fps，用户决定保持。之后只和自己的上一版比（2026-12-20） |
+| Android 上的 DX12 转译开销 | Windows 和 WSL 的计算基准已交叉核对。平板离线，DroidDeck 的 ARM64 和 Wine 路径均待实测（2.72 §30） |
 | DroidDeck 里 Tiny Glade Demo 默认画质、系统调频稳定 60 fps（2026-12-24） | **重视角未达到**。保守深度提前剔除有短测收益，仍需验证更多场景。游戏设置已还原，补帧关闭，不运行 root 调频脚本。已留存连续帧与计数器供离线分析（2.72 §17） |
 | LOR 1080p 120 fps | 测试条件下能到，约 40 s 后被小米过热限帧；没有收尾，见第 2 节第 1 项 |
 
@@ -88,13 +89,14 @@ exp414 的验收见 2.70 §56；以前各包的 md5 在 2.70 各节。
 4. 应用升级后重新确认内存导入仍然自动打开（日志里要有 `guest heap imported … 2144 MB`）。0.5.3-beta 上实测过，0.5.8-beta 只看过代码。
 5. **GPU 侧剩余差距**：同频下每三角形多 3.5%–4.5%（2.69 §132），主要在 tiler 迭代器和队列串行化，现在不影响实际帧率。已估价、不做的见第 4 节；逐项计数器对照见存档的交接和 2.69 §68、§74、§85。
 6. 原厂 shader 二进制在 `tools/work/vsnap290`（本地、不进 git），用 `vshader.py` 看；小用例用 `BUFBENCH_DUMP` 加 `mbs.py` 直接对比。
-7. **DroidDeck（2.72 §7–§29）**：平板上的显示驱动和运行时驱动都是 `panvk-mali-g2-droiddeck-exp432a-35b5e3d-912f0340.zip`（同步文件夹的 `drv/`，取代 exp416–exp423f），桥和 Venus 关着。步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。
+7. **DroidDeck（2.72 §7–§30）**：平板上的显示驱动和运行时驱动都是 `panvk-mali-g2-droiddeck-exp432a-35b5e3d-912f0340.zip`（同步文件夹的 `drv/`，取代 exp416–exp423f），桥和 Venus 关着。步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。
    - `droiddeck-env` 常驻五行，备份在平板 `/data/local/tmp/mali-g2/env8`：四行让 Steam overlay 透明，**exp419 或更早的包不能配它**，会把整机内存占满；`DD_HANDOFF=` 没有就两秒退出，原因没查。
    - 已将 `droiddeck-env` 恢复为 `env8`，游戏的 `settings.ron` 与原始备份一致。临时诊断驱动、GFXReconstruct 层和采集开关均未常驻。
    - exp446b 已构建，未发布或安装到平板。v15 的 Linux 版默认启用保守深度提前剔除、计算着色器溢出重试和重复常量写入消除，Android 版这三项仍默认关闭。TLS 优化、单通道采样合并、等待前的算术及读取重排和二维工作组重排在两版都默认关闭，仅做过离线检查。
    - 只在 Linux 版默认打开的改动（GPU 组低一级优先级、录制线程门槛、间接绘制的 push uniform、按延迟重排、小 fill 等）见 [KNOBS.md](KNOBS.md)。
    - exp432a 验证过 Tiny Glade Demo（Vulkan，开场 60 fps 依赖抬频）和 ICEY 标题画面（D3D11，120 fps）。几何、细分和 DX12 游戏尚待验证。Bright Memory 要求光线追踪，无法用于这项测试。
-   - **下一步**平板恢复连接后，先短测新包的深度、原子写入和寄存器溢出用例。计算用例按 `top_compute_details` 选取实际派发尺寸，图形用例核对顶点和片元重排前后的画面，再比较同一重视角的帧间隔。保持默认画质、系统调频，不加载捕获层。已有 3 帧可在主机离屏回放，跨设备地址重映射后的画面一致性未验证。采集流程见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md)。
+   - **下一步**平板恢复连接后，保持当前驱动和设置，用普通 DroidDeck 用户运行 [DX12 和 Vulkan 对照](BUILD_AND_TEST.md#dx12-和-vulkan-对照)。先测 ARM64，再用已有的 Wine 启动器单独对照，核实后端和版本。不要改动 Wine 配置。
+   - 驱动短测先核对新包的深度、原子写入和寄存器溢出用例。计算用例按 `top_compute_details` 选取实际派发尺寸，图形用例核对顶点和片元重排前后的画面，再比较同一重视角的帧间隔。保持默认画质、系统调频，不加载捕获层。已有 3 帧可在主机离屏回放，跨设备地址重映射后的画面一致性未验证。采集流程见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md)。
    - 找一个不要求光线追踪的 DX12 游戏和一个用到几何或细分着色器的 3D 游戏。先看 `graphics-report.txt` 确认没有走桥，出问题用 `PANVK_G2_XFB=0`、`PANVK_G2_TESS=0`、`PANVK_G2_GS=0` 逐个对照。
    - 线框、多 viewport、裁剪距离仍由 DroidDeck 的兼容层顶替。光线追踪没有。
 

@@ -1,0 +1,137 @@
+"""Run paired Vulkan/D3D12 batches or summarize saved output on the tablet."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import statistics
+import subprocess
+
+
+def parse(text):
+    lines = text.splitlines()
+    m = re.fullmatch(r"bench api=(vulkan|d3d12) abi=([\w-]+) mode=(chain|split) "
+                     r"groups=(\d+) dispatches=(\d+) samples=(\d+) warmup=(\d+)",
+                     lines[0] if lines else "")
+    if not m or len(lines) < 5:
+        raise ValueError("missing probe header or timing rows")
+    api, abi, mode = m.groups()[:3]
+    groups, dispatches, count, warmup = map(int, m.groups()[3:])
+    identity = re.fullmatch(r"adapter=([0-9a-f]{16}|[0-9a-f]{32})", lines[1])
+    if not identity or not int(identity[1], 16):
+        raise ValueError("missing GPU identity")
+    sig = re.fullmatch(r"verified words=(\d+) hash=([0-9a-f]{8})", lines[2])
+    cpu = re.fullmatch(r"process_ns=(\d+)", lines[3])
+    words = groups * 64 * (dispatches if mode == "split" else 1)
+    if not sig or int(sig[1]) != words or not cpu or len(lines) != count + 4 or not count:
+        raise ValueError("incomplete output or invalid verification")
+    rows = []
+    for i, line in enumerate(lines[4:]):
+        row = re.fullmatch(r"ns (\d+) (\d+) (\d+) (\d+) (\d+)", line)
+        if not row or int(row[1]) != i:
+            raise ValueError("missing or reordered timing row")
+        record, submit, wait, gpu = map(int, row.groups()[1:])
+        if not record + submit + wait:
+            raise ValueError("empty timing interval")
+        rows.append((record, submit, wait, gpu, record + submit + wait))
+    return (abi, mode, groups, dispatches, count, warmup, sig[2], identity[1]), api, rows, int(cpu[1])
+
+
+def summarize(runs):
+    key = runs[0][0]
+    if any(r[0] != key for r in runs):
+        raise ValueError("GPU, workload, ABI or output hashes differ")
+    if [r[1] for r in runs] != ["vulkan", "d3d12", "d3d12", "vulkan"]:
+        raise ValueError("expected Vulkan, D3D12, D3D12, Vulkan")
+    abi, mode, groups, dispatches, count, warmup, digest, adapter = key
+    result = dict(abi=abi, mode=mode, groups=groups, dispatches=dispatches,
+                  samples_per_run=count, warmup=warmup, hash=digest, adapter=adapter)
+    for api in ("vulkan", "d3d12"):
+        pair = [r for r in runs if r[1] == api]
+        rows = pair[0][2] + pair[1][2]
+        metrics = {}
+        for i, name in enumerate(("record", "submit", "wait", "gpu", "batch")):
+            vals = sorted(row[i] for row in rows)
+            # Zero denotes an unavailable GPU clock, never free GPU work.
+            if name == "gpu" and not vals[0]:
+                metrics[name] = None
+                continue
+            metrics[name] = [round(statistics.median(vals) / 1000, 3),
+                             round(vals[(95 * len(vals) - 1) // 100] / 1000, 3)]
+        metrics["run_batch_medians"] = [
+            round(statistics.median(row[4] for row in r[2]) / 1000, 3) for r in pair]
+        metrics["process_mean"] = (round(sum(r[3] for r in pair) / len(rows) / 1000, 3)
+                                   if all(r[3] for r in pair) else None)
+        result[api] = metrics
+    result["dx_minus_vk_median_us"] = {
+        k: round(result["d3d12"][k][0] - result["vulkan"][k][0], 3)
+        if result["d3d12"][k] and result["vulkan"][k] else None
+        for k in ("record", "submit", "wait", "gpu", "batch")}
+    return result
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("target", choices=("linux-host", "linux-arm64", "windows", "wine", "read"))
+    p.add_argument("out", type=Path)
+    p.add_argument("--bin", type=Path, default=Path(__file__).parent)
+    p.add_argument("--prefix", default="", help="loader and arguments, e.g. wine64")
+    p.add_argument("--linuxfs", type=Path, help="DroidDeck Linux filesystem root")
+    p.add_argument("--driver", type=Path, help="absolute path to Linux PanVK")
+    p.add_argument("--samples", type=int, default=31, choices=range(1, 257), metavar="N")
+    args = p.parse_args()
+    target = args.target
+    prefix = shlex.split(args.prefix)
+    if args.linuxfs or args.driver:
+        if target != "linux-arm64" or prefix or not (args.driver and args.linuxfs):
+            p.error("--linuxfs and --driver belong together on linux-arm64 without --prefix")
+        if not args.driver.is_absolute() or not args.driver.is_file():
+            p.error("--driver must be an existing absolute path")
+    if target == "wine" and not prefix:
+        p.error("supply a DroidDeck Wine launcher via --prefix")
+    if target != "read":
+        args.out.mkdir(parents=True, exist_ok=False)
+    if args.linuxfs:
+        lib = args.linuxfs.resolve() / "usr/lib/aarch64-linux-gnu"
+        prefix = [str(lib / "ld-linux-aarch64.so.1"), "--library-path", f"{args.bin.resolve()}:{lib}"]
+        manifest = args.out.resolve() / "icd.json"
+        manifest.write_text(json.dumps({"file_format_version": "1.0.0", "ICD": {
+            "library_path": str(args.driver), "api_version": "1.3.0"}}))
+        os.environ.update(VK_DRIVER_FILES=str(manifest), VK_ICD_FILENAMES=str(manifest),
+                          VK_LOADER_LAYERS_DISABLE="~all~", VKD3D_SHADER_CACHE_PATH="0",
+                          MESA_SHADER_CACHE_DISABLE="1")
+        files = [args.driver, args.bin / "vk-arm64", args.bin / "dx-arm64",
+                 args.bin / "libvkd3d-proton-d3d12.so", args.bin / "libvkd3d-proton-d3d12core.so"]
+        (args.out / "sha256.json").write_text(json.dumps({
+            f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files}, indent=2))
+    report = {"units": "microseconds per batch", "pairs": ["median", "p95"], "cases": []}
+    for mode in ("chain", "split"):
+        for groups, dispatches in ((1, 128), (256, 128)):
+            runs = []
+            for i, exe in enumerate(("vk", "dx", "dx", "vk")):
+                stem = args.out / f"{mode}-{groups}-{i}-{exe}"
+                path = stem.with_suffix(".txt")
+                if target != "read":
+                    suffix = {"linux-host": "-host", "linux-arm64": "-arm64"}.get(target, ".exe")
+                    cmd = prefix + [str((args.bin / (exe + suffix)).resolve()),
+                                    mode, str(groups), str(dispatches), str(args.samples)]
+                    with path.open("xb") as out, stem.with_suffix(".log").open("xb") as log:
+                        subprocess.run(cmd, stdout=out, stderr=log, check=True, timeout=90)
+                run = parse(path.read_text())
+                if (run[0][1:4] != (mode, groups, dispatches) or
+                        (target != "read" and (run[0][0] != target or run[0][4] != args.samples))):
+                    raise ValueError(f"wrong executable or parameters in {path}")
+                runs.append(run)
+            report["cases"].append(summarize(runs))
+    if len({(case["abi"], case["adapter"]) for case in report["cases"]}) != 1:
+        raise ValueError("mixed GPUs or runtime ABIs")
+    summary = json.dumps(report, separators=(",", ":"))
+    if target != "read":
+        (args.out / "summary.json").write_text(summary + "\n")
+    print(summary)
+
+
+if __name__ == "__main__":
+    main()

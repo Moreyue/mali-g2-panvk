@@ -1,0 +1,25 @@
+@echo off
+setlocal
+rem Run in an x64 developer prompt. Both clients use the same command line.
+set "src=%~dp0"
+if "%~1"=="" exit /b 2
+if not exist "%~1" mkdir "%~1"
+pushd "%~1" || exit /b 1
+fxc /nologo /T cs_5_1 /E main /O3 /Fh work_dxbc.h /Vn work_dxbc "%src%work.hlsl" || goto error
+cl /nologo /O2 /std:c11 /MT /I. "%src%dx.c" /Fe:dx.exe d3d12.lib || goto error
+rem Use the installed SDK import library, or generate one from Vulkan entry points.
+if defined VULKAN_SDK (
+   set "inc=%VULKAN_SDK%\Include"
+   set "libvk=%VULKAN_SDK%\Lib\vulkan-1.lib"
+) else (
+   set "inc=%src%..\..\references\malibridge\third_party\Vulkan-Headers-1.4.341\include"
+   set "libvk=vulkan-1.lib"
+   powershell.exe -NoProfile -Command "$names=[regex]::Matches((Get-Content -Raw -LiteralPath ($env:src+'vk.c')),'\bvk[A-Z]\w+(?=\()') | ForEach-Object Value | Sort-Object -Unique; @('LIBRARY vulkan-1.dll','EXPORTS')+$names | Set-Content -Encoding ascii vulkan.def" || goto error
+   lib /nologo /def:vulkan.def /machine:x64 /out:vulkan-1.lib || goto error
+)
+cl /nologo /O2 /std:c11 /MT /I. /I"%inc%" "%src%vk.c" /Fe:vk.exe "%libvk%" || goto error
+popd
+exit /b 0
+:error
+popd
+exit /b 1

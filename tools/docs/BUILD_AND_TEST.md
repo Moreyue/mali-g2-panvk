@@ -48,6 +48,28 @@ sh tools/wsl-build.sh <标签> --droiddeck
 - 单独跑一个计算着色器（只用缓冲区的）并和原厂比：`wsl -d Ubuntu-26.04 -u root -- sh tools/csrun-build.sh` 编出 `tools/build/bin/vulkan_csrun`，放到平板 `/data/local/tmp/mali-g2/csrun/`，`./vulkan_csrun <驱动 .so> <工作组数> <随机数上限> <次数> <SPIR-V>...`，打印每个缓冲区的哈希和有几次结果不同。`CSRUN_LOAD=<目录>` 用 `<绑定号>.bin` 当输入，`CSRUN_DUMP=<目录>` 存结果。原厂库是 `/vendor/lib64/hw/vulkan.mali.so`，要 `LD_LIBRARY_PATH=/vendor/lib64/egl:/vendor/lib64/hw:/vendor/lib64`。**工作组数要给到 100 以上**：只给几个时，工作组互相影响的错误出不来。
 - 给 DroidDeck 会话加环境变量：写 `/sdcard/Android/data/com.droiddeck.launcher/files/droiddeck-env`，每行一个 `KEY=VALUE`，属主和同目录的 `driver-setup.txt` 一样，权限 660。它在会话启动时读一次，对会话里所有进程有效，包括游戏；删掉文件再重启会话就还原。让 Steam overlay 透明的那几行见 2.72 第 10、11 条，**只能配 exp420 或更新的包**：配 exp419 会把内存占满。
 
+### DX12 和 Vulkan 对照
+
+[基准](../translation/measure.py) 只测离屏计算和 UAV 同步。依次在仓库根目录用 WSL、Windows x64 开发人员命令提示符和 WSL 执行以下三行，共用输出目录。需要 glslangValidator、Windows SDK 的 fxc、MSVC 和已构建的 ARM64 vkd3d-proton。按实际路径设置 [build.sh](../translation/build.sh) 的 `VKD3D_SOURCE`、`VKD3D_BUILD`、`SYSROOT` 和 `VK_LIB_DIR`。
+
+```text
+bash tools/translation/build.sh tools/work/tg/dx447 headers
+tools\translation\windows.cmd tools\work\tg\dx447
+bash tools/translation/build.sh tools/work/tg/dx447 arm64
+```
+
+将 `vk-arm64`、`dx-arm64`、`vk.exe`、`dx.exe`、`libvkd3d-proton-d3d12.so`、`libvkd3d-proton-d3d12core.so`、`measure.py` 和 [tablet.sh](../translation/tablet.sh) 放在 `quick447.zip` 根目录，经 Resilio 的 `drv/` 传输。以普通 DroidDeck 用户解压到可执行、可写的目录，从该目录运行。两个 ARM64 程序要有执行权限。`DRIVER` 指向当前 Linux 驱动库的绝对路径，每次运行用新结果目录。
+
+```sh
+SAMPLES=7 sh tablet.sh "$DRIVER" result-arm64
+# 复查只需原始结果，在有 Python 3 的环境运行
+python3 measure.py read result-arm64
+```
+
+ARM64 路径用原生 Vulkan 对照直接链接 vkd3d-proton 的 DX12。仅在已有可用的 DroidDeck Wine 环境中，另跑 `python3 measure.py wine result-wine --prefix '<已配置启动器及参数>' --samples 7`，再用 `python3 measure.py read result-wine` 复查。不要自动启用或改动 Wine。对照每组的 `*.log`、ARM64 的 `sha256.json` 和 DroidDeck 的 `graphics-report.txt`，确认两端实际 GPU、驱动、转译层版本及桥接路径。相同输出哈希不足以确认后端一致。
+
+每批 128 次派发，每次 1 或 256 个工作组。`chain` 连续更新同一范围，每次派发后加屏障。`split` 写独立范围，批末加屏障。每种负载按 Vulkan、DX12、DX12、Vulkan 交叉运行，每次先预热 3 批，默认再测 31 批。摘要以微秒/批给出录制、提交、等待、GPU 和整批墙钟的中位数与 P95。`process_mean` 为进程内各线程每批平均 CPU 核时，不含独立服务进程。CPU 核时、GPU 时间和墙钟有重叠，不能相加。DX12 与 Vulkan 的时间差包含两条 API 路径和驱动的差异，无法单独归因于转译层，也不能推算游戏帧率。
+
 ### DroidDeck 里量游戏性能
 
 - **换驱动不用重新导入**：把 Linux 版的 `.so` 和一个 `icd.json` 放进会话的 `linuxfs/tmp/exp/`，在 `droiddeck-env` 里写 `DD_VK_DRIVER=<icd.json 的路径>`，重启会话生效。量完删掉这一行和目录。
