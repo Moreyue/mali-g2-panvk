@@ -405,3 +405,10 @@ Policy marker: biblioklept
 44. **共用 Vulkan 对照测 DX12 的寄存器复制优化（2026-12-25）**。提交 `2265fd3` 增加 [DX_GCM_AB=1](BUILD_AND_TEST.md#dx12-和-vulkan-对照)。共享内存负载固定 Vulkan 的 `PAN_G2_GCM_VN=4`，正逆序比较 DX12 的 4/36，子进程从分开测的 20 个减至 14 个。8 个单测通过，60 份旧日志复算一致。WSL 普通用户用模拟加载器和旧日志核对 14 次传参及复算，未测 Mali 耗时。
    - 电脑端 Resilio 的 `drv/quick458.zip` 相比 `quick456.zip` 只变更 `measure.py` 和 `tablet.sh`，SHA256 为 `b37c22cd9bd35cedf8192149e9e9e0c24db6b0d1f2c97360d11a13ab5d3c3d14`。
    - 补查 §43 的组合配置。模拟 Android 固定 `PAN_G2_SPILL=17`，将 `PAN_G2_GCM_VN` 从 28 换成 60 时，`capture_panic_screenshot` 的静态访存增加 1 条，估算周期减少 1。相对默认 1/4，17/60 在 12 个压力样本上估算周期增加。不能假定多项优化合用时收益可直接相加。
+
+45. **扩展计算派发的存储图像跟踪（exp459a，2026-12-25）**。提交 `3fa0c35` 将 `PANVK_G2_MEM_SIMAGES` 从 12 提至 16，仍按整张图像跟踪，开关设置不变。§17 重视角 18 个区间和开场 38 个区间分别有 54、114 次 `g=1110`，每区间均为 1 次 `_generate_hzb`、2 次 `_generate_mips`，其他未知依赖仍存在。重视角两类派发的 GPU 时间戳跨度合计平均 0.383 ms/区间，不能当作可省的等待时间。
+   - 用 [csbench 只录制命令](BUILD_AND_TEST.md#同一场景保留连续帧) 对照两种着色器，exp458a 的 `g=1110 w=all a=all` 在 exp459a 均变为 `g=1000` 并列出具体范围。另用临时用例动态读取数组并写第 0 项，关闭 PASS_PROF，手动开启 VT_TRACK 位 14，用匹配构建 ID 的符号核对计算依赖统计。
+   - 按 A、A、B、B 顺序录制，A 和 B 为独立图像。12 项时两版均等待 2 次、跳过 1 次。13、14、16 项从全部等待 3 次变为等待 2 次、跳过 1 次。17 项时两版均等待 3 次。单独只录 A、B 两次，首次切换仍等待。
+   - 管线缓存 UUID 已变化。Linux 和模拟 Android 配置各编译 157 个输入，各 153 份唯一二进制与 exp458a 一致。vkd3d-proton 和 Vulkan 的 basic、shared 共 10 组离线录制除库哈希外与基线相同。
+   - [数组边界回归](../fakekbase/check_storage_images.sh) 在 exp458a 的 13 项处检出未知读取，exp459a 五组通过。另在普通用户下用 llvmpipe 核对只编译、只录制和计时三种模式。定长数组仍不参与计时。
+   - 电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp459a-2eebb6b-1818f8ce.zip` 的 SHA256 为 `b9551c392bbdaf3f1a949f13ddcd82ef65f605a87304f4330c8d836f93fdd57d`。平板离线，未安装，画面、帧率和 DX12 的 CPU、GPU 开销待测。

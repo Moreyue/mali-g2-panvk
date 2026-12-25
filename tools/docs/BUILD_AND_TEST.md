@@ -90,7 +90,7 @@ PAN_G2_BDA_PUSH=5 sh tablet.sh "$DRIVER" result-449-5
 PAN_G2_BDA_PUSH=21 sh tablet.sh "$DRIVER" result-449-21
 ```
 
-**单字运算直接写入目标寄存器（2.72 §43、§44）。** 首测用 quick458 和 exp458a Linux 库，固定 WLS 阈值 108 MiB。此模式只测 ARM64 的 shared 负载，`WORKLOAD` 留空或设为 `shared`。
+**单字运算直接写入目标寄存器（2.72 §43、§44）。** 首测用 quick458 和同一份 Linux 库（exp458a 起），固定 WLS 阈值 108 MiB。此模式只测 ARM64 的 shared 负载，`WORKLOAD` 留空或设为 `shared`。
 
 ```sh
 DX_GCM_AB=1 SAMPLES=7 PANVK_G2_WLS_BUDGET_MB=108 sh tablet.sh "$DRIVER" result-mov
@@ -194,6 +194,19 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
    ```
 
    [csbench_window.py](../analysis/csbench_window.py) 要求两组成功编译的样本名和源码标记一致。用基线机器码的 32 位哈希和字节数匹配单进程窗口中的 `pprofcs`。先看有效派发数 `dispatches`、有候选的 `matched` 和单一候选的 `unique`。只有单一候选才列出前后统计。候选唯一只限于这批样本。基线跨度之和 `baseline_span_sum_ms` 含作业重叠和等待，不能推算新版帧率。
+
+4. **只录制计算派发，核对图像依赖（2.72 §45）。** 沿用上一步的路径，使用支持 `CSB_RECORD_ONLY=1` 的 `vulkan_csbench`。该模式优先于 `CSB_R=0`，每个着色器录制 `CSB_N+1` 次派发，不提交、不计时。同一绑定的定长数组元素共用一份资源。下例手动开启 `VT_TRACK` 位 14，预先创建独立日志，检查 `cdep` 的读写范围。
+
+   ```sh
+   trace=$(mktemp)
+   CSB_RECORD_ONLY=1 CSB_N=1 CSB_ROBUST=1 PANVK_G2_VT_TRACK=22754 \
+       PANVK_G2_DIAGNOSTICS=1 PANVK_G2_TRACE=1 PANVK_G2_PASS_PROF=1 PANVK_G2_TRACE_FILE="$trace" \
+       sh tools/fakekbase/run.sh "$LIB" "$CSBENCH" "$LIB" \
+       "$SPV_DIR"/_generate_hzb*.spv "$SPV_DIR"/_generate_mips*.spv
+   grep ' cdep ' "$trace"
+   ```
+
+   没有抓帧文件时，运行 `sh tools/fakekbase/check_storage_images.sh "$LIB"`。脚本用 `glslangValidator` 生成 12、13、14、16、17 项的动态索引数组，检查前四组能列出读写范围，最后一组保留未知读取和已知写入。仅录制模式下，所有绑定合计超过 48 个描述符会跳过该样本。
 
 ## 伴侣 APP（G2 补帧）
 

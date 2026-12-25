@@ -8,6 +8,8 @@
  *   Without x,y,z the size follows the local size, to cover about 1280x736 threads.
  *   Prints the best and the median time of one dispatch in us.
  *   CSB_R=0 only compiles (on the fake kernel of tools/fakekbase, too).
+ *   CSB_RECORD_ONLY=1 records a command buffer without submitting it. Fixed
+ *   descriptor arrays share one resource per binding in this mode only.
  *   CSB_ROBUST=1 enables robustBufferAccess to match captures using that feature.
  *   CSB_STATS=1 prints the final pipeline's KHR executable statistics.
  *   CSB_N=<dispatches per submit, 6>  CSB_R=<submits, 8>
@@ -248,6 +250,8 @@ main(int argc, char **argv)
       return 2;
    const uint32_t N = getenv("CSB_N") ? atoi(getenv("CSB_N")) : 6;
    uint32_t R = getenv("CSB_R") ? atoi(getenv("CSB_R")) : 8;
+   const bool record = getenv("CSB_RECORD_ONLY") && atoi(getenv("CSB_RECORD_ONLY"));
+   if (record) R = 1;
    const bool robust = getenv("CSB_ROBUST") && atoi(getenv("CSB_ROBUST"));
    const bool stats = getenv("CSB_STATS") && atoi(getenv("CSB_STATS"));
    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -367,8 +371,9 @@ main(int argc, char **argv)
             r->set = ids[w[2]].set; r->binding = ids[w[2]].binding; r->ptr_type = t;
             const struct id *ty = &ids[t];
             r->count = 1;
-            if (!R && ty->op == 28 && ids[ty->b].value) {
+            if ((!R || record) && ty->op == 28 && ids[ty->b].value) {
                r->count = ids[ty->b].value;
+               r->ptr_type = ty->a;
                ty = &ids[ty->a];
             }
             if (ty->op == 26) r->type = VK_DESCRIPTOR_TYPE_SAMPLER;
@@ -380,8 +385,14 @@ main(int argc, char **argv)
          }
       }
       bool skip = false;
-      for (uint32_t i = 0; i < nr; i++)
+      uint32_t descriptors = 0;
+      for (uint32_t i = 0; i < nr; i++) {
          skip |= res[i].type == VK_DESCRIPTOR_TYPE_MAX_ENUM || res[i].set >= MAX_SETS;
+         if (record) {
+            if (res[i].count > MAX_RES - descriptors) { skip = true; break; }
+            descriptors += res[i].count;
+         }
+      }
       if (skip) { printf("%-52s skipped\n", name); free(ids); continue; }
       if (!gx) {
          if (ls[1] > 1) { gx = W / ls[0]; gy = H / ls[1]; gz = 1; }
@@ -426,7 +437,9 @@ main(int argc, char **argv)
             .dstBinding = r->binding, .descriptorCount = 1, .descriptorType = r->type};
          VkDescriptorBufferInfo bi;
          VkDescriptorImageInfo ii = {.sampler = smp, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
-         CHECK(F(vkBeginCommandBuffer)(cmd, &(VkCommandBufferBeginInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}));
+         if (!record) {
+            CHECK(F(vkBeginCommandBuffer)(cmd, &(VkCommandBufferBeginInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}));
+         }
          seed = r->binding * 977 + 13;
          if (r->type == VK_DESCRIPTOR_TYPE_SAMPLER) {
          } else if (r->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER || r->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
@@ -436,9 +449,11 @@ main(int argc, char **argv)
             CHECK(F(vkAllocateMemory)(dev, &(VkMemoryAllocateInfo){.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size,
                .memoryTypeIndex = memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)}, NULL, &r->mem));
             CHECK(F(vkBindBufferMemory)(dev, r->buf, r->mem, 0));
-            memset(smap, 0, BUF_BYTES);
-            fill(r->ptr_type, smap, 0, BUF_BYTES, 0);
-            F(vkCmdCopyBuffer)(cmd, sbuf, r->buf, 1, &(VkBufferCopy){0, 0, BUF_BYTES});
+            if (!record) {
+               memset(smap, 0, BUF_BYTES);
+               fill(r->ptr_type, smap, 0, BUF_BYTES, 0);
+               F(vkCmdCopyBuffer)(cmd, sbuf, r->buf, 1, &(VkBufferCopy){0, 0, BUF_BYTES});
+            }
             bi = (VkDescriptorBufferInfo){r->buf, 0, r->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ? 65536 : BUF_BYTES};
             wr.pBufferInfo = &bi;
          } else {
@@ -461,36 +476,41 @@ main(int argc, char **argv)
             CHECK(F(vkCreateImageView)(dev, &(VkImageViewCreateInfo){.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = r->img,
                .viewType = dim == 2 ? VK_IMAGE_VIEW_TYPE_3D : dim == 3 ? VK_IMAGE_VIEW_TYPE_CUBE : arrayed ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D,
                .format = fmt, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, r->layers}}, NULL, &r->view));
-            F(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1,
-               &(VkImageMemoryBarrier){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-               .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = r->img, .srcQueueFamilyIndex = ~0u, .dstQueueFamilyIndex = ~0u,
-               .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, r->layers}});
-            const uint32_t n = r->w * r->h * r->d * r->layers;
-            if (!storage) {
-               for (uint32_t p = 0; p < n; p++) {
-                  const float x = (p % r->w) / (float)r->w, y = (p / r->w % r->h) / (float)r->h;
-                  if (sampled == 21) ((uint32_t *)smap)[p] = 1 + (p / 64 + rnd() % 3) % 7;
-                  else for (int c = 0; c < 4; c++)
-                     ((uint16_t *)smap)[p * 4 + c] = half(0.1f + 0.35f * (c & 1 ? x : y) + 0.3f * x * y + (rnd() & 255) / 2560.0f);
+            if (!record) {
+               F(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1,
+                  &(VkImageMemoryBarrier){.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                  .newLayout = VK_IMAGE_LAYOUT_GENERAL, .image = r->img, .srcQueueFamilyIndex = ~0u, .dstQueueFamilyIndex = ~0u,
+                  .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, r->layers}});
+               const uint32_t n = r->w * r->h * r->d * r->layers;
+               if (!storage) {
+                  for (uint32_t p = 0; p < n; p++) {
+                     const float x = (p % r->w) / (float)r->w, y = (p / r->w % r->h) / (float)r->h;
+                     if (sampled == 21) ((uint32_t *)smap)[p] = 1 + (p / 64 + rnd() % 3) % 7;
+                     else for (int c = 0; c < 4; c++)
+                        ((uint16_t *)smap)[p * 4 + c] = half(0.1f + 0.35f * (c & 1 ? x : y) + 0.3f * x * y + (rnd() & 255) / 2560.0f);
+                  }
+                  F(vkCmdCopyBufferToImage)(cmd, sbuf, r->img, VK_IMAGE_LAYOUT_GENERAL, 1, &(VkBufferImageCopy){
+                     .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, r->layers}, .imageExtent = {r->w, r->h, r->d}});
+               } else {
+                  F(vkCmdClearColorImage)(cmd, r->img, VK_IMAGE_LAYOUT_GENERAL, &(VkClearColorValue){{0}}, 1,
+                     &(VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, r->layers});
                }
-               F(vkCmdCopyBufferToImage)(cmd, sbuf, r->img, VK_IMAGE_LAYOUT_GENERAL, 1, &(VkBufferImageCopy){
-                  .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, r->layers}, .imageExtent = {r->w, r->h, r->d}});
-            } else {
-               F(vkCmdClearColorImage)(cmd, r->img, VK_IMAGE_LAYOUT_GENERAL, &(VkClearColorValue){{0}}, 1,
-                  &(VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, r->layers});
             }
             ii.imageView = r->view;
             wr.pImageInfo = &ii;
          }
          if (r->type == VK_DESCRIPTOR_TYPE_SAMPLER) wr.pImageInfo = &ii;
-         F(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
-            &(VkMemoryBarrier){.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
-                               .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT}, 0, NULL, 0, NULL);
-         CHECK(F(vkEndCommandBuffer)(cmd));
-         CHECK(F(vkQueueSubmit)(queue, 1, &(VkSubmitInfo){.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-            .commandBufferCount = 1, .pCommandBuffers = &cmd}, VK_NULL_HANDLE));
-         CHECK(F(vkQueueWaitIdle)(queue));
-         F(vkUpdateDescriptorSets)(dev, 1, &wr, 0, NULL);
+         if (!record) {
+            F(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+               &(VkMemoryBarrier){.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+                                  .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT}, 0, NULL, 0, NULL);
+            CHECK(F(vkEndCommandBuffer)(cmd));
+            CHECK(F(vkQueueSubmit)(queue, 1, &(VkSubmitInfo){.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+               .commandBufferCount = 1, .pCommandBuffers = &cmd}, VK_NULL_HANDLE));
+            CHECK(F(vkQueueWaitIdle)(queue));
+         }
+         for (wr.dstArrayElement = 0; wr.dstArrayElement < r->count; wr.dstArrayElement++)
+            F(vkUpdateDescriptorSets)(dev, 1, &wr, 0, NULL);
       }
 
       VkShaderModule sm;
@@ -511,19 +531,20 @@ main(int argc, char **argv)
       double t[64];
       for (uint32_t r = 0; r < R && r < 64; r++) {
          CHECK(F(vkBeginCommandBuffer)(cmd, &(VkCommandBufferBeginInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}));
-         F(vkCmdResetQueryPool)(cmd, qp, 0, 2);
+         if (!record) F(vkCmdResetQueryPool)(cmd, qp, 0, 2);
          F(vkCmdBindPipeline)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
          F(vkCmdBindDescriptorSets)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, MAX_SETS, ds, 0, NULL);
          F(vkCmdPushConstants)(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), push);
          const VkMemoryBarrier mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
                                      .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
          for (uint32_t k = 0; k <= N; k++) {
-            if (k == 1) F(vkCmdWriteTimestamp)(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, qp, 0);
+            if (!record && k == 1) F(vkCmdWriteTimestamp)(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, qp, 0);
             F(vkCmdDispatch)(cmd, gx, gy, gz);
             F(vkCmdPipelineBarrier)(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
          }
-         F(vkCmdWriteTimestamp)(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, qp, 1);
+         if (!record) F(vkCmdWriteTimestamp)(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, qp, 1);
          CHECK(F(vkEndCommandBuffer)(cmd));
+         if (record) break;
          CHECK(F(vkQueueSubmit)(queue, 1, &(VkSubmitInfo){.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
             .commandBufferCount = 1, .pCommandBuffers = &cmd}, VK_NULL_HANDLE));
          CHECK(F(vkQueueWaitIdle)(queue));
@@ -531,9 +552,12 @@ main(int argc, char **argv)
          CHECK(F(vkGetQueryPoolResults)(dev, qp, 0, 2, sizeof(q), q, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
          t[r] = (q[1] - q[0]) * (double)props.limits.timestampPeriod / 1e3 / N;
       }
-      qsort(t, R, sizeof(*t), cmp);
-      if (!R) printf("compiled\n");
-      else printf("%4u,%u,%u best %8.1f median %8.1f us\n", gx, gy, gz, t[0], t[R / 2]);
+      if (record) printf("recorded\n");
+      else if (!R) printf("compiled\n");
+      else {
+         qsort(t, R, sizeof(*t), cmp);
+         printf("%4u,%u,%u best %8.1f median %8.1f us\n", gx, gy, gz, t[0], t[R / 2]);
+      }
       F(vkDestroyPipeline)(dev, p, NULL);
       F(vkDestroyShaderModule)(dev, sm, NULL);
       if (dp) F(vkDestroyDescriptorPool)(dev, dp, NULL);
