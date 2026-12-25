@@ -924,6 +924,36 @@ collect_cache_flush_info(enum panvk_subqueue_id subqueue,
    add_memory_dependency(cache_flush, src_access, dst_access);
 }
 
+#if PAN_ARCH == 15
+struct g2_scope_memo {
+   struct panvk_sync_scope src, dst;
+   VkPipelineStageFlags2 exec_src;
+   uint32_t waits[PANVK_SUBQUEUE_COUNT];
+   struct panvk_cache_flush_info flush[PANVK_SUBQUEUE_COUNT];
+};
+
+static const struct g2_scope_memo *
+g2_scope_lookup(struct panvk_sync_scope src, struct panvk_sync_scope dst,
+                VkPipelineStageFlags2 exec_src)
+{
+   static thread_local struct g2_scope_memo cache[8];
+   const uint64_t h = (src.stages ^ (dst.stages << 1) ^ (src.access << 3) ^
+                       (dst.access << 5)) * 0x9e3779b97f4a7c15ull;
+   struct g2_scope_memo *m = &cache[h >> 61];
+
+   if (m->exec_src != exec_src || m->src.stages != src.stages ||
+       m->src.access != src.access ||
+       m->dst.stages != dst.stages || m->dst.access != dst.access) {
+      *m = (struct g2_scope_memo){.src = src, .dst = dst, .exec_src = exec_src};
+      add_execution_dependency(m->waits, exec_src, dst.stages);
+      for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++)
+         collect_cache_flush_info(i, &m->flush[i], src, dst);
+   }
+
+   return m;
+}
+#endif
+
 static void
 collect_cs_deps(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info,
                 struct panvk_sync_scope src, struct panvk_sync_scope dst,
@@ -942,8 +972,11 @@ collect_cs_deps(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info,
        (exec_src & (VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT |
                     VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT)))
       exec_src |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-#endif
+   const struct g2_scope_memo *memo = g2_scope_lookup(src, dst, exec_src);
+   memcpy(wait_masks, memo->waits, sizeof(wait_masks));
+#else
    add_execution_dependency(wait_masks, exec_src, dst.stages);
+#endif
 
    if (cmdbuf->state.gfx.render.tiler || inherits_render_ctx(cmdbuf)) {
       if (info->dependencyFlags & VK_DEPENDENCY_BY_REGION_BIT) {
@@ -998,7 +1031,13 @@ collect_cs_deps(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info,
          deps->src[i].wait_sb_mask |= dev->csf.sb.all_iters_mask;
       }
 
+#if PAN_ARCH == 15
+      deps->src[i].cache_flush.l2 |= memo->flush[i].l2;
+      deps->src[i].cache_flush.lsc |= memo->flush[i].lsc;
+      deps->src[i].cache_flush.others |= memo->flush[i].others;
+#else
       collect_cache_flush_info(i, &deps->src[i].cache_flush, src, dst);
+#endif
 
       deps->dst[i].wait_subqueue_mask |= wait_masks[i];
    }
