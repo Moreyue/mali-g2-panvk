@@ -80,6 +80,21 @@ class MeasureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 summarize([vk, dx, other, vk])
 
+    def test_sweep_deltas_and_cpu_time(self):
+        vk = parse(probe("vulkan"))
+        wide = parse(probe("vulkan-uav").replace("process_ns=8000", "process_ns=0"))
+        dx = probe("d3d12", gpu=0).replace("process_ns=8000", "process_ns=12000")
+        first = parse(dx.replace("7000 0", "11000 0"))
+        second = parse(dx.replace("9000 0", "3000 0"))
+        report = summarize([vk, wide, first, second, wide, vk])
+        self.assertEqual(report["vulkan"]["record_submit"], [3.0, 3.0])
+        self.assertEqual(report["dx_minus_vk_run_batch_medians_us"], [2.0, -3.0])
+        self.assertEqual(report["dx_minus_vk_p95_us"]["batch"], 2.0)
+        self.assertEqual(report["dx_minus_vk_process_mean_us"], 2.0)
+        self.assertIsNone(report["dx_minus_uav_process_mean_us"])
+        self.assertIsNone(report["uav_minus_vk_process_mean_us"])
+        self.assertIsNone(report["dx_minus_uav_p95_us"]["gpu"])
+
     def test_reject_partial_output(self):
         log = probe("d3d12")
         for bad in (log.split("ns 1")[0], log.replace("ns 1 ", "ns 0 "),

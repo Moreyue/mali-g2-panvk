@@ -36,7 +36,7 @@ def parse(text):
         record, submit, wait, gpu = map(int, row.groups()[1:])
         if not record + submit + wait:
             raise ValueError("empty timing interval")
-        rows.append((record, submit, wait, gpu, record + submit + wait))
+        rows.append((record, submit, wait, gpu, record + submit + wait, record + submit))
     key = abi, mode, groups, dispatches, count, warmup, sig[2], identity[1], shared
     return key, api, rows, int(cpu[1])
 
@@ -53,11 +53,13 @@ def summarize(runs):
     abi, mode, groups, dispatches, count, warmup, digest, adapter, shared = key
     result = dict(abi=abi, mode=mode, shared=shared, groups=groups, dispatches=dispatches,
                   samples_per_run=count, warmup=warmup, hash=digest, adapter=adapter)
+    fields = ("record", "submit", "wait", "gpu", "batch", "record_submit")
+    cpu_ns = {}
     for api in apis:
         pair = [r for r in runs if r[1] == api]
         rows = pair[0][2] + pair[1][2]
         metrics = {}
-        for i, name in enumerate(("record", "submit", "wait", "gpu", "batch")):
+        for i, name in enumerate(fields):
             vals = sorted(row[i] for row in rows)
             # Zero denotes an unavailable GPU clock, never free GPU work.
             if name == "gpu" and not vals[0]:
@@ -67,17 +69,29 @@ def summarize(runs):
                              round(vals[(95 * len(vals) - 1) // 100] / 1000, 3)]
         metrics["run_batch_medians"] = [
             round(statistics.median(row[4] for row in r[2]) / 1000, 3) for r in pair]
-        metrics["process_mean"] = (round(sum(r[3] for r in pair) / len(rows) / 1000, 3)
-                                   if all(r[3] for r in pair) else None)
+        if all(r[3] for r in pair):
+            cpu_ns[api] = sum(r[3] for r in pair)
+        metrics["process_mean"] = (round(cpu_ns[api] / len(rows) / 1000, 3)
+                                   if api in cpu_ns else None)
         result[api] = metrics
-    def delta(lhs, rhs):
-        return {k: round(result[lhs][k][0] - result[rhs][k][0], 3)
-                if result[lhs][k] and result[rhs][k] else None
-                for k in ("record", "submit", "wait", "gpu", "batch")}
-    result["dx_minus_vk_median_us"] = delta("d3d12", "vulkan")
+
+    def compare(label, lhs, rhs):
+        a, b = result[lhs], result[rhs]
+        for index, suffix in enumerate(("median_us", "p95_us")):
+            result[f"{label}_{suffix}"] = {
+                k: round(a[k][index] - b[k][index], 3) if a[k] and b[k] else None
+                for k in fields}
+        # Pair APIs within each sweep so opposite signs are visible after pooling.
+        result[label + "_run_batch_medians_us"] = [
+            round(x - y, 3) for x, y in zip(a["run_batch_medians"], b["run_batch_medians"])]
+        result[label + "_process_mean_us"] = (
+            round((cpu_ns[lhs] - cpu_ns[rhs]) / (2 * count * 1000), 3)
+            if lhs in cpu_ns and rhs in cpu_ns else None)
+
+    compare("dx_minus_vk", "d3d12", "vulkan")
     if "vulkan-uav" in apis:
-        result["uav_minus_vk_median_us"] = delta("vulkan-uav", "vulkan")
-        result["dx_minus_uav_median_us"] = delta("d3d12", "vulkan-uav")
+        compare("uav_minus_vk", "vulkan-uav", "vulkan")
+        compare("dx_minus_uav", "d3d12", "vulkan-uav")
     return result
 
 
