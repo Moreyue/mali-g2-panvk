@@ -570,6 +570,26 @@ alloc_wls(struct panvk_cmd_buffer *cmdbuf, uint32_t size)
 #if PAN_ARCH == 15
 DEBUG_GET_ONCE_BOOL_OPTION(g2_wls_pad, "PANVK_G2_WLS_PAD", !DETECT_OS_ANDROID)
 DEBUG_GET_ONCE_NUM_OPTION(g2_dispatch_pack, "PANVK_G2_DISPATCH_PACK", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_task_threads, "PANVK_G2_TASK_THREADS", 0)
+
+static unsigned
+g2_image_task_increment(const struct panvk_shader_variant *cs,
+                        const struct pan_compute_dim *dim, unsigned cores,
+                        unsigned increment, unsigned budget)
+{
+   const struct pan_compute_dim *local = &cs->cs.local_size;
+   if (!cs->info.reads_images || cs->info.wls_size || cs->info.tls_size ||
+       cs->gs.poly || dim->z != 1 || dim->y < 2 || local->z != 1 ||
+       local->x < 2 || local->y < 2 || !cores)
+      return increment;
+
+   const unsigned groups = MIN2(budget, 256u) / (local->x * local->y);
+   if (groups <= increment || groups > dim->x ||
+       (uint64_t)(dim->x / groups) * dim->y < 4u * cores)
+      return increment;
+
+   return groups;
+}
 #endif
 
 /* The size of the shared memory of one workgroup. The instances lie back to back, so a shader that
@@ -879,6 +899,18 @@ panvk_per_arch(cmd_dispatch_shader)(
          unsigned task_increment = 0;
          panvk_per_arch(calculate_task_axis_and_increment)(
             cs, phys_dev, &dim, &task_axis, &task_increment);
+#if PAN_ARCH == 15
+         const int threads = debug_get_option_g2_task_threads();
+         if (threads > 0 && task_axis == MALI_TASK_AXIS_X && !cmdbuf->state.g2_meta_compute) {
+            const unsigned budget = MIN2((unsigned)threads,
+               pan_compute_max_thread_count(&phys_dev->kmod.dev->props, cs->info.work_reg_count));
+            const unsigned groups = g2_image_task_increment(
+               cs, &dim, util_bitcount64(phys_dev->compute_core_mask), task_increment, budget);
+            if (panvk_g2_diagnostics && groups != task_increment)
+               panvk_g2_trace("compute task %ux%u groups=%u->%u", dim.x, dim.y, task_increment, groups);
+            task_increment = groups;
+         }
+#endif
          cs_trace_run_compute(b, tracing_ctx, cs_scratch_reg_tuple(b, 0, 4),
                               task_increment, task_axis,
                               PANVK_COMPUTE_RES_SEL);

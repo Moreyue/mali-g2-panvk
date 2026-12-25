@@ -242,12 +242,55 @@ static void check_sequence(unsigned mode)
    }
 }
 
+static void check_image_tasks(void)
+{
+   struct panvk_shader_variant shader = {.cs.local_size = {8, 8, 1}, .info.reads_images = true};
+   struct pan_compute_dim grid = {80, 46, 1};
+   if (g2_image_task_increment(&shader, &grid, 16, 1, 128) != 2 ||
+       g2_image_task_increment(&shader, &grid, 16, 1, 256) != 4 ||
+       g2_image_task_increment(&shader, &grid, 16, 1, UINT32_MAX) != 4 ||
+       g2_image_task_increment(&shader, &grid, 16, 3, 128) != 3 ||
+       g2_image_task_increment(&shader, &grid, 16, 1, 0) != 1)
+      abort();
+
+   for (unsigned i = 0; i < 12; ++i) {
+      struct panvk_shader_variant cs = shader;
+      struct pan_compute_dim dim = grid;
+      switch (i) {
+      case 0: cs.info.wls_size = 128; break;
+      case 1: cs.info.tls_size = 16; break;
+      case 2: cs.info.reads_images = false; break;
+      case 3: cs.gs.poly = true; break;
+      case 4: dim.x = 3; dim.y = 512; break;
+      case 5: dim.z = 2; break;
+      case 6: dim.x = 16; dim.y = 15; break;
+      case 7: dim.y = 1; break;
+      case 8: cs.cs.local_size.x = 1; break;
+      case 9: cs.cs.local_size.y = 1; break;
+      case 10: cs.cs.local_size.z = 2; break;
+      case 11: dim.x = 0; break;
+      }
+      if (g2_image_task_increment(&cs, &dim, 16, 1, 256) != 1)
+         abort();
+   }
+   for (unsigned x = 1; x <= 129; x++) {
+      grid.x = x;
+      unsigned step = g2_image_task_increment(&shader, &grid, 16, 1, 256);
+      unsigned covered = 0;
+      for (unsigned start = 0; start < x; start += step)
+         covered += MIN2(step, x - start);
+      if (step != (x < 8 ? 1 : 4) || covered != x)
+         abort();
+   }
+}
+
 int main(void)
 {
    const char *setting = getenv("PANVK_G2_DISPATCH_PACK");
    if (!setting)
       return 2;
    check_tsd(atoi(setting));
+   check_image_tasks();
    check_sequence(atoi(setting));
    bool pack = atoi(setting) & 1;
    unsigned limits[] = {0, 1, 65535, 65536, UINT32_MAX};
