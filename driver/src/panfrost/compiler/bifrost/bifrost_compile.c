@@ -4324,6 +4324,136 @@ va_gather_stats(bi_context *ctx, unsigned size, struct valhall_stats *out,
    va_count_stats(ctx, nr_ins, size, &counts, out);
 }
 
+struct g2_wls_base {
+   bi_block *block;
+   bi_index addr, x, y;
+   uint32_t imm;
+   unsigned hits;
+};
+
+struct g2_wls_use {
+   bi_instr *instr;
+   struct g2_wls_base *base;
+   bi_index extra;
+   uint32_t delta;
+};
+
+struct g2_wls_def {
+   bi_instr *instr;
+   bi_block *block;
+};
+
+static bool
+g2_wls_scalar(bi_index x)
+{
+   return bi_is_value_equiv(x, bi_get_index(x.value));
+}
+
+static bi_index
+g2_wls_strip_imm(struct g2_wls_def *defs, bi_index x, uint32_t *imm)
+{
+   bi_instr *I = defs[x.value].instr;
+   if (I && I->op == BI_OPCODE_IADD_IMM_I32 && !I->saturate &&
+       !I->patch_imm_const_offset && g2_wls_scalar(I->src[0])) {
+      *imm += I->index;
+      return I->src[0];
+   }
+   return x;
+}
+
+static void
+g2_reuse_wls_base(bi_context *ctx)
+{
+   const bi_index wls = bi_fau(BIR_FAU_WLS_PTR, false);
+   unsigned count = 0;
+   bi_foreach_instr_global(ctx, I) {
+      if (I->op == BI_OPCODE_IADD_U32 && bi_is_value_equiv(I->src[0], wls))
+         count++;
+   }
+   const unsigned min_hits = 3;
+   if (count <= min_hits)
+      return;
+
+   struct g2_wls_def *defs = calloc(ctx->ssa_alloc, sizeof(*defs));
+   struct g2_wls_use *uses = calloc(count, sizeof(*uses));
+   if (!defs || !uses) {
+      free(defs);
+      free(uses);
+      return;
+   }
+
+   bi_calc_dominance(ctx);
+   struct g2_wls_base bases[16];
+   unsigned nr = 0, num_uses = 0;
+   bi_foreach_block(ctx, block) {
+      bi_foreach_instr_in_block(block, I) {
+         if (I->nr_dests != 1 || !g2_wls_scalar(I->dest[0]))
+            continue;
+         if (I->op != BI_OPCODE_IADD_U32 || I->saturate ||
+             !bi_is_value_equiv(I->src[0], wls) || !g2_wls_scalar(I->src[1])) {
+            defs[I->dest[0].value].instr = I;
+            defs[I->dest[0].value].block = block;
+            continue;
+         }
+
+         struct g2_wls_base cur = {
+            .block = block, .addr = I->dest[0], .y = bi_null(),
+         };
+         cur.x = g2_wls_strip_imm(defs, I->src[1], &cur.imm);
+         bi_instr *sum = defs[cur.x.value].instr;
+         if (sum && (sum->op == BI_OPCODE_IADD_S32 || sum->op == BI_OPCODE_IADD_U32) &&
+             !sum->saturate && g2_wls_scalar(sum->src[0]) && g2_wls_scalar(sum->src[1])) {
+            cur.x = g2_wls_strip_imm(defs, sum->src[0], &cur.imm);
+            cur.y = g2_wls_strip_imm(defs, sum->src[1], &cur.imm);
+         }
+
+         bool reused = false;
+         for (unsigned i = 0; i < nr; ++i) {
+            struct g2_wls_base *prev = &bases[i];
+            if (!bi_block_dominates(prev->block, block))
+               continue;
+
+            bi_index other;
+            if (bi_is_equiv(prev->x, cur.x))
+               other = cur.y;
+            else if (bi_is_equiv(prev->x, cur.y))
+               other = cur.x;
+            else
+               continue;
+
+            const uint32_t delta = cur.imm - prev->imm;
+            if (bi_is_equiv(prev->y, other) && delta)
+               other = bi_null();
+            else if (!bi_is_null(prev->y) || bi_is_null(other) || delta)
+               continue;
+
+            uses[num_uses++] = (struct g2_wls_use){I, prev, other, delta};
+            prev->hits++;
+            reused = true;
+            break;
+         }
+         if (!reused && nr < ARRAY_SIZE(bases) &&
+             defs[I->src[1].value].block == block &&
+             (!bi_is_null(cur.y) || defs[cur.x.value].block == block))
+            bases[nr++] = cur;
+      }
+   }
+   free(defs);
+   for (unsigned i = 0; i < num_uses; ++i) {
+      const struct g2_wls_use *use = &uses[i];
+      if (use->base->hits < min_hits)
+         continue;
+      bi_instr *I = use->instr;
+      bi_builder b = bi_init_builder(ctx, bi_before_instr(I));
+      if (bi_is_null(use->extra))
+         bi_iadd_imm_i32_to(&b, I->dest[0], use->base->addr, use->delta);
+      else
+         bi_iadd_u32_to(&b, I->dest[0], use->base->addr, use->extra, false);
+      bi_remove_instruction(I);
+   }
+   free(uses);
+}
+
 static void
 g2_shaddx_uniform_base(bi_context *ctx)
 {
@@ -5245,6 +5375,9 @@ bi_compile_variant_nir(nir_shader *nir,
    if (ctx->arch >= 9) {
       va_lower_isel(ctx);
       va_optimize(ctx);
+      if (optimize && ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE &&
+          (pan_g2_bda_push() & BITFIELD_BIT(5)))
+         g2_reuse_wls_base(ctx);
 
       /* Count how often a specific constant appears. */
       struct hash_table_u64 *const_hist = _mesa_hash_table_u64_create(ctx);
