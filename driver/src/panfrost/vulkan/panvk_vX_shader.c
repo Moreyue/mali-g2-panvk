@@ -1711,6 +1711,146 @@ g2_promote_ubo_consts(nir_shader *nir, struct panvk_shader_variant *shader,
    util_dynarray_fini(&loads);
 }
 
+static bool
+g2_split_const(nir_scalar *value, nir_op op, uint32_t *constant)
+{
+   if (!nir_scalar_is_alu(*value) || nir_scalar_alu_op(*value) != op)
+      return false;
+   nir_scalar a = nir_scalar_chase_alu_src(*value, 0);
+   nir_scalar b = nir_scalar_chase_alu_src(*value, 1);
+   if (!nir_scalar_is_const(b)) {
+      if (!nir_scalar_is_const(a))
+         return false;
+      SWAP(a, b);
+   }
+   *constant = nir_scalar_as_uint(b);
+   *value = a;
+   return true;
+}
+
+struct g2_indexed_load {
+   nir_intrinsic_instr *intr;
+   uint32_t offset;
+};
+
+static int
+g2_indexed_cmp(const void *a, const void *b)
+{
+   uint32_t x = ((const struct g2_indexed_load *)a)->offset;
+   uint32_t y = ((const struct g2_indexed_load *)b)->offset;
+   return x < y ? -1 : x > y;
+}
+
+static void
+g2_promote_indexed_ubo(nir_shader *nir, struct panvk_shader_variant *shader,
+                       const struct panvk_shader_desc_info *desc_info)
+{
+   struct panvk_shader_fau_info *fau = &shader->fau;
+   fau->indexed = (struct panvk_g2_indexed_ubo){0};
+   if (nir->info.stage != MESA_SHADER_VERTEX || !(pan_g2_ubo_push() & 64) ||
+       !fau->promo_count || nir->info.writes_memory)
+      return;
+
+   const unsigned start = fau->total_count * 2;
+   const unsigned limit = (FAU_WORD_COUNT - g2_promo_imm_slots()) * 2;
+   if (start + 8 > limit)
+      return;
+
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   struct util_dynarray candidates = UTIL_DYNARRAY_INIT;
+   struct panvk_g2_indexed_ubo group = {0};
+   uint32_t handle = 0;
+
+   nir_foreach_block(block, impl) {
+      nir_foreach_instr(instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         if (intr->intrinsic != nir_intrinsic_load_ubo ||
+             intr->def.bit_size != 32 || intr->def.num_components != 4 ||
+             !nir_src_is_const(intr->src[0]) || intr->src[1].ssa->bit_size != 32 ||
+             (nir_intrinsic_access(intr) & (ACCESS_VOLATILE | ACCESS_COHERENT)))
+            continue;
+
+         nir_scalar s = nir_scalar_chase_movs(nir_get_scalar(intr->src[1].ssa, 0));
+         uint32_t off = 0, stride;
+         g2_split_const(&s, nir_op_iadd, &off);
+         if ((off & 15) || !g2_split_const(&s, nir_op_imul, &stride) ||
+             !stride || (stride & 15) || stride > UINT16_MAX)
+            continue;
+
+         const int idx = g2_push_word_off(s);
+         if (idx < 0 || idx % 4)
+            continue;
+         const unsigned word = idx / 4;
+         const uint32_t h = nir_src_as_uint(intr->src[0]);
+         if (!group.stride) {
+            bool promoted = false;
+            for (unsigned i = 0; i < fau->promo_count; ++i) {
+               const struct panvk_g2_promo_run *run = &fau->promo[i];
+               if ((run->src == PANVK_G2_PROMO_DYN_UBO || run->src == PANVK_G2_PROMO_SET_UBO) &&
+                   word >= run->fau_word && word - run->fau_word < run->nwords) {
+                  promoted = desc_info->g2_indexable_sets & BITFIELD_BIT(run->ptr_word);
+                  break;
+               }
+            }
+            if (!promoted || (h >> 24) == 62 ||
+                !g2_ubo_handle_src(desc_info, h, 0, &group.buffer) ||
+                !(desc_info->g2_indexable_sets & BITFIELD_BIT(group.buffer.ptr_word)))
+               continue;
+            group.stride = stride;
+            group.index_word = word;
+            handle = h;
+         }
+         if (h == handle && stride == group.stride && word == group.index_word) {
+            struct g2_indexed_load load = {intr, off};
+            util_dynarray_append(&candidates, load);
+         }
+      }
+   }
+
+   const unsigned count = util_dynarray_num_elements(&candidates, struct g2_indexed_load);
+   if (count >= 2) {
+      struct g2_indexed_load *loads = candidates.data;
+      qsort(loads, count, sizeof(*loads), g2_indexed_cmp);
+      unsigned first = 0, best = 0, length = 1;
+      const unsigned max_vecs = MIN2(4, (limit - start) / 4);
+      for (unsigned i = 1; i < count; ++i) {
+         if (loads[i].offset == loads[i - 1].offset)
+            continue;
+         if (loads[i].offset - loads[i - 1].offset != 16)
+            first = i;
+         unsigned n = (loads[i].offset - loads[first].offset) / 16 + 1;
+         if (n > length) {
+            best = first;
+            length = n;
+            if (length == max_vecs)
+               break;
+         }
+      }
+      if (length >= 2) {
+         group.buffer.src_off = loads[best].offset;
+         group.buffer.fau_word = start;
+         group.buffer.nwords = length * 4;
+         fau->indexed = group;
+         fau->total_count += length * 2;
+         nir_builder b = nir_builder_create(impl);
+         for (unsigned i = best; i < count; ++i) {
+            uint32_t delta = loads[i].offset - group.buffer.src_off;
+            if (delta >= length * 16)
+               break;
+            nir_intrinsic_instr *load = loads[i].intr;
+            b.cursor = nir_before_instr(&load->instr);
+            nir_def *value = nir_load_push_constant(&b, 4, 32,
+               nir_imm_int(&b, start * 4 + delta), .base = 0, .range = 0);
+            nir_def_replace(&load->def, value);
+         }
+         nir_progress(true, impl, nir_metadata_control_flow);
+      }
+   }
+   util_dynarray_fini(&candidates);
+}
+
 /* PANVK_G2_ZS_GUARD: the early-ZS table of the shader as if it could not discard, used for
  * draws whose guard word says no discard runs. Everything else (depth/stencil writes,
  * alpha-to-coverage, ZS reads, side effects, occlusion queries) goes through the same rules. */
@@ -2280,6 +2420,7 @@ panvk_lower_nir(struct panvk_device *dev, nir_shader *nir,
     * (exp309): what a draw reads from the host copy is what the GPU copy made at that draw
     * holds, see g2_set_is_host_readable(). */
    desc_info->g2_host_sets = 0;
+   desc_info->g2_indexable_sets = 0;
    for (uint32_t s = 0; (pan_g2_tex_size_fau() || pan_g2_ubo_push()) &&
                         s < MIN2(set_layout_count, MAX_SETS); s++) {
       if (!set_layouts[s])
@@ -2289,6 +2430,15 @@ panvk_lower_nir(struct panvk_device *dev, nir_shader *nir,
       if (!g2_set_is_host_readable(l))
          continue;
       desc_info->g2_host_sets |= BITFIELD_BIT(s);
+      if (pan_g2_ubo_push() & 64) {
+         desc_info->g2_indexable_sets |= BITFIELD_BIT(s);
+         for (uint32_t i = 0; i < l->binding_count; ++i) {
+            if (l->bindings[i].flags & VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT) {
+               desc_info->g2_indexable_sets &= ~BITFIELD_BIT(s);
+               break;
+            }
+         }
+      }
       desc_info->g2_host_desc_count[s] = l->desc_count;
    }
 #endif
@@ -2796,6 +2946,7 @@ panvk_compile_nir(struct panvk_device *dev, nir_shader *nir,
    if (!shader->gs.poly) {
       g2_promote_bda_consts(nir, shader);
       g2_promote_ubo_consts(nir, shader, desc_info);
+      g2_promote_indexed_ubo(nir, shader, desc_info);
       g2_pilot_hoist(nir, shader);
       g2_tex_size_hoist(nir, shader, desc_info);
       g2_zs_guard_find(nir, shader);

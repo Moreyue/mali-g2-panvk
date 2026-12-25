@@ -429,6 +429,12 @@ struct panvk_g2_promo_run {
    uint32_t src_index;
 };
 
+struct panvk_g2_indexed_ubo {
+   struct panvk_g2_promo_run buffer;
+   uint32_t stride;
+   uint32_t index_word;
+};
+
 struct panvk_shader_fau_info {
    BITSET_DECLARE(used_sysvals, MAX_SYSVAL_FAUS);
    BITSET_DECLARE(used_push_consts, MAX_PUSH_CONST_FAUS);
@@ -436,6 +442,7 @@ struct panvk_shader_fau_info {
    uint32_t total_count;
    uint32_t promo_count;
    struct panvk_g2_promo_run promo[PANVK_G2_MAX_PROMO_RUNS];
+   struct panvk_g2_indexed_ubo indexed;
    struct pan_g2_pilot pilot;
    /* PAN_G2_TEX_SIZE_FAU: words the CPU fills from the bound sets' host descriptors. */
    struct pan_g2_texsz texsz;
@@ -514,6 +521,7 @@ struct panvk_shader_desc_info {
     * recorded (layout known, no update-after-bind or update-unused-while-pending binding, not
     * a push-descriptor or descriptor-buffer set), and their descriptor counts. */
    uint32_t g2_host_sets;
+   uint32_t g2_indexable_sets;
    uint32_t g2_host_desc_count[MAX_SETS];
    struct panvk_g2_mem_info g2_mem;
    /* PAN_G2_UBO_PUSH: index of the first dynamic buffer in the driver table. */

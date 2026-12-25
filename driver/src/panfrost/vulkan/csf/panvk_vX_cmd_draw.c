@@ -3390,38 +3390,21 @@ g2_promo_buf_size(const struct panvk_descriptor_state *desc_state,
    return desc.size;
 }
 
-/* Where a promoted run is read from, and how many of its words lie inside what is bound
- * (PAN_G2_UBO_PUSH: the rest reads zero). 0 when nothing can be read. */
 static uint64_t
-g2_promo_run_src_ds(const struct panvk_cmd_buffer *cmdbuf,
-                    const struct panvk_descriptor_state *desc_state,
-                    const struct panvk_g2_promo_run *run, unsigned *words)
+g2_ubo_source(const struct panvk_descriptor_state *desc_state,
+              const struct panvk_g2_promo_run *run, uint64_t *size)
 {
-   uint64_t addr = 0, size = 0;
-
-   *words = 0;
-   /* A size word: no source in memory, the result is the value itself (*words stays 0). */
-   if (g2_promo_run_is_size(run)) {
-      struct panvk_g2_promo_run buf = *run;
-      buf.src = run->src == PANVK_G2_PROMO_DYN_SIZE ? PANVK_G2_PROMO_DYN_UBO
-                                                    : PANVK_G2_PROMO_SET_UBO;
-      return g2_promo_buf_size(desc_state, &buf);
-   }
+   *size = 0;
    switch (run->src) {
-   case PANVK_G2_PROMO_PUSH_PTR:
-      addr = ((const uint64_t *)cmdbuf->state.push_constants.data)[run->ptr_word];
-      *words = addr ? run->nwords : 0;
-      return addr;
    case PANVK_G2_PROMO_DYN_UBO: {
       const struct panvk_descriptor_set *set =
          run->ptr_word < MAX_SETS ? desc_state->sets[run->ptr_word] : NULL;
       if (!set || run->src_index >= MAX_DYNAMIC_BUFFERS ||
           !set->dyn_bufs[run->src_index].dev_addr)
          return 0;
-      addr = set->dyn_bufs[run->src_index].dev_addr +
+      *size = set->dyn_bufs[run->src_index].size;
+      return set->dyn_bufs[run->src_index].dev_addr +
              desc_state->dyn_buf_offsets[run->ptr_word][run->src_index];
-      size = set->dyn_bufs[run->src_index].size;
-      break;
    }
    case PANVK_G2_PROMO_SET_UBO: {
       const struct panvk_descriptor_set *set =
@@ -3433,14 +3416,36 @@ g2_promo_run_src_ds(const struct panvk_cmd_buffer *cmdbuf,
              (const uint8_t *)set->descs.host + (size_t)run->src_index * PANVK_DESCRIPTOR_SIZE,
              sizeof(packed));
       pan_unpack(&packed, BUFFER, desc);
-      addr = desc.address;
-      size = desc.size;
-      break;
+      *size = desc.size;
+      return desc.address;
    }
    default:
       return 0;
    }
+}
 
+/* Where a promoted run is read from, and how many of its words lie inside what is bound
+ * (PAN_G2_UBO_PUSH: the rest reads zero). 0 when nothing can be read. */
+static uint64_t
+g2_promo_run_src_ds(const struct panvk_cmd_buffer *cmdbuf,
+                    const struct panvk_descriptor_state *desc_state,
+                    const struct panvk_g2_promo_run *run, unsigned *words)
+{
+   *words = 0;
+   /* A size word: no source in memory, the result is the value itself (*words stays 0). */
+   if (g2_promo_run_is_size(run)) {
+      struct panvk_g2_promo_run buf = *run;
+      buf.src = run->src == PANVK_G2_PROMO_DYN_SIZE ? PANVK_G2_PROMO_DYN_UBO
+                                                    : PANVK_G2_PROMO_SET_UBO;
+      return g2_promo_buf_size(desc_state, &buf);
+   }
+   if (run->src == PANVK_G2_PROMO_PUSH_PTR) {
+      uint64_t addr = ((const uint64_t *)cmdbuf->state.push_constants.data)[run->ptr_word];
+      *words = addr ? run->nwords : 0;
+      return addr;
+   }
+   uint64_t size;
+   uint64_t addr = g2_ubo_source(desc_state, run, &size);
    if (!addr || size <= run->src_off)
       return 0;
    *words = MIN2((uint64_t)run->nwords, (size - run->src_off) / 4);
@@ -3559,6 +3564,72 @@ g2_copy_promoted_consts_ds(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b
       cs_flush_stores(b);
 }
 
+static void
+g2_copy_indexed_ubo(struct cs_builder *b, const struct panvk_descriptor_state *ds,
+                    const struct panvk_shader_fau_info *fau, uint64_t gpu,
+                    uint32_t repeat_count)
+{
+   const struct panvk_g2_indexed_ubo *idx = &fau->indexed;
+   const struct panvk_g2_promo_run *run = &idx->buffer;
+   uint64_t size;
+   const uint64_t addr = g2_ubo_source(ds, run, &size);
+   const unsigned words = addr ? MIN2(size, UINT32_MAX) / 4 : 0;
+   struct cs_index data = cs_scratch_reg_tuple(b, 0, run->nwords);
+   struct cs_index base = cs_scratch_reg64(b, 16);
+   struct cs_index index = cs_scratch_reg64(b, 18);
+   struct cs_index offset = cs_scratch_reg64(b, 20);
+   struct cs_index low = cs_extract32(b, offset, 0);
+   struct cs_index check = cs_scratch_reg32(b, 22);
+   struct cs_index ptr = cs_scratch_reg64(b, 24);
+   struct cs_index dst = cs_scratch_reg64(b, 26);
+
+   cs_move64_to(b, dst, gpu);
+   if (words) {
+      cs_load32_to(b, cs_extract32(b, index, 0), dst, idx->index_word * 4);
+      cs_move32_to(b, cs_extract32(b, index, 1), 0);
+      cs_move64_to(b, base, addr);
+      cs_umul64(b, offset, index, idx->stride);
+      cs_move32_to(b, cs_extract32(b, offset, 1), 0);
+      cs_add_imm32(b, low, low, (int32_t)run->src_off);
+      cs_rshift_imm_u32(b, check, low, 4);
+      cs_add_imm32(b, check, check, (int32_t)(run->nwords / 4) - (int32_t)(words / 4));
+      cs_if(b, MALI_CS_CONDITION_LEQUAL, check) {
+         cs_add64(b, ptr, base, offset);
+         cs_load_to(b, data, ptr, BITFIELD_MASK(run->nwords), 0);
+      }
+      cs_else(b) {
+         for (unsigned i = 0; i < run->nwords; i += 4) {
+            if (i)
+               cs_add_imm32(b, low, low, 16);
+            cs_move64_to(b, cs_scratch_reg64(b, i), 0);
+            cs_move64_to(b, cs_scratch_reg64(b, i + 2), 0);
+            cs_rshift_imm_u32(b, check, low, 4);
+            cs_add_imm32(b, check, check, -(int32_t)(words / 4));
+            cs_if(b, MALI_CS_CONDITION_LESS, check) {
+               cs_add64(b, ptr, base, offset);
+               cs_load_to(b, cs_scratch_reg_tuple(b, i, 4), ptr, 0xf, 0);
+            }
+            if (words % 4) {
+               cs_if(b, MALI_CS_CONDITION_EQUAL, check) {
+                  cs_add64(b, ptr, base, offset);
+                  cs_load_to(b, cs_scratch_reg_tuple(b, i, words % 4), ptr,
+                             BITFIELD_MASK(words % 4), 0);
+               }
+            }
+         }
+      }
+   } else {
+      for (unsigned i = 0; i < run->nwords; i += 2)
+         cs_move64_to(b, cs_scratch_reg64(b, i), 0);
+   }
+   for (unsigned i = 0; i < repeat_count; i++) {
+      if (i)
+         cs_add_imm64(b, dst, dst, fau->total_count * sizeof(uint64_t));
+      cs_store(b, data, dst, BITFIELD_MASK(run->nwords), run->fau_word * 4);
+   }
+   cs_flush_stores(b);
+}
+
 /* stage: whose g2_promo_last holds the sources of this draw, -1 if none does. */
 static void
 g2_copy_promoted_consts(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
@@ -3570,6 +3641,9 @@ g2_copy_promoted_consts(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
 
    g2_copy_promoted_consts_ds(cmdbuf, b, &cmdbuf->state.gfx.desc_state, shader, fau,
                               repeat_count, l ? l->ptrs : NULL, l ? l->words : NULL);
+   if (shader->fau.indexed.stride && fau.gpu && repeat_count)
+      g2_copy_indexed_ubo(b, &cmdbuf->state.gfx.desc_state, &shader->fau,
+                          fau.gpu, repeat_count);
 }
 
 /* PAN_G2_UBO_PUSH bit 4: a compute shader's promoted words, copied by the compute subqueue
@@ -3733,7 +3807,7 @@ g2_promo_reuse(struct panvk_cmd_buffer *cmdbuf, unsigned stage,
                bool *known)
 {
    __typeof__(cmdbuf->state.g2_promo_last[0]) *l = &cmdbuf->state.g2_promo_last[stage];
-   const uint32_t n = shader->fau.promo_count;
+   uint32_t n = shader->fau.promo_count;
    uint64_t ptrs[PANVK_G2_MAX_PROMO_RUNS];
    uint32_t words[PANVK_G2_MAX_PROMO_RUNS];
 
@@ -3746,6 +3820,16 @@ g2_promo_reuse(struct panvk_cmd_buffer *cmdbuf, unsigned stage,
       unsigned w;
       ptrs[i] = g2_promo_run_src(cmdbuf, &shader->fau.promo[i], &w);
       words[i] = w;
+   }
+
+   if (shader->fau.indexed.stride) {
+      if (n == PANVK_G2_MAX_PROMO_RUNS) {
+         l->shader = NULL;
+         return false;
+      }
+      uint64_t size;
+      ptrs[n] = g2_ubo_source(&cmdbuf->state.gfx.desc_state, &shader->fau.indexed.buffer, &size);
+      words[n++] = MIN2(size, UINT32_MAX) / 4;
    }
 
    const bool hit = !dirty && l->fau && l->fau == cur_fau && l->shader == shader &&
