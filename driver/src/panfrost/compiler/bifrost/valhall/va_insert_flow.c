@@ -526,6 +526,7 @@ g2_independent_read(const bi_instr *I, unsigned waits)
 static void
 g2_fill_waits(bi_context *ctx, bool early_reads)
 {
+   const bool chain_reads = early_reads && ctx->stage == MESA_SHADER_COMPUTE;
    bi_foreach_block(ctx, block) {
       struct bi_scoreboard_state st = block->scoreboard_in;
       bi_foreach_instr_in_block(block, I) {
@@ -551,6 +552,8 @@ g2_fill_waits(bi_context *ctx, bool early_reads)
 
                   uint64_t r = bi_read_mask(J), w = bi_write_mask(J);
                   if ((writes & (r | w)) || (reads & w)) {
+                     if (read)
+                        break;
                      writes |= w;
                      reads |= r;
                   } else {
@@ -560,7 +563,7 @@ g2_fill_waits(bi_context *ctx, bool early_reads)
                      if (read)
                         st.write[J->slot] |= w;
                   }
-                  if (read)
+                  if (read && !chain_reads)
                      break;
                }
             }
@@ -785,8 +788,10 @@ va_insert_flow_control_nops(bi_context *ctx)
       bool graphics = (ctx->stage == MESA_SHADER_VERTEX ||
                        ctx->stage == MESA_SHADER_FRAGMENT) &&
                       (isel & BITFIELD_BIT(28));
-      if (graphics || (ctx->stage == MESA_SHADER_COMPUTE && (isel & BITFIELD_BIT(26))))
-         g2_fill_waits(ctx, graphics);
+      bool compute = ctx->stage == MESA_SHADER_COMPUTE;
+      bool compute_reads = compute && (isel & BITFIELD_BIT(29));
+      if (graphics || compute_reads || (compute && (isel & BITFIELD_BIT(26))))
+         g2_fill_waits(ctx, graphics || compute_reads);
    }
    bi_analyze_helper_terminate(ctx);
 

@@ -1,0 +1,26 @@
+#version 450
+// Square power-of-two targets, sampled images of the same size, RGBA16F.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D a;
+layout(binding = 1) uniform sampler2D b;
+layout(binding = 2) uniform sampler2D c;
+layout(binding = 3, rgba16f) writeonly uniform image2D dst;
+
+void main()
+{
+   ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+   ivec2 m = imageSize(dst) - 1;
+   vec4 sum = vec4(0.0);
+   for (int i = 0; i < 8; ++i) {
+      ivec2 q = (p + ivec2(i * 7, i * 11)) & m;
+      vec4 u = texelFetch(a, q, 0);
+      vec4 v = texelFetch(b, q.yx, 0);
+      vec4 t = texelFetch(c, q ^ m, 0);
+      ivec2 r = ivec2((u.xy + v.zw) * 64.0);
+      vec4 x = texelFetch(b, (q + r) & m, 0);
+      vec4 y = texelFetch(a, (q + ivec2(i, 3)) & m, 0);
+      vec4 z = texelFetch(c, (q + ivec2(3, i)) & m, 0);
+      sum += (u + v) * t + (x + y) * z;
+   }
+   imageStore(dst, p, sum);
+}
