@@ -68,7 +68,50 @@ WORKLOAD=shared SAMPLES=7 sh tablet.sh "$DRIVER" result-shared
 python3 measure.py read result-arm64
 ```
 
-ARM64 路径用原生 Vulkan 对照直接链接 vkd3d-proton 的 DX12。`tablet.sh` 默认传入 `--uav --workload both`，一次测 6 组。`WORKLOAD=basic` 只测旧包的 4 组。直接运行 `measure.py` 默认测 `basic`，`read` 自动识别新旧结果目录的负载和宽屏障记录。仅在已有可用的 DroidDeck Wine 环境中，另跑 `python3 measure.py wine result-wine --prefix '<已配置启动器及参数>' --uav --workload both --samples 7`，再用 `python3 measure.py read result-wine` 复查。
+ARM64 路径用原生 Vulkan 对照直接链接 vkd3d-proton 的 DX12。`tablet.sh` 默认传入 `--uav --workload both`，一次测 6 组。`WORKLOAD=basic` 只测旧包的 4 组。直接运行 `measure.py` 默认测 `basic`，`read` 自动识别新旧结果目录的负载和宽屏障记录。用仓库版 `python3 measure.py read result-arm64 --require-vkd3d` 核对后端。它要求目录中每份 DX12 日志都能识别出同一构建，将版本记入 `vkd3d_proton`。实测时加此参数会为 DX12 打开 info 日志。quick462 内旧脚本没有此选项，仍可用新版复算保留了 info 日志的旧结果。
+
+**DroidDeck 下的 Windows x64 对照（2.72 §64）。** 以应用 UID 复用已安装的 Proton 和 FEX，在专用新目录初始化测试前缀，保留原游戏设置。下例 `FS` 是应用侧 `files/linuxfs` 的绝对路径，`P` 为已安装的 `addons/proot/*/libproot.so` 所在目录。先设 `W="$FS/tmp/q472"`，将 quick462 解到 `$W/win`，换入仓库版 `measure.py`，将同版 Linux 库和 ICD 解到 `$W/lib`。在应用侧的 `win` 目录另跑 `VKD3D_DEBUG=info SAMPLES=31 sh tablet.sh "$W/lib/libvulkan_panfrost.so" "$W/armab"`。
+
+```sh
+u=$(id -u)
+mkdir -m 700 "$W/shm" "$W/runtime" "$W/proot-tmp"
+export PROOT_LOADER="$P/libproot-loader.so" PROOT_TMP_DIR="$W/proot-tmp"
+"$P/libproot.so" --kill-on-exit -i "$u:$u" -r "$FS" -w /tmp/q472 \
+  -b /dev -b /proc -b /sys -b "$W/shm:/dev/shm" -b /dev/urandom:/dev/random \
+  -b /proc/self/fd:/dev/fd /usr/bin/env -i HOME=/root USER=droiddeck LOGNAME=droiddeck \
+  LANG=C.UTF-8 XDG_RUNTIME_DIR=/tmp/q472/runtime PATH=/usr/local/bin:/usr/bin:/bin /bin/sh
+```
+
+在同一来宾会话中运行下列命令。从 Ubuntu resolute arm64 包中仅取 `Xvfb`（`21.1.22-1ubuntu1.3`）和 `libunwind.so.8` 两个文件，直接放在 `/tmp/q472/`，只给 Xvfb 设置库路径。首次实测未启动 X 时已建好前缀但初始化命令超时，复测先启动 Xvfb。保留 DroidDeck 的 Vulkan 兼容层，否则 DXVK 可能因缺少 `fillModeNonSolid` 拒绝启动。指定原生 DXGI 和 D3D12 DLL，防止回退到 Wine 内置实现。
+
+```sh
+cd /tmp/q472
+chmod 700 ./Xvfb
+export DISPLAY=:472
+LD_LIBRARY_PATH=/tmp/q472 ./Xvfb \
+  :472 -nolisten tcp -screen 0 800x600x24 -noreset >xvfb.log 2>&1 &
+xpid=$!
+trap 'kill "$xpid" 2>/dev/null || true' EXIT
+sleep 1
+kill -0 "$xpid" || exit 1
+ln -s '/root/.local/share/Steam/compatibilitytools.d/DroidDeck-Proton 11-19.9' proton11
+export VK_DRIVER_FILES=/tmp/q472/lib/panfrost_icd.aarch64.json
+export VK_ICD_FILENAMES="$VK_DRIVER_FILES" PAN_G2_GCM_VN=4
+unset VK_LOADER_LAYERS_DISABLE
+export WINEDLLOVERRIDES='dxgi,d3d12,d3d12core=n'
+export PROTON_NO_ESYNC=1 PROTON_NO_FSYNC=1 WINEDEBUG=-all DXVK_LOG_LEVEL=info
+export VKD3D_DEBUG=info VKD3D_SHADER_CACHE_PATH=0 DXVK_STATE_CACHE=0
+timeout 65 droiddeck-proton-run --prefix 97100472 --compatdata /tmp/q472/compat \
+  --verb run /tmp/q472/win/vk.exe chain 1 128 1
+export STEAM_COMPAT_CLIENT_INSTALL_PATH=/root/.local/share/Steam
+export STEAM_COMPAT_DATA_PATH=/tmp/q472/compat STEAM_COMPAT_INSTALL_PATH=/tmp/q472/win
+export SteamAppId=97100472 STEAM_COMPAT_APP_ID=97100472 SteamGameId=97100472
+python3 win/measure.py wine wineab --prefix '/tmp/q472/proton11/proton runinprefix' \
+  --uav --workload both --samples 31 --require-vkd3d
+python3 win/measure.py read wineab --require-vkd3d
+```
+
+`droiddeck-proton-run` 只做初始化。保留两份结果目录后退出专用会话，停止临时 Xvfb，清理本次临时资源。
 
 每批 128 次派发。`basic` 每次 1 或 256 个工作组。`shared` 固定 256 个工作组，每组的 64 个线程各写 9 个 32 位字，组内同步后从另一线程写入的行读取 4 个字，见 [tile.inc](../translation/tile.inc)。两种负载都逐字核对 CPU 参考值，再核对输出哈希和同一运行环境中的设备标识（Linux UUID、Windows 或 Wine LUID）。另查每组的 `*.log`、ARM64 的 `sha256.json` 和 DroidDeck 的 `graphics-report.txt`，确认实际 GPU、驱动、转译层版本及桥接路径。
 
