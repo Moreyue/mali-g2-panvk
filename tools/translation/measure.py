@@ -12,7 +12,7 @@ import subprocess
 
 def parse(text):
     lines = text.splitlines()
-    m = re.fullmatch(r"bench api=(vulkan|d3d12) abi=([\w-]+) mode=(chain|split) "
+    m = re.fullmatch(r"bench api=(vulkan|vulkan-uav|d3d12) abi=([\w-]+) mode=(chain|split) "
                      r"groups=(\d+) dispatches=(\d+) samples=(\d+) warmup=(\d+)",
                      lines[0] if lines else "")
     if not m or len(lines) < 5:
@@ -43,12 +43,15 @@ def summarize(runs):
     key = runs[0][0]
     if any(r[0] != key for r in runs):
         raise ValueError("GPU, workload, ABI or output hashes differ")
-    if [r[1] for r in runs] != ["vulkan", "d3d12", "d3d12", "vulkan"]:
-        raise ValueError("expected Vulkan, D3D12, D3D12, Vulkan")
+    apis = ["vulkan", "d3d12"]
+    if len(runs) == 6 and key[1] == "chain":
+        apis.insert(1, "vulkan-uav")
+    if [r[1] for r in runs] != apis + apis[::-1]:
+        raise ValueError("missing or reordered API runs")
     abi, mode, groups, dispatches, count, warmup, digest, adapter = key
     result = dict(abi=abi, mode=mode, groups=groups, dispatches=dispatches,
                   samples_per_run=count, warmup=warmup, hash=digest, adapter=adapter)
-    for api in ("vulkan", "d3d12"):
+    for api in apis:
         pair = [r for r in runs if r[1] == api]
         rows = pair[0][2] + pair[1][2]
         metrics = {}
@@ -65,10 +68,14 @@ def summarize(runs):
         metrics["process_mean"] = (round(sum(r[3] for r in pair) / len(rows) / 1000, 3)
                                    if all(r[3] for r in pair) else None)
         result[api] = metrics
-    result["dx_minus_vk_median_us"] = {
-        k: round(result["d3d12"][k][0] - result["vulkan"][k][0], 3)
-        if result["d3d12"][k] and result["vulkan"][k] else None
-        for k in ("record", "submit", "wait", "gpu", "batch")}
+    def delta(lhs, rhs):
+        return {k: round(result[lhs][k][0] - result[rhs][k][0], 3)
+                if result[lhs][k] and result[rhs][k] else None
+                for k in ("record", "submit", "wait", "gpu", "batch")}
+    result["dx_minus_vk_median_us"] = delta("d3d12", "vulkan")
+    if "vulkan-uav" in apis:
+        result["uav_minus_vk_median_us"] = delta("vulkan-uav", "vulkan")
+        result["dx_minus_uav_median_us"] = delta("d3d12", "vulkan-uav")
     return result
 
 
@@ -80,6 +87,7 @@ def main():
     p.add_argument("--prefix", default="", help="loader and arguments, e.g. wine64")
     p.add_argument("--linuxfs", type=Path, help="DroidDeck Linux filesystem root")
     p.add_argument("--driver", type=Path, help="absolute path to Linux PanVK")
+    p.add_argument("--uav", action="store_true", help="include the broad Vulkan barrier control")
     p.add_argument("--samples", type=int, default=31, choices=range(1, 257), metavar="N")
     args = p.parse_args()
     target = args.target
@@ -110,13 +118,19 @@ def main():
     for mode in ("chain", "split"):
         for groups, dispatches in ((1, 128), (256, 128)):
             runs = []
-            for i, exe in enumerate(("vk", "dx", "dx", "vk")):
+            order = ["vk", "dx"]
+            if mode == "chain" and (args.uav or (target == "read" and
+                    (args.out / f"chain-{groups}-1-uav.txt").exists())):
+                order.insert(1, "uav")
+            for i, exe in enumerate(order + order[::-1]):
                 stem = args.out / f"{mode}-{groups}-{i}-{exe}"
                 path = stem.with_suffix(".txt")
                 if target != "read":
                     suffix = {"linux-host": "-host", "linux-arm64": "-arm64"}.get(target, ".exe")
-                    cmd = prefix + [str((args.bin / (exe + suffix)).resolve()),
-                                    mode, str(groups), str(dispatches), str(args.samples)]
+                    binary = "vk" if exe == "uav" else exe
+                    cmd = prefix + [str((args.bin / (binary + suffix)).resolve()),
+                                    "chain-uav" if exe == "uav" else mode, str(groups),
+                                    str(dispatches), str(args.samples)]
                     with path.open("xb") as out, stem.with_suffix(".log").open("xb") as log:
                         subprocess.run(cmd, stdout=out, stderr=log, check=True, timeout=90)
                 run = parse(path.read_text())

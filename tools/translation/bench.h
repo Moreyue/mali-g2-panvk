@@ -12,7 +12,7 @@
 #endif
 
 struct config {
-   unsigned groups, dispatches, samples, warmup, independent;
+   unsigned groups, dispatches, samples, warmup, independent, wide;
 };
 
 static void
@@ -124,12 +124,17 @@ int run_bench(const struct config *c);
 int
 main(int argc, char **argv)
 {
-   if (argc != 5 || (strcmp(argv[1], "chain") && strcmp(argv[1], "split"))) {
+   if (argc != 5 || (strcmp(argv[1], "chain") && strcmp(argv[1], "split")
+#ifndef BENCH_D3D12
+                     && strcmp(argv[1], "chain-uav")
+#endif
+                     )) {
       fprintf(stderr, "usage: %s chain|split groups dispatches samples\n", argv[0]);
       return 2;
    }
    struct config c = {arg(argv[2], 65535), arg(argv[3], 4096),
-                      arg(argv[4], 256), 3, !strcmp(argv[1], "split")};
+                      arg(argv[4], 256), 3, !strcmp(argv[1], "split"),
+                      !strcmp(argv[1], "chain-uav")};
    if ((uint64_t)c.groups * c.dispatches > 262144) {
       fprintf(stderr, "groups * dispatches exceeds 262144\n");
       return 2;
@@ -137,7 +142,7 @@ main(int argc, char **argv)
 #ifdef BENCH_D3D12
    const char *api = "d3d12";
 #else
-   const char *api = "vulkan";
+   const char *api = c.wide ? "vulkan-uav" : "vulkan";
 #endif
 #ifdef _WIN32
    const char *abi = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version")
@@ -148,7 +153,7 @@ main(int argc, char **argv)
    const char *abi = "linux-host";
 #endif
    printf("bench api=%s abi=%s mode=%s groups=%u dispatches=%u samples=%u warmup=%u\n",
-          api, abi, argv[1], c.groups, c.dispatches, c.samples, c.warmup);
+          api, abi, c.independent ? "split" : "chain", c.groups, c.dispatches, c.samples, c.warmup);
    int status = run_bench(&c);
    if (status)
       return status;

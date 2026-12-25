@@ -11,6 +11,14 @@ def probe(api, *, abi="linux-arm64", digest="12345678", gpu=6000):
 
 
 class MeasureTests(unittest.TestCase):
+    def test_wide_barrier_control(self):
+        vk = parse(probe("vulkan"))
+        wide = parse(probe("vulkan-uav", gpu=9000))
+        dx = parse(probe("d3d12", gpu=8000))
+        result = summarize([vk, wide, dx, dx, wide, vk])
+        self.assertEqual(result["uav_minus_vk_median_us"]["gpu"], 3)
+        self.assertEqual(result["dx_minus_uav_median_us"]["gpu"], -1)
+
     def test_paired_time_and_unavailable_clock(self):
         vk = parse(probe("vulkan", gpu=0))
         dx = parse(probe("d3d12"))

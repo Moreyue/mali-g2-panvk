@@ -70,7 +70,7 @@ run_bench(const struct config *c)
    VkApplicationInfo application = {
       .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
       .pApplicationName = "translation-bench-vulkan",
-      .apiVersion = VK_API_VERSION_1_1,
+      .apiVersion = VK_API_VERSION_1_3,
    };
    VkInstanceCreateInfo instance_info = {
       .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
@@ -151,8 +151,13 @@ run_bench(const struct config *c)
       .queueCount = 1,
       .pQueuePriorities = &priority,
    };
+   VkPhysicalDeviceSynchronization2Features sync2 = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES,
+      .synchronization2 = VK_TRUE,
+   };
    VkDeviceCreateInfo device_info = {
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+      .pNext = &sync2,
       .queueCreateInfoCount = 1,
       .pQueueCreateInfos = &queue_info,
    };
@@ -324,6 +329,31 @@ run_bench(const struct config *c)
    VKBENCH_CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
 
    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+   /* Match vkd3d-proton 3.2's legacy buffer UAV barrier on a graphics +
+    * compute queue without ray tracing. Both controls use synchronization2.
+    */
+   const VkPipelineStageFlags2 stages = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+      VK_PIPELINE_STAGE_2_PRE_RASTERIZATION_SHADERS_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+   const VkAccessFlags2 access = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+   VkMemoryBarrier2 global = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+      .srcStageMask = stages, .dstStageMask = stages,
+      .srcAccessMask = access, .dstAccessMask = access,
+   };
+   VkBufferMemoryBarrier2 local = {
+      .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
+      .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+      .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+      .srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT, .dstAccessMask = access,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .buffer = buffer, .size = bytes,
+   };
+   VkDependencyInfo dep = {
+      .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+      .memoryBarrierCount = c->wide, .pMemoryBarriers = &global,
+      .bufferMemoryBarrierCount = !c->wide, .pBufferMemoryBarriers = &local,
+   };
    for (unsigned frame = 0; frame < frames; ++frame) {
       const uint64_t record_start = now_ns();
       VKBENCH_CHECK(vkResetCommandBuffer(command, 0));
@@ -341,8 +371,7 @@ run_bench(const struct config *c)
                              0, sizeof(params), params);
          vkCmdDispatch(command, c->groups, 1, 1);
          if (!c->independent || d + 1 == c->dispatches)
-            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 1, &barrier, 0, NULL);
+            vkCmdPipelineBarrier2(command, &dep);
       }
       if (queries) {
          vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, 1);
