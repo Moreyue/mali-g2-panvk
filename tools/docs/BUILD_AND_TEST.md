@@ -216,6 +216,14 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
 
    上述比较只验证同一主机软件驱动的单次派发和整帧回放。另行计时时关闭诊断和输出导出，设 `FSRUN_WINDOW=1` 记录提交循环的 `CLOCK_MONOTONIC_RAW` 起止纳秒，排除初始化和读回。按同一时钟下的采样中点筛选计数器，再除以窗口内的派发次数。
 
+   在平板用 [fsrun_summary.py](../analysis/fsrun_summary.py) 汇总，只需 Python 标准库。将每行 `FSRUN_WINDOW` 前加用例名和档位（如 `blur 0 FSRUN_WINDOW …`），单用例可只加档位。保留随后原样的 `FSRUN_RESULT` 行。下例跳过日志开头一次完整预热运行，没有预热时去掉 `--skip 1`。
+
+   ```sh
+   python3 fsrun_summary.py measure.log cycles.bin --skip 1 > medians.json
+   ```
+
+   脚本检查窗口配对与先后、计数器时间连续性和覆盖范围、同用例输出哈希。按用例和档位汇总，`submit_us` 为各进程提交加等待中位数的中位数，`per_dispatch` 先将窗口内各项原始计数之和除以 `frames × passes`，再跨进程取中位数。先回传摘要，原始日志和计数器文件留作复算。
+
 3. **把计算派发与离线编译结果对上。** 从抓帧的 `vkCreateDevice` 调用查 `VkDeviceCreateInfo.pEnabledFeatures.robustBufferAccess`，或沿 `pNext` 查 `VkPhysicalDeviceFeatures2.features.robustBufferAccess`。按实际启用值设置 [vulkan_csbench](../vulkan_csbench.c) 的 `CSB_ROBUST`。Tiny Glade 为 1。用 `CSB_STATS=1` 通过 `VK_KHR_pipeline_executable_properties` 读取最终管线统计。这两个选项默认都关。
 
    在 WSL 中将 `LIB`、`CSBENCH` 和 `SPV_DIR` 分别设为 Linux arm64 驱动库、同架构的 `vulkan_csbench` 和计算着色器目录的绝对路径。下面对照 2.72 §26 的首末两组。每个进程把标准输出和错误合并到独立的 `*.txt`，两组各用一个新目录。基线的开关要能复现采集时的机器码。
