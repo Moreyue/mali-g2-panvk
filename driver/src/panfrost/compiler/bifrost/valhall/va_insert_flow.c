@@ -139,24 +139,44 @@ g2_is_memory_write(const bi_instr *I)
 
 /* The slots a memory access waits for: all pending ones, or with PAN_G2_LATENCY bit 0 only the
  * writes when it is a load. */
+static uint64_t
+g2_tls_mask(const bi_instr *I, unsigned latency)
+{
+   if (!(latency & BITFIELD_BIT(7)))
+      return 0;
+   unsigned words = va_direct_tls_words(I);
+   return words ? BITFIELD64_MASK(words) << ((I->byte_offset >> 2) & 63) : 0;
+}
+
 static uint8_t
-g2_memory_waits(const struct bi_scoreboard_state *st, const bi_instr *I, unsigned latency)
+g2_memory_waits(const struct bi_scoreboard_state *st, const bi_instr *I, unsigned latency,
+                const uint64_t *tls, uint64_t mask)
 {
    if (!g2_is_tracked_access(I))
       return 0;
 
-   return ((latency & 1) && !g2_is_memory_write(I)) ? st->store : st->memory;
+   uint8_t waits = ((latency & 1) && !g2_is_memory_write(I)) ? st->store : st->memory;
+   if (mask) {
+      u_foreach_bit(slot, waits) {
+         if (tls[slot] && !(tls[slot] & mask))
+            waits &= ~BITFIELD_BIT(slot);
+      }
+   }
+   return waits;
 }
 
 /* Update the scoreboard model to assign an instruction to a given slot */
 
 static void
-bi_push_instr(struct bi_scoreboard_state *st, bi_instr *I)
+bi_push_instr(struct bi_scoreboard_state *st, bi_instr *I, uint64_t *tls, uint64_t mask)
 {
    if (bi_get_opcode_props(I)->sr_write)
       st->write[I->slot] |= bi_write_mask(I);
 
    if (g2_is_tracked_access(I)) {
+      if (st->memory & BITFIELD_BIT(I->slot))
+         mask = mask && tls[I->slot] ? mask | tls[I->slot] : 0;
+      tls[I->slot] = mask;
       st->memory |= BITFIELD_BIT(I->slot);
       if (g2_is_memory_write(I))
          st->store |= BITFIELD_BIT(I->slot);
@@ -195,8 +215,8 @@ bi_depend_on_writers(struct bi_scoreboard_state *st, uint64_t regmask)
 /* Sets the dependencies for a given clause, updating the model */
 
 static void
-bi_set_dependencies(bi_context *ctx, bi_block *block, bi_instr *I,
-                    struct bi_scoreboard_state *st)
+bi_set_dependencies(bi_context *ctx, bi_instr *I, struct bi_scoreboard_state *st,
+                    const uint64_t *tls, uint64_t mask)
 {
    /* Depend on writers to handle read-after-write and write-after-write
     * dependencies. Write-after-read dependencies are handled in the hardware
@@ -214,7 +234,7 @@ bi_set_dependencies(bi_context *ctx, bi_block *block, bi_instr *I,
 
    /* Serialize memory access, but for loads among themselves and vertex outputs
     * (PAN_G2_LATENCY) */
-   u_foreach_bit(slot, g2_memory_waits(st, I, ctx->g2_latency))
+   u_foreach_bit(slot, g2_memory_waits(st, I, ctx->g2_latency, tls, mask))
       I->flow |= bi_pop_slot(st, slot);
 
    /* We need to wait for all general slots before a barrier. The reason is
@@ -260,12 +280,14 @@ scoreboard_block_update(bi_context *ctx, bi_block *blk)
    }
 
    struct bi_scoreboard_state state = blk->scoreboard_in;
+   uint64_t tls[BI_NUM_SLOTS] = {0};
 
    /* Assign locally */
 
    bi_foreach_instr_in_block(blk, I) {
-      bi_set_dependencies(ctx, blk, I, &state);
-      bi_push_instr(&state, I);
+      uint64_t mask = g2_tls_mask(I, ctx->g2_latency);
+      bi_set_dependencies(ctx, I, &state, tls, mask);
+      bi_push_instr(&state, I, tls, mask);
    }
 
    /* Insert a wait for varyings at the end of the block.
@@ -459,7 +481,9 @@ va_assign_scoreboard(bi_context *ctx)
 static void
 g2_check_block(bi_context *ctx, bi_block *blk, struct bi_scoreboard_state *st, unsigned *bad)
 {
+   uint64_t tls[BI_NUM_SLOTS] = {0};
    bi_foreach_instr_in_block(blk, I) {
+      uint64_t mask = g2_tls_mask(I, ctx->g2_latency);
       uint8_t need = 0;
       uint64_t regs = bi_read_mask(I) | bi_write_mask(I);
 
@@ -471,7 +495,7 @@ g2_check_block(bi_context *ctx, bi_block *blk, struct bi_scoreboard_state *st, u
       if (bi_ld_vary_writes_hidden_register(I))
          need |= st->varying;
 
-      need |= g2_memory_waits(st, I, ctx->g2_latency);
+      need |= g2_memory_waits(st, I, ctx->g2_latency, tls, mask);
 
       if (I->op == BI_OPCODE_BARRIER) {
          for (unsigned i = 0; i < VA_NUM_GENERAL_SLOTS; ++i) {
@@ -487,7 +511,7 @@ g2_check_block(bi_context *ctx, bi_block *blk, struct bi_scoreboard_state *st, u
       }
 
       /* What a missing wait leaves pending stays pending: one report per message */
-      bi_push_instr(st, I);
+      bi_push_instr(st, I, tls, mask);
 
       uint8_t pop = 0;
 

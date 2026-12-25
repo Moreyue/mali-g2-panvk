@@ -4746,6 +4746,50 @@ g2_drop_redundant_copies(bi_context *ctx)
 }
 
 static void
+g2_merge_tls(bi_context *ctx)
+{
+   static const enum bi_opcode loads[] = {
+      BI_OPCODE_LOAD_I32, BI_OPCODE_LOAD_I64, BI_OPCODE_LOAD_I96, BI_OPCODE_LOAD_I128,
+   };
+   static const enum bi_opcode stores[] = {
+      BI_OPCODE_STORE_I32, BI_OPCODE_STORE_I64, BI_OPCODE_STORE_I96, BI_OPCODE_STORE_I128,
+   };
+
+   bi_foreach_block(ctx, block) {
+      bi_instr *prev = NULL;
+      unsigned count = 0;
+      bi_foreach_instr_in_block_safe(block, I) {
+         unsigned words = va_direct_tls_words(I);
+         if (!words) {
+            prev = NULL;
+            continue;
+         }
+
+         bool load = I->nr_dests != 0;
+         bi_index reg = load ? I->dest[0] : I->src[0];
+         if (reg.type != BI_INDEX_REGISTER || reg.offset || reg.abs || reg.neg ||
+             reg.swizzle != BI_SWIZZLE_H01 || reg.value + words > BI_MAX_REGS) {
+            prev = NULL;
+            continue;
+         }
+
+         if (prev && I->nr_dests == prev->nr_dests &&
+             (I->byte_offset >> 4) == (prev->byte_offset >> 4) &&
+             I->byte_offset == prev->byte_offset + (int)count * 4 &&
+             reg.value == (load ? prev->dest[0] : prev->src[0]).value + count) {
+            count += words;
+            assert(count <= 4);
+            prev->op = (load ? loads : stores)[count - 1];
+            bi_remove_instruction(I);
+         } else {
+            prev = I;
+            count = words;
+         }
+      }
+   }
+}
+
+static void
 bi_opt_post_ra(bi_context *ctx)
 {
    bi_foreach_instr_global_safe(ctx, ins) {
@@ -4759,6 +4803,9 @@ bi_opt_post_ra(bi_context *ctx)
 
    if (ctx->arch >= 15 && (pan_g2_isel() & BITFIELD_BIT(21)))
       g2_drop_redundant_copies(ctx);
+
+   if (ctx->arch >= 15 && ctx->info.tls_size && (pan_g2_isel() & BITFIELD_BIT(24)))
+      g2_merge_tls(ctx);
 }
 
 /* Dead code elimination for branches at the end of a block - only one branch

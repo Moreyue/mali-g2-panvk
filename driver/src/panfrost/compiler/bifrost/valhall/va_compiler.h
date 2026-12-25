@@ -37,6 +37,37 @@ uint64_t va_v15_preload_regs(mesa_shader_stage stage);
 uint64_t va_v15_preload_mask(mesa_shader_stage stage, uint64_t preload);
 
 static inline unsigned
+va_direct_tls_words(const bi_instr *I)
+{
+   unsigned addr;
+   switch (I->op) {
+   case BI_OPCODE_LOAD_I32:
+   case BI_OPCODE_LOAD_I64:
+   case BI_OPCODE_LOAD_I96:
+   case BI_OPCODE_LOAD_I128:
+      addr = 0;
+      break;
+   case BI_OPCODE_STORE_I32:
+   case BI_OPCODE_STORE_I64:
+   case BI_OPCODE_STORE_I96:
+   case BI_OPCODE_STORE_I128:
+      addr = 1;
+      break;
+   default:
+      return 0;
+   }
+
+   if (I->seg != BI_SEG_TL || I->mem_access != VA_MEMORY_ACCESS_FORCE ||
+       (unsigned)I->byte_offset >= 0x8000 || (I->byte_offset & 3) ||
+       !bi_is_value_equiv(I->src[addr], bi_fau(BIR_FAU_TLS_PTR, false)) ||
+       !bi_is_value_equiv(I->src[addr + 1], bi_fau(BIR_FAU_TLS_PTR, true)))
+      return 0;
+
+   unsigned words = addr ? bi_count_read_registers(I, 0) : bi_count_write_registers(I, 0);
+   return (I->byte_offset & 15) + words * 4 <= 16 ? words : 0;
+}
+
+static inline unsigned
 va_fau_page(enum bir_fau value)
 {
    /* Uniform slots of FAU have a 7-bit index. The top 2-bits are the page; the
