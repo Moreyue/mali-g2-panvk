@@ -8,7 +8,7 @@ trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/half"
 install -m 755 tools/build/bin/vulkan_csrun "$stage/"
 cp tools/device/compute_checks.sh "$stage/"
-for test in incoming_const branch_load wls_base spill_keep spill_loop shadd_base grid_reuse; do
+for test in incoming_const branch_load wls_base spill_keep spill_loop shadd_base grid_reuse spill_compact; do
    cp "tools/device/${test}_check.sh" "$stage/"
 done
 for source in tools/shaders/incoming_const.comp tools/shaders/branch_load.comp tools/shaders/grid_reuse.comp \
@@ -16,6 +16,9 @@ for source in tools/shaders/incoming_const.comp tools/shaders/branch_load.comp t
    name=$(basename "$source" .comp)
    glslangValidator -V --target-env vulkan1.1 "$source" -o "$stage/$name.spv"
 done
+glslangValidator -V --target-env vulkan1.1 -DWORDS=62 tools/shaders/spill_pressure.comp -o "$stage/62.spv"
+spirv-opt --target-env=vulkan1.1 -O --loop-unroll -O "$stage/62.spv" -o "$stage/62.spv"
+glslangValidator -V -DSPILL_BRANCH=1 -DWORDS=75 tools/shaders/spill_pressure.comp -o "$stage/75.spv"
 for n in 64 80 96; do
    glslangValidator -V -DSPILL_BRANCH=1 -DWORDS="$n" tools/shaders/spill_pressure.comp -o "$stage/$n.spv"
    glslangValidator -V -DSPILL_HALF=1 -DWORDS="$n" tools/shaders/spill_pressure.comp -o "$stage/half/$n.spv"

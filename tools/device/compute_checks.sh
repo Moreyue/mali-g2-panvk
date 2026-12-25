@@ -34,4 +34,5 @@ run_check spill_keep --half
 run_check spill_loop
 run_check shadd_base
 run_check grid_reuse
+run_check spill_compact
 exit "$failed"
