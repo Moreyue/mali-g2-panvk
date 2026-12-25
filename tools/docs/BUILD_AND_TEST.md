@@ -77,7 +77,9 @@ Vulkan 两组均用 1.3 的 synchronization2。窄屏障仅同步计算阶段目
 - `chain` 连续更新同一范围，每次派发后加屏障。加 `--uav` 后依次运行窄 Vulkan、宽 Vulkan、DX12、DX12、宽 Vulkan、窄 Vulkan。
 - `split` 写独立范围，批末加屏障。依次运行窄 Vulkan、DX12、DX12、窄 Vulkan。未加 `--uav` 的 `chain` 也用这个顺序。
 
-每个进程先预热 3 批，默认再测 31 批。两种 API 都在命令缓冲内安排 GPU 时间戳读回。摘要以微秒/批给出录制、提交、等待、GPU 和整批墙钟的中位数与 P95。`record_submit` 先逐批相加录制与提交时间，再统计中位数和 P95。`process_mean` 为进程内各线程每批平均 CPU 核时，不含独立服务进程。CPU 核时、GPU 时间和墙钟有重叠，不能相加。用 `uav_minus_vk` 比较屏障范围，用 `dx_minus_uav` 比较 DX12 和宽 Vulkan。`_median_us` 和 `_p95_us` 分别取两种路径各自的中位数之差和 P95 之差。`_process_mean_us` 是每批平均进程 CPU 核时之差，采不到时为 `null`。`_run_batch_medians_us` 按正序、逆序分别给出整批墙钟的中位数之差。两条 API 路径及驱动都会影响差值，无法单独归因于转译层，也不能推算游戏帧率。
+每个进程先预热 3 批，默认再测 31 批。两种 API 都在命令缓冲内安排 GPU 时间戳读回。摘要以微秒/批给出录制、提交、等待、GPU 和整批墙钟的中位数与 P95。`record_submit` 先逐批相加录制与提交时间，再统计中位数和 P95。`process_mean` 为进程内各线程每批平均 CPU 核时，不含外部进程。CPU 核时、GPU 时间和墙钟有重叠，不能相加。
+
+用 `dx_minus_vk` 比较 DX12 和窄 Vulkan，`uav_minus_vk` 比较屏障范围，`dx_minus_uav` 比较 DX12 和宽 Vulkan。后缀 `_median_us` 和 `_p95_us` 分别表示两种路径的中位数之差和 P95 之差。`_process_mean_us` 是每批平均进程 CPU 核时之差，采不到时为 `null`。`_run_batch_medians_us` 按正序、逆序分别给出整批墙钟的中位数之差。两条 API 路径及驱动都会影响差值，无法单独归因于转译层，也不能推算游戏帧率。
 
 **64 位基址检查（2.72 §32）。** 用 `glslangValidator -V --target-env vulkan1.1 tools/fixtures/shadd_base.comp -o shadd_base.spv` 编译。将生成的 SPIR-V、Android 版 `vulkan_csrun` 和 [shadd_base_check.sh](../device/shadd_base_check.sh) 放在 `quick449.zip` 根目录。普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限。脚本拒绝 root，分别用 5 和 21 各跑 3 次并校验完整输出。
 
