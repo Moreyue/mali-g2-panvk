@@ -474,6 +474,68 @@ va_assign_scoreboard(bi_context *ctx)
    va_run_scoreboard(ctx);
 }
 
+static bool
+g2_movable_alu(const bi_instr *I)
+{
+   if (I->nr_dests != 1 || I->dest[0].type != BI_INDEX_REGISTER ||
+       bi_get_opcode_props(I)->message != BIFROST_MESSAGE_NONE ||
+       bi_is_branch(I) || bi_side_effects(I))
+      return false;
+
+   bi_foreach_src(I, s) {
+      bi_index src = I->src[s];
+      if (src.type == BI_INDEX_FAU &&
+          !(src.value & (BIR_FAU_UNIFORM | BIR_FAU_IMMEDIATE)))
+         return false;
+   }
+   return true;
+}
+
+/* PAN_G2_ISEL bit 26. At this point flow denotes a wait *before* the
+ * instruction. Run independent arithmetic from the same ALU run while the
+ * message is in flight. Preserve message and wait order, including the slot
+ * assignment. A slot may cover several writers, even from preceding blocks.
+ */
+static void
+g2_fill_waits(bi_context *ctx)
+{
+   bi_foreach_block(ctx, block) {
+      struct bi_scoreboard_state st = block->scoreboard_in;
+      bi_foreach_instr_in_block(block, I) {
+         if (I->flow && I->op != BI_OPCODE_NOP) {
+            uint64_t pending = 0;
+            u_foreach_bit(slot, I->flow) {
+               pending |= st.write[slot];
+               st.write[slot] = 0;
+            }
+
+            if (pending && g2_movable_alu(I)) {
+               uint64_t writes = pending | bi_write_mask(I);
+               uint64_t reads = bi_read_mask(I);
+               struct list_head *link = I->link.next;
+               for (unsigned i = 0; i < 32 && link != &block->instructions; i++) {
+                  bi_instr *J = list_entry(link, bi_instr, link);
+                  if (J->flow || !g2_movable_alu(J))
+                     break;
+                  link = link->next;
+
+                  uint64_t r = bi_read_mask(J), w = bi_write_mask(J);
+                  if ((writes & (r | w)) || (reads & w)) {
+                     writes |= w;
+                     reads |= r;
+                  } else {
+                     bi_remove_instruction(J);
+                     list_addtail(&J->link, &I->link);
+                  }
+               }
+            }
+         }
+         if (bi_get_opcode_props(I)->sr_write)
+            st.write[I->slot] |= bi_write_mask(I);
+      }
+   }
+}
+
 /* PAN_G2_FLOW_CHECK=1: walk the finished instructions and count the ones that touch a
  * register (or memory, or the varying hidden register) a message may still be writing.
  * Flow control on an instruction takes effect after it; on a branch it is taken to hold
@@ -683,6 +745,9 @@ va_insert_flow_control_nops(bi_context *ctx)
     * populates block->pass_flags with helper invocation information.
     */
    va_assign_scoreboard(ctx);
+   if (ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE &&
+       (pan_g2_isel() & BITFIELD_BIT(26)) && !(bifrost_debug & BIFROST_DBG_NOSB))
+      g2_fill_waits(ctx);
    bi_analyze_helper_terminate(ctx);
 
    unsigned g2_hoisted = 0;

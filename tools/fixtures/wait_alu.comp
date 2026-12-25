@@ -1,0 +1,28 @@
+#version 450
+// PAN_G2_ISEL bit 26. Compare both builds with vulkan_csrun, 8 groups.
+layout(local_size_x = 64) in;
+layout(binding = 0, std430) readonly buffer Input { uvec4 src[]; };
+layout(binding = 1, std430) writeonly buffer Output { uvec4 dst[]; };
+
+void main()
+{
+   uint id = gl_GlobalInvocationID.x;
+   uint base = id * 8u;
+   uvec4 a = src[base];
+   uvec4 b = src[base + 1u];
+   uvec4 c = src[base + 2u];
+   uvec4 d = src[base + 3u];
+   uvec4 x = uvec4(id, id + 3u, id + 7u, id + 11u);
+   for (uint i = 0u; i < 4u; ++i) {
+      uvec4 e = src[base + 4u + i];
+      if (((id >> i) & 1u) != 0u) {
+         a = (e + a.yxwz) ^ (x * 17u + d);
+         c += (b ^ x.zwxy) * (e.wxyz | 1u);
+      } else {
+         b = (e ^ b.wxyz) + (x * 33u ^ c);
+         d ^= (a + x.yxwz) * (e.zwxy | 1u);
+      }
+      x = ((x ^ a) + b) * 1664525u + (c ^ d);
+   }
+   dst[id] = x ^ (a + d.wxyz) ^ (b.yxwz + c);
+}
