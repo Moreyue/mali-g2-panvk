@@ -88,7 +88,7 @@ exp414 的验收见 2.70 §56；以前各包的 md5 在 2.70 各节。
 4. 应用升级后重新确认内存导入仍然自动打开（日志里要有 `guest heap imported … 2144 MB`）。0.5.3-beta 上实测过，0.5.8-beta 只看过代码。
 5. **GPU 侧剩余差距**：同频下每三角形多 3.5%–4.5%（2.69 §132），主要在 tiler 迭代器和队列串行化，现在不影响实际帧率。已估价、不做的见第 4 节；逐项计数器对照见存档的交接和 2.69 §68、§74、§85。
 6. 原厂 shader 二进制在 `tools/work/vsnap290`（本地、不进 git），用 `vshader.py` 看；小用例用 `BUFBENCH_DUMP` 加 `mbs.py` 直接对比。
-7. **DroidDeck（2.72 §7–§23）**：平板上的显示驱动和运行时驱动都是 `panvk-mali-g2-droiddeck-exp432a-35b5e3d-912f0340.zip`（同步文件夹的 `drv/`，取代 exp416–exp423f），桥和 Venus 关着。步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。
+7. **DroidDeck（2.72 §7–§24）**：平板上的显示驱动和运行时驱动都是 `panvk-mali-g2-droiddeck-exp432a-35b5e3d-912f0340.zip`（同步文件夹的 `drv/`，取代 exp416–exp423f），桥和 Venus 关着。步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。
    - `droiddeck-env` 常驻五行，备份在平板 `/data/local/tmp/mali-g2/env8`：四行让 Steam overlay 透明，**exp419 或更早的包不能配它**，会把整机内存占满；`DD_HANDOFF=` 没有就两秒退出，原因没查。
    - 已将 `droiddeck-env` 恢复为 `env8`，游戏的 `settings.ron` 与原始备份一致。临时诊断驱动、GFXReconstruct 层和采集开关均未常驻。
    - exp442a 已构建，未发布或安装到平板。v15 的 Linux 版默认启用保守深度提前剔除、计算着色器减少溢出的重试、基本块内重复常量写入消除。Android 版这三项仍默认关闭。两版的 TLS 访问合并和按地址省略等待均默认关闭，仅做过离线检查。

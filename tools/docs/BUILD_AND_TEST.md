@@ -75,6 +75,8 @@ sh tools/wsl-build.sh <标签> --droiddeck
 
    [frame_capture.py](../analysis/frame_capture.py) 适用于本项目已具备切换 UID 能力的 adbd。只在应用 UID 下写槽 5、运行 `counter_timeline` 和 DroidDeck 的 glibc Python，采样后恢复原槽值。可选截图由 shell UID 在采样后写入 Resilio 的 `shots/`。文件走 Resilio，ADB 只发命令和读取元数据、摘要。平板解析时只依赖 Python 标准库，电脑保存 `meta.json` 和 `summary.json`。摘要包括各阶段时间中位数、计算着色器按区间平均的前八名、计数器总量和缺失检查。按 `top_compute_mean_ms` 查看着色器时间戳跨度的并集，按 `top_solo_mean_ms` 查看只有一次计算派发且没有其他已记录作业重叠的时长。后者先在整个窗口排除重叠，再按主机区间和着色器归类，连同一着色器的并行派发也排除。两者都可能包含等待。若有记录缺失，独占时长可能偏高。计数器总量覆盖整个采样窗口，不能直接除以完整区间数。
 
+   `profile` 把计算、片元、tiling 的时间戳覆盖情况与同一时刻的硬件活动计数对照。要求 1 GHz 时间戳，计算和至少一项图形活动的相关系数都达到 0.7。缺记录或时钟不匹配时查看 `skipped`。只统计完整落在一次计算派发内的计数器样本，两端各留 25 微秒且期间没有其他已记录作业，一个着色器至少 8 个样本。按累计采样时长最多列出 8 个。`ms` 是采样时长，`lsc_per_kcycle` 和 `tex_per_kcycle` 分别是每千个 EXEC_CORE_ACTIVE 周期的 EXEC_MSG_STALLED_LSC 和 EXEC_MSG_STALLED_TEX 计数，不能当百分比。`ext_GBps` 按每个外存读写 beat 32 字节估算，包含其他 GPU 活动。主机用 `python tools/analysis/frame_capture.py read events.log --counters counters.bin` 复查，两个文件均可用 gzip 压缩。
+
    保留平板上的原始 trace 和 `meta.json` 所列的计数器文件。断线后用 `report` 重新解析同一段，工具按已记录的起止字节读取，允许日志继续增长。加 `--archive` 才将压缩包写入 `shots/`，取回后比对 `archive_sha256`。包内含逐帧的 `frames.json`、`events.log`、`counters.bin`、摘要和元数据。可用 `python tools/analysis/frame_capture.py read events.log` 离线查看。确认不再复用之后可清理对应的临时计数器和压缩包。
 
    分组范围是相邻的主机 present，异步录制可能跨提交。只统计有两端边界的区间，先查摘要的 `missing_gpu`、`missing_deps`、`draw_mismatches` 和计数器丢样。时长按 GPU 时间戳频率换算，同组取区间并集。`compute_by_hash_ms` 是各着色器的独立跨度，彼此可重叠。解压原始文件可继续用 `cnttl.py`、`pprofcs.py` 等工具。单进程单设备一份日志，避免环形槽复用和多进程时间戳混淆。

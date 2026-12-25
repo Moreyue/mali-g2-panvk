@@ -5,6 +5,7 @@ The log contains commands and timings, not Vulkan object contents or replayable 
 """
 import argparse
 import base64
+import bisect
 import collections
 import gzip
 import hashlib
@@ -61,7 +62,79 @@ def solo_ticks(gpu):
     return ticks
 
 
-def analyze(text, pid=None):
+def counter_profile(gpu, shaders, freq, counters):
+    """Attribute only complete, isolated samples on a shared nanosecond clock."""
+    if freq != 1_000_000_000 or not counters or len(counters) % (514 * 8):
+        return {"skipped": "unknown clock or counter layout"}
+    stages = ("ITER_COMP_ACTIVE", "ITER_FRAG_ACTIVE", "TILER_ACTIVE")
+    starts = {k: [] for k in stages}
+    ends = {k: [] for k in stages}
+    jobs = []
+    for kind, records in gpu.items():
+        for idx, times in records.items():
+            for stage, a, b in zip(stages[:1] if kind == "pprofcs" else stages[1:],
+                                   times[::2], times[1::2]):
+                if 0 < a < b:
+                    starts[stage].append(a)
+                    ends[stage].append(b)
+                    jobs.append((a, b, shaders[idx] if kind == "pprofcs" else None))
+    for k in stages:
+        starts[k].sort()
+        ends[k].sort()
+    jobs.sort(key=lambda job: job[0])
+    predicted = {k: [] for k in stages}
+    measured = {k: [] for k in stages}
+    samples = collections.defaultdict(collections.Counter)
+    active = []
+    j = previous = 0
+    guard = 25_000
+    for row in struct.iter_unpack("<514Q", counters):
+        a, b = row[:2]
+        if a < previous or b < a:
+            return {"skipped": "nonmonotonic counters"}
+        previous = b
+        if b == a:
+            continue
+        mid = (a + b) // 2
+        for k in stages:
+            predicted[k].append(bisect.bisect_right(starts[k], mid) >
+                                bisect.bisect_right(ends[k], mid))
+            measured[k].append(row[COUNTERS[k]] / (b - a))
+        while j < len(jobs) and jobs[j][0] < b + guard:
+            active.append(jobs[j])
+            j += 1
+        active = [job for job in active if job[1] > a - guard]
+        if len(active) != 1:
+            continue
+        start, end, shader = active[0]
+        if shader is None or start > a - guard or end < b + guard:
+            continue
+        x = samples[shader]
+        x.update(samples=1, ns=b - a, core=row[COUNTERS["EXEC_CORE_ACTIVE"]],
+                 lsc=row[386 + 116], tex=row[386 + 112],
+                 beats=row[COUNTERS["L2_EXT_READ_BEATS"]] + row[COUNTERS["L2_EXT_WRITE_BEATS"]])
+    correlations = {}
+    for k in stages:
+        try:
+            correlations[k] = round(statistics.correlation(predicted[k], measured[k]), 3)
+        except statistics.StatisticsError:
+            continue
+    report = dict(activity_correlation=correlations)
+    if (correlations.get(stages[0], 0) < 0.7 or
+            max((correlations.get(k, 0) for k in stages[1:])) < 0.7):
+        return dict(report, skipped="inconclusive clock alignment")
+    report["solo_compute"] = {
+        k: dict(samples=v["samples"], ms=round(v["ns"] / 1e6, 3),
+                lsc_per_kcycle=round(1000 * v["lsc"] / v["core"], 1),
+                tex_per_kcycle=round(1000 * v["tex"] / v["core"], 1),
+                ext_GBps=round(32 * v["beats"] / v["ns"], 2))
+        for k, v in sorted(samples.items(), key=lambda pair: -pair[1]["ns"])[:8]
+        if v["samples"] >= 8 and v["core"]
+    }
+    return report
+
+
+def analyze(text, pid=None, *, counters=None, profile=None):
     gpu = {"pprof": {}, "pprofcs": {}}
     shaders = {}
     frames = []
@@ -155,6 +228,11 @@ def analyze(text, pid=None):
                            fragment_ms=duration(intervals["fragment"], freq),
                            tiling_ms=duration(intervals["tiling"], freq),
                            compute_by_hash_ms=shader_ms, solo_by_hash_ms=solo_ms))
+    if counters is not None and profile is not None:
+        if any(f["missing_gpu"] for f in output):
+            profile["skipped"] = "missing GPU records"
+        else:
+            profile.update(counter_profile(gpu, shaders, freq, counters))
     return output
 
 
@@ -222,7 +300,9 @@ def device(info, archive=False):
     results = dict(input_bytes=len(events)+len(counters), counter_status=info["counter_status"])
     frames = []
     try:
-        frames = analyze(events.decode(errors="replace"), info["pid"])
+        results["profile"] = {}
+        frames = analyze(events.decode(errors="replace"), info["pid"],
+                         counters=counters, profile=results["profile"])
         results.update(summarize(frames, counters))
     except ValueError as err:
         results["error"] = str(err)
@@ -331,11 +411,17 @@ def take(a):
         run(a.serial, f"screencap -p > {dest}", 2000, 45)
 
 
+def read_bytes(path):
+    data = path.read_bytes()
+    return gzip.decompress(data) if data.startswith(b"\x1f\x8b") else data
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     commands = p.add_subparsers(dest="cmd", required=True)
     read = commands.add_parser("read")
     read.add_argument("log", type=Path)
+    read.add_argument("--counters", type=Path, help="Summarize a paired counter_timeline capture")
     local = commands.add_parser("device", help="Internal tablet-side entry point")
     local.add_argument("metadata")
     local.add_argument("--archive", action="store_true")
@@ -367,8 +453,14 @@ def main():
             take(a)
         tablet(a)
         return
-    raw = a.log.read_bytes()
-    frames = analyze((gzip.decompress(raw) if raw.startswith(b"\x1f\x8b") else raw).decode(errors="replace"))
+    log = read_bytes(a.log).decode(errors="replace")
+    if a.counters:
+        counters = read_bytes(a.counters)
+        profile = {}
+        frames = analyze(log, counters=counters, profile=profile)
+        print(json.dumps(dict(profile=profile, **summarize(frames, counters)), indent=2))
+        return
+    frames = analyze(log)
     for f in frames:
         print({k: v for k, v in f.items() if not isinstance(v, (list, dict))})
 

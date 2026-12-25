@@ -137,8 +137,6 @@ g2_is_memory_write(const bi_instr *I)
    return msg == BIFROST_MESSAGE_STORE || msg == BIFROST_MESSAGE_ATOMIC;
 }
 
-/* The slots a memory access waits for: all pending ones, or with PAN_G2_LATENCY bit 0 only the
- * writes when it is a load. */
 static uint64_t
 g2_tls_mask(const bi_instr *I, unsigned latency)
 {
@@ -148,6 +146,8 @@ g2_tls_mask(const bi_instr *I, unsigned latency)
    return words ? BITFIELD64_MASK(words) << ((I->byte_offset >> 2) & 63) : 0;
 }
 
+/* The slots a memory access waits for: all pending ones, or with PAN_G2_LATENCY bit 0 only the
+ * writes when it is a load. */
 static uint8_t
 g2_memory_waits(const struct bi_scoreboard_state *st, const bi_instr *I, unsigned latency,
                 const uint64_t *tls, uint64_t mask)
