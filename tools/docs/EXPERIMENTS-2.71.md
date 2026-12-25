@@ -385,3 +385,6 @@ Policy marker: biblioklept
    - 提交 `932122f`。ARM64 Linux 在 QEMU 和 fakekbase 下用 `CSB_ROBUST=1` 对照 4 和 20。157 个输入中默认版与 exp455b 逐字节一致，开启后 13 个改变，二进制均与强制 6 对应的样本一致。合计少 82 条指令、32 条访存和 1 条纹理指令，在旧重视角 18 个区间唯一匹配 216 次派发。模拟 Android 配置后 14 个改变，合计少 112 条指令、26 条访存和 2 条纹理指令。两组均无新增溢出写入、读回或 TLS，FLOW、SPILL 和变化二进制的等待与宽度检查通过。
    - 新用例 `branch_load` 的访存指令两组均为 18 → 11 条，总指令数 Linux 62 → 49，模拟 Android 62 → 51。普通用户在 llvmpipe 上运行[合并检查包](BUILD_AND_TEST.md#五组计算着色器检查)，五组通过，新用例的完整输出摘要与独立 CPU 参考一致。脚本拒绝 root 和错误哈希。另录制 ARM64 的 256 工作组 basic、shared 各五种 DX12 和 Vulkan 模式，除驱动哈希外与旧基线一致，未计时。
    - 电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp456b-9e5185d-5439e713.zip` 和 `drv/compute456.zip` 的 SHA256 分别为 `f0234e6af4fa3313126117b85bd395158fb4f35d49971db667d22a124bfe6c11`、`4aa4a2f2d98e7c61bcac565eaf6b5324c003f7daac5388fc985652de62462670`。平板离线，尚未验证 Mali 输出和性能。
+
+41. **复算 DX12 和 Vulkan 的录制与提交耗时（2026-12-25）**。提交 `ae3ef89` 更新[对照摘要](BUILD_AND_TEST.md#dx12-和-vulkan-对照)，7 个测试通过。只读复算 §36 的 Windows、WSL 各 6 组共 60 份测量文件，旧字段逐项一致。Windows 的 shared chain 按正序、逆序分别计算 DX12 减窄 Vulkan 的整批墙钟中位数，结果为 +4.7 和 −24.4 微秒/批。方向相反，无法判断哪条路径更快。平板离线，尚无 Android 结果。
+   - 电脑端 Resilio 的 `drv/quick456.zip` 相比 `quick453.zip` 仅 `measure.py` 内容不同，整包 SHA256 为 `8758742fb67f07be933d0461d80ce246a4e3b030cb236fcfad15c905ff7d91a0`。
