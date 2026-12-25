@@ -1,0 +1,24 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D mask;
+layout(binding = 1) uniform texture2D height;
+layout(binding = 2, rgba16f) writeonly uniform image2D result;
+layout(binding = 3) uniform sampler samp;
+
+void main()
+{
+   ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+   vec2 uv = (vec2(p) + 0.5) / vec2(imageSize(result));
+   vec4 h = textureGather(sampler2D(height, samp), uv, 0);
+   vec2 slope = vec2((h.x + h.y) - (h.z + h.w),
+                     (h.x + h.w) - (h.y + h.z));
+   bool activePixel = texelFetch(sampler2D(mask, samp), p, 0).r > 0.5;
+   bool steep = length(slope * vec2(1.25, 0.75)) > 0.08;
+   bool selected = activePixel && steep;
+#ifdef SHARED_GATHER
+   float extra = h.y;
+#else
+   float extra = 0.0;
+#endif
+   imageStore(result, p, vec4(float(selected), float(activePixel), extra, 1.0));
+}
