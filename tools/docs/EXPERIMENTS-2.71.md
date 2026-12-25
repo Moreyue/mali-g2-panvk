@@ -412,3 +412,10 @@ Policy marker: biblioklept
    - 管线缓存 UUID 已变化。Linux 和模拟 Android 配置各编译 157 个输入，各 153 份唯一二进制与 exp458a 一致。vkd3d-proton 和 Vulkan 的 basic、shared 共 10 组离线录制除库哈希外与基线相同。
    - [数组边界回归](../fakekbase/check_storage_images.sh) 在 exp458a 的 13 项处检出未知读取，exp459a 五组通过。另在普通用户下用 llvmpipe 核对只编译、只录制和计时三种模式。定长数组仍不参与计时。
    - 电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp459a-2eebb6b-1818f8ce.zip` 的 SHA256 为 `b9551c392bbdaf3f1a949f13ddcd82ef65f605a87304f4330c8d836f93fdd57d`。平板离线，未安装，画面、帧率和 DX12 的 CPU、GPU 开销待测。
+
+46. **连续直接派发复用网格寄存器（exp460a，2026-12-25）**。提交 `dfc6e1a` 增加 v15 的 `PANVK_G2_DISPATCH_PACK` 位 2，默认关闭，同步不变。§45 首次 A → B 仍等待，原因是 `BeginCommandBuffer` 用 `g2_cc_unknown` 覆盖此前命令缓冲的未知依赖，保留这次等待。
+   - [主机检查](BUILD_AND_TEST.md#计算派发网格和存储描述符)在 0–7 各档通过 125 组边界和 2048 次混合派发解码。4 批各 128 次相同直接派发，含 `WG_SIZE` 和全局属性偏移的网格写入指令在 0/3/4/7 下分别为 4096/2560/32/20 条。
+   - §17 三帧按命令缓冲分别统计，仅跨越绑定、推送常量和普通屏障。714 次直接派发中 438 次管线和网格均相同，24 次只变一个轴。按此估算，3 → 7 的网格写入由 3570 减到 1284 条，未测耗时。
+   - Linux 157 个输入的 153 份唯一机器码与 exp459a 一致。ARM64 QEMU 下 vkd3d-proton 和 Vulkan 的 basic、shared 共 10 种模式，四档共 40 组录制、屏障和内存申请记录与旧基线一致。
+   - [网格用例](BUILD_AND_TEST.md#七组计算着色器检查)每遍 16 次派发，覆盖间接派发、次级命令缓冲、填充、切换管线和工作组宽度。普通用户用 llvmpipe 跑七组均通过，网格四档各 3 遍的 4 MiB 输出摘要与 CPU 参考一致。脚本拒绝 root、损坏包和错误输出哈希。
+   - 电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp460a-1157912-f43e07a0.zip` 和 `drv/compute460.zip` 的 SHA256 分别为 `640181f4ee3baecc56deb7f64cb83a932fdf3c584e7bb9e6945ce74ba72beb24`、`4997826b238dc1903f24cb906f8fbfc3d3ad62767ef976f69d371df4bbae5587`。平板离线，未安装、未发布，Mali 输出和耗时待测。

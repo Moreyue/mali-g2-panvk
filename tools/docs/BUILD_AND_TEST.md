@@ -90,7 +90,7 @@ PAN_G2_BDA_PUSH=5 sh tablet.sh "$DRIVER" result-449-5
 PAN_G2_BDA_PUSH=21 sh tablet.sh "$DRIVER" result-449-21
 ```
 
-**单字运算直接写入目标寄存器（2.72 §43、§44）。** 首测用 quick458 和同一份 Linux 库（exp458a 起），固定 WLS 阈值 108 MiB。此模式只测 ARM64 的 shared 负载，`WORKLOAD` 留空或设为 `shared`。
+**单字运算直接写入目标寄存器（2.72 §43、§44）。** 用 quick458 和同一份 Linux 库（exp458a 起），固定 WLS 阈值 108 MiB。此模式只测 ARM64 的 shared 负载，`WORKLOAD` 留空或设为 `shared`。
 
 ```sh
 DX_GCM_AB=1 SAMPLES=7 PANVK_G2_WLS_BUDGET_MB=108 sh tablet.sh "$DRIVER" result-mov
@@ -322,33 +322,35 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 ### 计算派发网格和存储描述符
 
-在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本按 `PANVK_G2_DISPATCH_PACK` 0–3 四档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用。另按 3 种 `PANVK_G2_VT_TRACK` 设置和 7 种 WLS 阈值检查 WAIT 掩码与依赖。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
+在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本按 `PANVK_G2_DISPATCH_PACK` 0–7 八档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用。另按 3 种 `PANVK_G2_VT_TRACK` 设置和 7 种 WLS 阈值检查 WAIT 掩码与依赖。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
 
 ```sh
 python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
 ```
 
-实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute458` 目录跑六组检查，通过后再用 `quick458` 对照两种 API。其余开关恢复默认，两个结果目录都要是新目录。
+实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute460` 目录只跑一轮七组检查，网格用例自行切换 0、4、3、7。通过后用 `quick458` 固定 WLS 阈值 108 MiB，只比较位 2 的影响。其余开关恢复默认，两个结果目录都要是新目录。
 
 ```sh
-PANVK_G2_DISPATCH_PACK=0 sh compute_checks.sh "$ANDROID_DRIVER"
-PANVK_G2_DISPATCH_PACK=3 sh compute_checks.sh "$ANDROID_DRIVER"
+sh compute_checks.sh "$ANDROID_DRIVER"
 # 切换到 quick458 解压目录
-PANVK_G2_DISPATCH_PACK=0 sh tablet.sh "$DRIVER" result-pack0
-PANVK_G2_DISPATCH_PACK=3 sh tablet.sh "$DRIVER" result-pack3
+PANVK_G2_WLS_BUDGET_MB=108 PANVK_G2_DISPATCH_PACK=3 sh tablet.sh "$DRIVER" result-pack3
+PANVK_G2_WLS_BUDGET_MB=108 PANVK_G2_DISPATCH_PACK=7 sh tablet.sh "$DRIVER" result-pack7
 ```
 
 <a id="四组计算着色器检查"></a>
 <a id="五组计算着色器检查"></a>
+<a id="六组计算着色器检查"></a>
 
-### 六组计算着色器检查
+### 七组计算着色器检查
 
-优先用 Resilio 的 `drv/compute458.zip`。保留 `compute456.zip` 的五组用例，另加 [spill_loop](../shaders/spill_loop.comp)，共 11 个 SPIR-V。循环用例测 `PAN_G2_SPILL` 1、5、17，手动导出后用 `python tools/analysis/spill_pressure.py --groups 8 dump/spill_loop.spv.out` 核对。分支加载用例 [branch_load](../shaders/branch_load.comp) 测 `PAN_G2_GCM_VN` 4 和 20，用 `python tools/analysis/branch_load.py` 生成 CPU 参考摘要。重建时在 WSL 仓库根目录执行以下命令。
+优先用 Resilio 的 `drv/compute460.zip`，保留 compute458 的六组用例，另加 [grid_reuse](../device/grid_reuse_check.sh)，共 12 个 SPIR-V。网格用例每档跑 3 遍，核对整块 4 MiB 输出。用 `python tools/analysis/grid_reuse.py` 生成 CPU 参考摘要，附加 `grid_reuse.spv.out` 路径可定位首个不符字节。
+
+[spill_loop](../shaders/spill_loop.comp) 测 `PAN_G2_SPILL` 1、5、17，手动导出后用 `python tools/analysis/spill_pressure.py --groups 8 dump/spill_loop.spv.out` 核对。[branch_load](../shaders/branch_load.comp) 测 `PAN_G2_GCM_VN` 4 和 20，用 `python tools/analysis/branch_load.py` 生成 CPU 参考摘要。重建时在 WSL 仓库根目录执行以下命令。
 
 ```sh
 sh tools/csrun-build.sh
 mkdir -p tools/work/tg
-sh tools/compute-checks-build.sh tools/work/tg/compute458.zip
+sh tools/compute-checks-build.sh tools/work/tg/compute460.zip
 ```
 
 普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh compute_checks.sh /绝对路径/Android驱动.so`。[脚本](../device/compute_checks.sh) 拒绝 root，先验证 `SHA256SUMS`，再打印驱动哈希和每项的 PASS 或 FAIL。单项失败仍跑完其余项目，最后返回非零。详细日志留在当前目录，路径见首行 `log=`。
