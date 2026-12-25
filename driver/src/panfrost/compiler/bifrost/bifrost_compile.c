@@ -5406,7 +5406,9 @@ pan_g2_fuse_csel(void)
  */
 /* Default bits 0-7 and 17 (131327) since chain238, plus bit 19 (655615) since chain251, plus bits
  * 15, 16, 20 and 21 (3899647) since chain283. */
-DEBUG_GET_ONCE_NUM_OPTION(g2_isel, "PAN_G2_ISEL", DETECT_OS_ANDROID ? 3899647 : 12288255)
+DEBUG_GET_ONCE_NUM_OPTION(g2_isel, "PAN_G2_ISEL",
+                          DETECT_OS_ANDROID ? 3899647 :
+                          DETECT_OS_LINUX ? (12288255u | BITFIELD_BIT(31)) : 12288255u)
 
 unsigned
 pan_g2_isel(void)
