@@ -1,0 +1,22 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x=64) in;
+layout(set=0, binding=0, std430) writeonly buffer Output { uvec4 data[]; };
+void main()
+{
+   uint id = gl_GlobalInvocationID.x;
+   uint x = id + 11u;
+   [[unroll]] for (uint i = 0; i < 12u; ++i) {
+      if (i > (id & 15u))
+         break;
+      x = x * 1664525u + 1013904223u;
+      data[16u * id + i] = uvec4(x, 0x8040802u, i, 0u);
+   }
+   [[branch]] if ((x & 1u) != 0u)
+      data[16u * id + 12u] = uvec4(x, 0x8040802u, id, 0u);
+   else
+      data[16u * id + 12u] = uvec4(x, 0x8040803u, id, 1u);
+   data[16u * id + 13u] = uvec4(x, 0x8040802u, id + 1u, 0u);
+   [[dont_unroll]] for (uint i = 0; i < (id & 3u); ++i)
+      data[16u * id + 14u] = uvec4(i, 0x8040802u, x + i, 0u);
+}
