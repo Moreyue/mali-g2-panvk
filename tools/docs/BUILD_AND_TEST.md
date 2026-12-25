@@ -58,7 +58,7 @@ tools\translation\windows.cmd tools\work\tg\dx453
 bash tools/translation/build.sh tools/work/tg/dx453 arm64
 ```
 
-推荐 `quick456.zip`，与 `quick453.zip` 相比仅更新了 `measure.py`。`quick447.zip` 只支持基础负载。将 `vk-arm64`、`dx-arm64`、`vk.exe`、`dx.exe`、`libvkd3d-proton-d3d12.so`、`libvkd3d-proton-d3d12core.so`、`measure.py` 和 [tablet.sh](../translation/tablet.sh) 放在包根目录，`vkd3d-proton/` 保留许可和版本信息，经 Resilio 的 `drv/` 传输。以普通 DroidDeck 用户解压到可执行、可写的目录，从该目录运行。两个 ARM64 程序要有执行权限。`DRIVER` 指向当前 Linux 驱动库的绝对路径，每次运行用新结果目录。
+推荐 `quick458.zip`，与 `quick456.zip` 相比仅更新了 `measure.py` 和 `tablet.sh`。`quick447.zip` 只支持基础负载。将 `vk-arm64`、`dx-arm64`、`vk.exe`、`dx.exe`、`libvkd3d-proton-d3d12.so`、`libvkd3d-proton-d3d12core.so`、`measure.py` 和 [tablet.sh](../translation/tablet.sh) 放在包根目录，`vkd3d-proton/` 保留许可和版本信息，经 Resilio 的 `drv/` 传输。以普通 DroidDeck 用户解压到可执行、可写的目录，从该目录运行。两个 ARM64 程序要有执行权限。`DRIVER` 指向当前 Linux 驱动库的绝对路径，每次运行用新结果目录。
 
 ```sh
 SAMPLES=7 sh tablet.sh "$DRIVER" result-arm64
@@ -85,19 +85,21 @@ Vulkan 两组均用 1.3 的 synchronization2。窄屏障仅同步计算阶段目
 
 ```sh
 sh shadd_base_check.sh /绝对路径/Android驱动.so
-# 显示 Both outputs match the reference 后，在 quick456 目录用同版 Linux 驱动对照
+# 显示 Both outputs match the reference 后，在 quick458 目录用同版 Linux 驱动对照
 PAN_G2_BDA_PUSH=5 sh tablet.sh "$DRIVER" result-449-5
 PAN_G2_BDA_PUSH=21 sh tablet.sh "$DRIVER" result-449-21
 ```
 
-**单字运算直接写入目标寄存器（2.72 §43）。** 优先用 quick456 和同一份 exp458a Linux 库，固定 WLS 阈值 108 MiB，只切换 `PAN_G2_GCM_VN`。核对输出，再比较 GPU 和录制时间。
+**单字运算直接写入目标寄存器（2.72 §43、§44）。** 首测用 quick458 和 exp458a Linux 库，固定 WLS 阈值 108 MiB。此模式只测 ARM64 的 shared 负载，`WORKLOAD` 留空或设为 `shared`。
 
 ```sh
-WORKLOAD=shared SAMPLES=7 PANVK_G2_WLS_BUDGET_MB=108 PAN_G2_GCM_VN=4 sh tablet.sh "$DRIVER" result-mov4
-WORKLOAD=shared SAMPLES=7 PANVK_G2_WLS_BUDGET_MB=108 PAN_G2_GCM_VN=36 sh tablet.sh "$DRIVER" result-mov36
+DX_GCM_AB=1 SAMPLES=7 PANVK_G2_WLS_BUDGET_MB=108 sh tablet.sh "$DRIVER" result-mov
+python3 measure.py read result-mov
 ```
 
-**WLS 复用对照（2.72 §39）。** 用 quick456 和同一份 Linux 库（exp455b 起）先测 108 MiB，再测默认 0。其余开关保持默认，条件相同时可复用上面的 `result-mov4` 作为 108 MiB 组。0 档在模拟的 shared split 中单进程仅大块申请就有 864 MiB。
+窄、宽 Vulkan 固定 `PAN_G2_GCM_VN=4`，DX12 依次用 4 和 36，再逆序各跑一次。chain 跑 8 个进程，split 省略宽 Vulkan 跑 6 个，合计 14 个。`read` 自动识别结果目录的 `dx-gcm-ab.json`。核对输出后，用 `dx36_minus_dx4` 查看 DX12 开关差值，用 `dx36_minus_vk` 对照窄 Vulkan。
+
+**WLS 复用对照（2.72 §39）。** 用 quick458 和同一份 Linux 库（exp455b 起）先测 108 MiB，再测默认 0。其余开关保持默认。条件相同时可跳过第一条命令，复用 `result-mov` 中默认 4 的结果作为 108 MiB 组，排除 `d3d12-36`。0 档在模拟的 shared split 中单进程仅大块申请就有 864 MiB。
 
 ```sh
 WORKLOAD=shared SAMPLES=7 PANVK_G2_WLS_BUDGET_MB=108 sh tablet.sh "$DRIVER" result-wls108
@@ -313,12 +315,12 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
 ```
 
-实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute458` 目录跑六组检查，通过后再用 `quick456` 对照两种 API。其余开关恢复默认，两个结果目录都要是新目录。
+实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute458` 目录跑六组检查，通过后再用 `quick458` 对照两种 API。其余开关恢复默认，两个结果目录都要是新目录。
 
 ```sh
 PANVK_G2_DISPATCH_PACK=0 sh compute_checks.sh "$ANDROID_DRIVER"
 PANVK_G2_DISPATCH_PACK=3 sh compute_checks.sh "$ANDROID_DRIVER"
-# 切换到 quick456 解压目录
+# 切换到 quick458 解压目录
 PANVK_G2_DISPATCH_PACK=0 sh tablet.sh "$DRIVER" result-pack0
 PANVK_G2_DISPATCH_PACK=3 sh tablet.sh "$DRIVER" result-pack3
 ```
@@ -342,7 +344,7 @@ sh tools/compute-checks-build.sh tools/work/tg/compute458.zip
 
 运行 `glslangValidator -V --target-env vulkan1.1 tools/shaders/incoming_const.comp -o incoming_const.spv`。将生成的 SPIR-V、Android 版 `vulkan_csrun` 和 [incoming_const_check.sh](../device/incoming_const_check.sh) 放在 `quick453a.zip` 根目录。用 `python tools/analysis/incoming_const.py` 复核 4 MiB 输出的参考摘要。
 
-普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh incoming_const_check.sh /绝对路径/Android驱动.so`。脚本拒绝 root，清除 `CSRUN_ROBUST`，以 `PAN_G2_GCM_VN` 4 和 12 各跑 3 次。成功时显示 `Both outputs match the reference`（2.72 §37）。DX12 对照使用另一份包 `quick456.zip`。
+普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh incoming_const_check.sh /绝对路径/Android驱动.so`。脚本拒绝 root，清除 `CSRUN_ROBUST`，以 `PAN_G2_GCM_VN` 4 和 12 各跑 3 次。成功时显示 `Both outputs match the reference`（2.72 §37）。DX12 对照使用另一份包 `quick458.zip`。
 
 ### 工作组共享内存基址
 

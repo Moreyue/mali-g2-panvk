@@ -401,3 +401,7 @@ Policy marker: biblioklept
    - 逐基本块独立符号比对非 MOV 表达式的输入及出口寄存器值，1250 对 BIR 一致。每个平台先对照 4/36，再把 `PAN_G2_SPILL` 设为 Linux 19 或模拟 Android 17 对照 28/60。Linux 分别改变 130/381、154/438 对，消除 2156、2263 条 MOV。模拟 Android 分别改变 66/187、91/244 对，消除 1164、1319 条 MOV。
    - ARM64 模拟录制每次派发 256 个工作组的 basic、shared 各五种 DX12 和 Vulkan 模式。3/4、3/36、19/60 除库哈希和 DX12 shared 着色器哈希外记录相同。该着色器 84 → 77 条，768 → 640 字节，原生 Vulkan 对应机器码不变。未计时，不能据此推断实机性能。
    - [WLS 用例](BUILD_AND_TEST.md#工作组共享内存基址) 159 → 158 条。普通用户在 llvmpipe 上六组通过，root 和错误哈希均被拒绝。电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp458a-80092e6-fd35a213.zip` 和 `drv/compute458.zip` 的 SHA256 分别为 `5e4472d62a523d9a5a565530cbaf262cbfb98343a75fb4083b261fa8a1a13310`、`18d1c05d4037687338e8cced2904c67f30783db845abbada7e3d9d7a8c3d51ba`。平板离线，未安装，Mali 输出和性能待测。
+
+44. **共用 Vulkan 对照测 DX12 的寄存器复制优化（2026-12-25）**。提交 `2265fd3` 增加 [DX_GCM_AB=1](BUILD_AND_TEST.md#dx12-和-vulkan-对照)。共享内存负载固定 Vulkan 的 `PAN_G2_GCM_VN=4`，正逆序比较 DX12 的 4/36，子进程从分开测的 20 个减至 14 个。8 个单测通过，60 份旧日志复算一致。WSL 普通用户用模拟加载器和旧日志核对 14 次传参及复算，未测 Mali 耗时。
+   - 电脑端 Resilio 的 `drv/quick458.zip` 相比 `quick456.zip` 只变更 `measure.py` 和 `tablet.sh`，SHA256 为 `b37c22cd9bd35cedf8192149e9e9e0c24db6b0d1f2c97360d11a13ab5d3c3d14`。
+   - 补查 §43 的组合配置。模拟 Android 固定 `PAN_G2_SPILL=17`，将 `PAN_G2_GCM_VN` 从 28 换成 60 时，`capture_panic_screenshot` 的静态访存增加 1 条，估算周期减少 1。相对默认 1/4，17/60 在 12 个压力样本上估算周期增加。不能假定多项优化合用时收益可直接相加。
