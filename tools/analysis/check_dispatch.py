@@ -15,6 +15,10 @@ def build_test(build, exe, unit):
         entry = next(e for e in entries if e["file"].endswith("/bifrost_compile.c"))
         libs = ["panfrost/compiler/bifrost/libpanfrost_bifrost.a", "util/libmesa_util.a",
                 "compiler/nir/libnir.a", "compiler/libcompiler.a"]
+    elif unit == "shader":
+        entry = next(e for e in entries
+                     if "libpanvk_v15.a.p/panvk_vX_shader.c.o" in e["command"])
+        libs = ["compiler/nir/libnir.a", "compiler/libcompiler.a", "util/libmesa_util.a"]
     else:
         entry = next(e for e in entries
                      if f"libpanvk_v15.a.p/csf_panvk_vX_cmd_{unit}.c.o" in e["command"])
@@ -25,7 +29,10 @@ def build_test(build, exe, unit):
     if "-c" in flags or "-o" in flags:
         raise ValueError("unrecognized Meson compile command")
     source = Path(__file__).with_name(exe.name + ".c").resolve()
-    subprocess.run([*flags, "-DNDEBUG", "-fno-strict-aliasing", "-ffunction-sections",
+    # Keep the native build's NIR assertions and validation for the shader test.
+    if unit != "shader":
+        flags.append("-DNDEBUG")
+    subprocess.run([*flags, "-fno-strict-aliasing", "-ffunction-sections",
                     "-fdata-sections", "-Wl,--gc-sections",
                     "-o", exe, source, "-Wl,--start-group", *("src/" + f for f in libs),
                     "-Wl,--end-group", "-lm", "-lz", "-lzstd"], cwd=build, check=True)
@@ -46,6 +53,9 @@ def main():
         if not grids:
             p.error("no direct dispatches in the trace")
     with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "check_wls_transpose"
+        build_test(args.build.resolve(), exe, "shader")
+        subprocess.run([exe], check=True)
         exe = Path(tmp) / "check_wait_reads"
         build_test(args.build.resolve(), exe, "bifrost")
         subprocess.run([exe], check=True)

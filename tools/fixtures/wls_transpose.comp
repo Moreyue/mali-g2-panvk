@@ -1,0 +1,46 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+
+#ifndef LENGTH
+#define LENGTH 9
+#endif
+#ifndef CROSS_LANE
+#define CROSS_LANE 0
+#endif
+#if LENGTH != 3 && LENGTH != 9
+#error LENGTH must be 3 or 9
+#endif
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) writeonly buffer Output {
+   uvec4 result[];
+};
+shared uint a[64][LENGTH];
+
+void main()
+{
+   uint localIndex = gl_LocalInvocationIndex;
+   uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+   uint seed = ((localIndex + 1u) * 747796405u) ^ ((group + 1u) * 2891336453u);
+
+   [[unroll]] for (uint j = 0u; j < LENGTH; j++)
+      a[localIndex][j] = (seed ^ ((j + 1u) * 2246822519u)) * 1664525u + 1013904223u;
+
+#if CROSS_LANE
+   barrier();
+   uint owner = (localIndex + 13u) & 63u;
+#else
+   uint owner = localIndex;
+#endif
+
+   uint h = 2166136261u;
+   [[unroll]] for (uint j = 0u; j < LENGTH; j++)
+      h = (h ^ a[owner][j]) * 16777619u;
+
+   uint column = (localIndex + group * 3u) % uint(LENGTH);
+   uint dynamicValue = a[owner][column];
+   h = (h ^ dynamicValue) * 16777619u;
+   uint width = gl_NumWorkGroups.x * 8u;
+   uint at = gl_GlobalInvocationID.y * width + gl_GlobalInvocationID.x;
+   result[at] = uvec4(h, dynamicValue, a[owner][0], a[owner][LENGTH - 1]);
+}

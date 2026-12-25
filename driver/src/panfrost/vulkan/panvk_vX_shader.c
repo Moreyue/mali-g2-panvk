@@ -460,6 +460,117 @@ mark_all_access_non_uniform(nir_builder *b, nir_instr *instr, void *data)
 }
 #endif
 
+#if PAN_ARCH == 15
+/* Check the entire deref tree before changing the layout. In particular, a
+ * pointer cast or a copy of a whole row could observe the original stride.
+ */
+static bool
+g2_wls_private_rows(nir_deref_instr *deref, unsigned depth)
+{
+   nir_foreach_use_including_if(src, &deref->def) {
+      if (nir_src_is_if(src))
+         return false;
+
+      nir_instr *use = nir_src_use_instr(src);
+      if (depth == 2) {
+         if (use->type != nir_instr_type_intrinsic)
+            return false;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(use);
+         if ((intr->intrinsic != nir_intrinsic_load_deref &&
+              intr->intrinsic != nir_intrinsic_store_deref) ||
+             src != &intr->src[0])
+            return false;
+         continue;
+      }
+
+      if (use->type != nir_instr_type_deref)
+         return false;
+      nir_deref_instr *array = nir_instr_as_deref(use);
+      if (array->deref_type != nir_deref_type_array ||
+          src != &array->parent)
+         return false;
+
+      if (depth == 0) {
+         nir_intrinsic_instr *idx =
+            nir_def_as_intrinsic_or_null(array->arr.index.ssa);
+         if (!idx || idx->intrinsic != nir_intrinsic_load_local_invocation_index)
+            return false;
+      }
+      if (!g2_wls_private_rows(array, depth + 1))
+         return false;
+   }
+   return true;
+}
+
+/* Thread-private arrays laid out as shared T a[lanes][items] give a wave
+ * strided accesses to each item. Exchange the dimensions so adjacent lanes
+ * access adjacent words. This preserves both the size and the alignment.
+ */
+static bool
+g2_transpose_wls(nir_shader *nir)
+{
+   if (nir->info.stage != MESA_SHADER_COMPUTE ||
+       nir->info.shared_memory_explicit_layout || nir->info.workgroup_size_variable)
+      return false;
+
+   nir_variable *var = NULL;
+   nir_foreach_variable_with_modes(v, nir, nir_var_mem_shared) {
+      if (var)
+         return false;
+      var = v;
+   }
+   if (!var || var->data.aliased_shared_memory ||
+       var->constant_initializer || var->pointer_initializer ||
+       !glsl_type_is_array_of_arrays(var->type))
+      return false;
+
+   const struct glsl_type *row = glsl_get_array_element(var->type);
+   const struct glsl_type *elem = glsl_get_array_element(row);
+   unsigned lanes = glsl_get_length(var->type), items = glsl_get_length(row);
+   if (lanes != nir_static_workgroup_size(nir) || lanes < 2 || items < 2 ||
+       glsl_get_explicit_stride(var->type) || glsl_get_explicit_stride(row) ||
+       !glsl_type_is_scalar(elem) || glsl_get_bit_size(elem) != 32)
+      return false;
+
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_deref)
+               continue;
+            nir_deref_instr *deref = nir_instr_as_deref(instr);
+            if (deref->deref_type == nir_deref_type_var &&
+                deref->var == var && !g2_wls_private_rows(deref, 0))
+               return false;
+         }
+      }
+   }
+
+   var->type = glsl_array_type(glsl_array_type(elem, lanes, 0), items, 0);
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr_safe(instr, block) {
+            if (instr->type != nir_instr_type_deref)
+               continue;
+            nir_deref_instr *leaf = nir_instr_as_deref(instr);
+            if (leaf->deref_type != nir_deref_type_array ||
+                leaf->type != elem || nir_deref_instr_get_variable(leaf) != var)
+               continue;
+
+            nir_deref_instr *outer = nir_deref_instr_parent(leaf);
+            nir_builder b = nir_builder_at(nir_before_instr(instr));
+            nir_deref_instr *base = nir_build_deref_var(&b, var);
+            nir_deref_instr *item = nir_build_deref_array(&b, base, leaf->arr.index.ssa);
+            nir_deref_instr *lane = nir_build_deref_array(&b, item, outer->arr.index.ssa);
+            nir_def_rewrite_uses(&leaf->def, &lane->def);
+         }
+      }
+      nir_progress(true, impl, nir_metadata_control_flow);
+   }
+   nir_remove_dead_derefs(nir);
+   return true;
+}
+#endif
+
 static void
 shared_type_info(const struct glsl_type *type, unsigned *size, unsigned *align)
 {
@@ -639,6 +750,12 @@ panvk_preprocess_nir(struct vk_physical_device *vk_pdev,
     * This would give us a better place to do panvk-specific lowering.
     */
    NIR_PASS(_, nir, nir_lower_system_values);
+
+#if PAN_ARCH == 15
+   /* Match the index before it is expanded into local ID arithmetic. */
+   if (pan_g2_bda_push() & BITFIELD_BIT(6))
+      NIR_PASS(_, nir, g2_transpose_wls);
+#endif
 
    nir_lower_compute_system_values_options options = {
       .has_base_workgroup_id = true,
