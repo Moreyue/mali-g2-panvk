@@ -371,7 +371,8 @@ pan_g2_compiler_key(void)
       pan_g2_uniform_if_min() | (pan_g2_empty_if() << 16) | (pan_g2_cbuf_addr() << 24), pan_g2_bda_push(), pan_g2_hoist(),
       pan_g2_ra_tight(),       pan_g2_resched(),  pan_g2_ssa_slack(),
       flags,                   pan_g2_preload_direct(), pan_g2_link_vary(),
-      pan_g2_gcm_vn() | (pan_g2_spill() << 8) | (pan_g2_quad_clper() << 12),
+      pan_g2_gcm_vn() | ((pan_g2_spill() & 15) << 8) | (pan_g2_quad_clper() << 12) |
+         ((pan_g2_spill() >> 4) << 16),
       pan_g2_select_limit(),   pan_g2_pilot() | (pan_g2_tex_size_fau() << 8),
       pan_g2_ubo_push(),       pan_g2_no_atest(),
       pan_g2_fold_frag_w() | (pan_g2_lut3() << 8) | (pan_g2_ubo_spec() << 16),

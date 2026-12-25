@@ -1,4 +1,4 @@
-"""Check vulkan_csrun dumps for spill_pressure.comp compiled as <WORDS>.spv.
+"""Check vulkan_csrun dumps for <WORDS>.spv (spill_pressure.comp) or spill_loop.spv.
 
 Example: python tools/analysis/spill_pressure.py --groups 8 dump/72.spv.out
 """
@@ -8,8 +8,11 @@ import struct
 
 
 def check(path, groups, branch=False, half=False):
-    branch = branch or half
-    words = int(path.name.removesuffix(".spv.out"))
+    loop = path.name == "spill_loop.spv.out"
+    if loop and half:
+        raise ValueError("spill_loop uses full words")
+    branch = branch or half or loop
+    words = 60 if loop else int(path.name.removesuffix(".spv.out"))
     count = groups * 32
     if not 0 < count * words <= 1024**2:
         raise ValueError("Input must fit in the 4 MiB csrun buffer")
@@ -18,23 +21,25 @@ def check(path, groups, branch=False, half=False):
         data.seek(4 * 1024**2)
         outputs = struct.unpack(f"<{count}I", data.read(count * 4))
     for lane, result in enumerate(outputs):
-        taps = []
         state = lane
-        for i in range(words):
-            x = inputs[lane * words + i]
-            state = (((state + x) ^ (i * 1777)) * (i + 11)) & 0xffffffff
-            taps.append(state)
-        for step in range(1 + (lane & 3) if branch else 1):
-            if branch and (step + lane) & 1:
-                for x in reversed(taps):
-                    if half:
-                        x = (x >> 16) | ((state & 0xffff) << 16)
-                    state = ((state + x) * 2246822519) & 0xffffffff
-            else:
-                for x in taps:
-                    if half:
-                        x = (state >> 16) | ((x & 0xffff) << 16)
-                    state = ((state ^ x) * 2654435769) & 0xffffffff
+        for iteration in range(3 if loop else 1):
+            taps = []
+            state += iteration
+            for i in range(words):
+                x = inputs[lane * words + i]
+                state = (((state + x) ^ (i * 1777)) * (i + 11)) & 0xffffffff
+                taps.append(state)
+            for step in range(1 + (lane & 3) if branch else 1):
+                if branch and (step + lane) & 1:
+                    for x in reversed(taps):
+                        if half:
+                            x = (x >> 16) | ((state & 0xffff) << 16)
+                        state = ((state + x) * 2246822519) & 0xffffffff
+                else:
+                    for x in taps:
+                        if half:
+                            x = (state >> 16) | ((x & 0xffff) << 16)
+                        state = ((state ^ x) * 2654435769) & 0xffffffff
         if result != state:
             raise ValueError(f"{path} lane {lane}: got {result:#x}, expected {state:#x}")
     return count

@@ -8,11 +8,11 @@ trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/half"
 install -m 755 tools/build/bin/vulkan_csrun "$stage/"
 cp tools/device/compute_checks.sh "$stage/"
-for test in incoming_const branch_load wls_base spill_keep shadd_base; do
+for test in incoming_const branch_load wls_base spill_keep spill_loop shadd_base; do
    cp "tools/device/${test}_check.sh" "$stage/"
 done
 for source in tools/shaders/incoming_const.comp tools/shaders/branch_load.comp \
-              tools/shaders/wls_base.comp tools/fixtures/shadd_base.comp; do
+              tools/shaders/wls_base.comp tools/shaders/spill_loop.comp tools/fixtures/shadd_base.comp; do
    name=$(basename "$source" .comp)
    glslangValidator -V --target-env vulkan1.1 "$source" -o "$stage/$name.spv"
 done

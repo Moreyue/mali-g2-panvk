@@ -31,5 +31,6 @@ run_check incoming_const
 run_check branch_load
 run_check wls_base
 run_check spill_keep --half
+run_check spill_loop
 run_check shadd_base
 exit "$failed"

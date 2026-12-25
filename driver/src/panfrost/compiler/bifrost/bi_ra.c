@@ -1657,18 +1657,87 @@ g2_forward_saved_fill(bi_block *block, bi_instr *load, unsigned reg)
    return false;
 }
 
+struct g2_slot_live {
+   uint64_t use, def, in, out;
+};
+
+static uint64_t
+g2_slot_registers(bi_context *ctx, uint64_t slots, uint64_t available[64])
+{
+   struct g2_slot_live *live = calloc(ctx->num_blocks, sizeof(*live));
+   if (!live)
+      return 0;
+
+   u_worklist worklist;
+   bi_worklist_init(ctx, &worklist);
+   bi_foreach_block(ctx, block) {
+      struct g2_slot_live *b = &live[block->index];
+      bi_foreach_instr_in_block(block, I) {
+         if (va_direct_tls_words(I) != 1)
+            continue;
+         uint64_t slot = BITFIELD64_BIT(I->byte_offset / 4) & slots;
+         if (I->nr_dests)
+            b->use |= slot & ~b->def;
+         else
+            b->def |= slot;
+      }
+      bi_worklist_push_tail(&worklist, block);
+   }
+
+   while (!u_worklist_is_empty(&worklist)) {
+      bi_block *block = bi_worklist_pop_tail(&worklist);
+      struct g2_slot_live *b = &live[block->index];
+      bi_foreach_successor(block, succ)
+         b->out |= live[succ->index].in;
+      uint64_t in = b->use | (b->out & ~b->def);
+      if (in != b->in) {
+         b->in = in;
+         bi_foreach_predecessor(block, pred)
+            bi_worklist_push_head(&worklist, *pred);
+      }
+   }
+   u_worklist_fini(&worklist);
+
+   slots &= ~live[bi_start_block(&ctx->blocks)->index].in;
+   bi_postra_liveness(ctx);
+   bi_foreach_block(ctx, block) {
+      uint64_t active = live[block->index].out & slots;
+      uint64_t regs = block->reg_live_out;
+      bi_foreach_instr_in_block_rev(block, I) {
+         uint64_t slot = va_direct_tls_words(I) == 1 ?
+                            (BITFIELD64_BIT(I->byte_offset / 4) & slots) : 0;
+         uint64_t busy = regs | bi_instr_read_mask(I, false) | bi_instr_write_mask(I);
+         u_foreach_bit64(s, active | slot)
+            available[s] &= ~busy;
+         regs = bi_postra_liveness_ins(regs, I);
+         active = I->nr_dests ? active | slot : active & ~slot;
+      }
+   }
+   free(live);
+   return slots;
+}
+
 static bool
 g2_keep_spills_in_registers(bi_context *ctx, unsigned bytes)
 {
    bi_block *entry = bi_start_block(&ctx->blocks);
+   const bool local = pan_g2_spill() & BITFIELD_BIT(4);
    uint64_t free_regs = UINT64_MAX << 48;
+   uint64_t available[64];
    uint64_t stored = 0, blocked = 0;
    unsigned reads[64] = {0};
    unsigned regs[64] = {0};
 
    bi_foreach_block(ctx, block) {
       bi_foreach_instr_in_block(block, I) {
-         free_regs &= ~(bi_instr_read_mask(I, false) | bi_instr_write_mask(I));
+         if (!local) {
+            free_regs &= ~(bi_instr_read_mask(I, false) | bi_instr_write_mask(I));
+         } else {
+            bi_foreach_dest(I, d) {
+               if (I->dest[d].type == BI_INDEX_REGISTER && I->dest[d].swizzle != BI_SWIZZLE_H01)
+                  free_regs &= ~bi_instr_write_mask(I);
+            }
+         }
          if (!free_regs)
             return false;
 
@@ -1693,11 +1762,11 @@ g2_keep_spills_in_registers(bi_context *ctx, unsigned bytes)
              !bi_is_value_equiv(r, bi_register(r.value))) {
             blocked |= mask;
          } else if (load) {
-            if (!(stored & mask))
+            if (!local && !(stored & mask))
                blocked |= mask;
             reads[slot]++;
          } else {
-            if (block != entry || (stored & mask))
+            if (!local && (block != entry || (stored & mask)))
                blocked |= mask;
             stored |= mask;
          }
@@ -1705,24 +1774,33 @@ g2_keep_spills_in_registers(bi_context *ctx, unsigned bytes)
    }
 
    uint64_t slots = stored & ~blocked;
+   if (!slots)
+      return false;
+   u_foreach_bit64(s, slots)
+      available[s] = free_regs;
+   if (local)
+      slots = g2_slot_registers(ctx, slots, available);
+   bool changed = false;
    while (free_regs && slots) {
       unsigned best = 0, score = 0;
       u_foreach_bit64(slot, slots) {
-         if (reads[slot] > score) {
+         if (reads[slot] > score && (available[slot] & free_regs)) {
             best = slot;
             score = reads[slot];
          }
       }
       if (!score)
          break;
-      regs[best] = u_bit_scan64(&free_regs);
+      regs[best] = ffsll(available[best] & free_regs) - 1;
+      free_regs &= ~BITFIELD64_BIT(regs[best]);
+      changed = true;
       slots &= ~BITFIELD64_BIT(best);
    }
 
-   if (slots == (stored & ~blocked))
+   if (!changed)
       return false;
 
-   const bool forward = pan_g2_spill() & BITFIELD_BIT(3);
+   const bool forward = !local && (pan_g2_spill() & BITFIELD_BIT(3));
    bi_foreach_block(ctx, block) {
       bi_foreach_instr_in_block_safe(block, I) {
          if (va_direct_tls_words(I) != 1 || !regs[I->byte_offset / 4])
@@ -1942,7 +2020,8 @@ bi_register_allocate(bi_context *ctx)
    bi_install_registers(ctx, l);
    if (ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE &&
        ctx->info.work_reg_count == BI_MAX_REGS && no_scratch &&
-       spill_count && spill_count <= 256 && (pan_g2_spill() & BITFIELD_BIT(2)) &&
+       spill_count && spill_count <= 256 &&
+       (pan_g2_spill() & (BITFIELD_BIT(2) | BITFIELD_BIT(4))) &&
        g2_keep_spills_in_registers(ctx, spill_count)) {
       const unsigned spills = ctx->spills, fills = ctx->fills;
       const uint64_t cost = ctx->spill_cost;

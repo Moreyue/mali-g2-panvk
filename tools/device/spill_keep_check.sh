@@ -12,7 +12,7 @@ expected='64.spv: 0=1e2dfd0d 1=14c617f0 differ=0
 configs="1 5"
 case ${2:-} in
    --half)
-      configs="1 5 13"
+      configs="1 5 13 17"
       expected_half='64.spv: 0=1e2dfd0d 1=62e9493c differ=0
 80.spv: 0=1e2dfd0d 1=26273e62 differ=0
 96.spv: 0=1e2dfd0d 1=1ceecefc differ=0'

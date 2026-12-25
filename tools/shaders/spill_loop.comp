@@ -1,0 +1,32 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x = 32) in;
+layout(set=0, binding=0, std430) coherent volatile buffer Input { uint x[]; };
+layout(set=0, binding=1, std430) writeonly buffer Output { uint y[]; };
+
+void main()
+{
+   uint id = gl_GlobalInvocationID.x;
+   uint taps[60];
+   uint acc = id;
+   [[dont_unroll]] for (uint pass = 0; pass < 3u; ++pass) {
+      uint state = acc + pass;
+      [[unroll]] for (uint i = 0; i < 60u; ++i) {
+         state = ((state + x[id * 60u + i]) ^ (i * 1777u)) * (i + 11u);
+         taps[i] = state;
+      }
+      memoryBarrierBuffer();
+      barrier();
+      acc = state;
+      [[dont_unroll]] for (uint round = 0; round <= (id & 3u); ++round) {
+         [[branch]] if (((round + id) & 1u) != 0u) {
+            [[unroll]] for (uint i = 0; i < 60u; ++i)
+               acc = (acc + taps[59u - i]) * 2246822519u;
+         } else {
+            [[unroll]] for (uint i = 0; i < 60u; ++i)
+               acc = (acc ^ taps[i]) * 2654435769u;
+         }
+      }
+   }
+   y[id] = acc;
+}
