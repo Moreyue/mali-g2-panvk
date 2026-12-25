@@ -1,0 +1,40 @@
+#version 450
+layout(local_size_x = 32) in;
+layout(set=0, binding=0, std430) writeonly buffer Output { uvec4 result[]; };
+shared uint tile[32][13];
+
+void main()
+{
+   uint id = gl_GlobalInvocationID.x;
+   uint lane = gl_LocalInvocationID.x;
+   uint seed = (id + 11u) * 2654435769u;
+   tile[lane][0] = seed;
+   tile[lane][1u] = seed + 17u;
+   tile[lane][2u] = seed ^ 0xfedcba98u;
+   tile[lane][3u] = seed + 33u;
+   tile[lane][4u] = seed * 3u;
+   tile[lane][5u] = seed - 55u;
+   tile[lane][6u] = seed ^ 0x76543210u;
+   tile[lane][7u] = seed - 77u;
+   tile[lane][8u] = ~seed;
+   tile[lane][9u] = seed * 11u;
+   tile[lane][10u] = seed + 101u;
+   tile[lane][11u] = seed - 111u;
+   tile[lane][12u] = seed ^ 0x89abcdefu;
+   barrier();
+
+   uint peer = (lane + 7u) & 31u;
+   uint col = 2u + ((seed >> 23u) % 7u);
+   uint right = tile[peer][col + 2u];
+   uint left = tile[peer][col - 2u];
+   uint middle = tile[peer][col];
+   uint sum = tile[peer][col + 4u];
+   for (uint i = 0u; i < 1u + (lane & 3u); ++i) {
+      uint j = (i + col) & 7u;
+      if (((lane ^ i) & 1u) == 0u)
+         sum += tile[lane][j] ^ tile[peer][j + 1u];
+      else
+         sum ^= tile[lane][j + 1u] + tile[peer][j];
+   }
+   result[id] = uvec4(left, middle, right, sum);
+}
