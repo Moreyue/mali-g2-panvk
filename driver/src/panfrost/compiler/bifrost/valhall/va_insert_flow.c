@@ -475,13 +475,8 @@ va_assign_scoreboard(bi_context *ctx)
 }
 
 static bool
-g2_movable_alu(const bi_instr *I)
+g2_fixed_fau(const bi_instr *I)
 {
-   if (I->nr_dests != 1 || I->dest[0].type != BI_INDEX_REGISTER ||
-       bi_get_opcode_props(I)->message != BIFROST_MESSAGE_NONE ||
-       bi_is_branch(I) || bi_side_effects(I))
-      return false;
-
    bi_foreach_src(I, s) {
       bi_index src = I->src[s];
       if (src.type == BI_INDEX_FAU &&
@@ -491,13 +486,45 @@ g2_movable_alu(const bi_instr *I)
    return true;
 }
 
-/* PAN_G2_ISEL bit 26. At this point flow denotes a wait *before* the
- * instruction. Run independent arithmetic from the same ALU run while the
- * message is in flight. Preserve message and wait order, including the slot
- * assignment. A slot may cover several writers, even from preceding blocks.
+static bool
+g2_movable_alu(const bi_instr *I)
+{
+   return I->nr_dests == 1 && I->dest[0].type == BI_INDEX_REGISTER &&
+          bi_get_opcode_props(I)->message == BIFROST_MESSAGE_NONE &&
+          !bi_is_branch(I) && !bi_side_effects(I) && g2_fixed_fau(I);
+}
+
+/* A read can cross an ALU wait if it has no memory ordering constraints
+ * and only adds register writes to a slot the wait leaves pending. In
+ * particular, exclude varying loads with an implicit destination.
+ */
+static bool
+g2_independent_read(const bi_instr *I, unsigned waits)
+{
+   if (!bi_get_opcode_props(I)->sr_write || (waits & BITFIELD_BIT(I->slot)) ||
+       bi_is_memory_access(I) || bi_side_effects(I) || !g2_fixed_fau(I))
+      return false;
+
+   switch (bi_get_opcode_props(I)->message) {
+   case BIFROST_MESSAGE_TEX:
+   case BIFROST_MESSAGE_LOAD: /* Only UBO loads reach this point. */
+      return true;
+   case BIFROST_MESSAGE_ATTRIBUTE:
+      /* The attribute unit also implements the shader clock. */
+      return I->op == BI_OPCODE_LD_ATTR || I->op == BI_OPCODE_LD_ATTR_IMM;
+   default:
+      return false;
+   }
+}
+
+/* At this point flow denotes a wait *before* the instruction. Run independent
+ * arithmetic while the message is in flight. Graphics shaders (bit 28) can
+ * also issue the next independent read. Preserve message and wait order,
+ * including slot assignments. A slot may cover several writers, even from
+ * preceding blocks.
  */
 static void
-g2_fill_waits(bi_context *ctx)
+g2_fill_waits(bi_context *ctx, bool early_reads)
 {
    bi_foreach_block(ctx, block) {
       struct bi_scoreboard_state st = block->scoreboard_in;
@@ -515,7 +542,10 @@ g2_fill_waits(bi_context *ctx)
                struct list_head *link = I->link.next;
                for (unsigned i = 0; i < 32 && link != &block->instructions; i++) {
                   bi_instr *J = list_entry(link, bi_instr, link);
-                  if (J->flow || !g2_movable_alu(J))
+                  if (J->flow)
+                     break;
+                  bool read = early_reads && g2_independent_read(J, I->flow);
+                  if (!read && !g2_movable_alu(J))
                      break;
                   link = link->next;
 
@@ -526,7 +556,12 @@ g2_fill_waits(bi_context *ctx)
                   } else {
                      bi_remove_instruction(J);
                      list_addtail(&J->link, &I->link);
+                     /* The forward iterator will skip this writer. */
+                     if (read)
+                        st.write[J->slot] |= w;
                   }
+                  if (read)
+                     break;
                }
             }
          }
@@ -745,9 +780,14 @@ va_insert_flow_control_nops(bi_context *ctx)
     * populates block->pass_flags with helper invocation information.
     */
    va_assign_scoreboard(ctx);
-   if (ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE &&
-       (pan_g2_isel() & BITFIELD_BIT(26)) && !(bifrost_debug & BIFROST_DBG_NOSB))
-      g2_fill_waits(ctx);
+   if (ctx->arch == 15 && !(bifrost_debug & BIFROST_DBG_NOSB)) {
+      unsigned isel = pan_g2_isel();
+      bool graphics = (ctx->stage == MESA_SHADER_VERTEX ||
+                       ctx->stage == MESA_SHADER_FRAGMENT) &&
+                      (isel & BITFIELD_BIT(28));
+      if (graphics || (ctx->stage == MESA_SHADER_COMPUTE && (isel & BITFIELD_BIT(26))))
+         g2_fill_waits(ctx, graphics);
+   }
    bi_analyze_helper_terminate(ctx);
 
    unsigned g2_hoisted = 0;
