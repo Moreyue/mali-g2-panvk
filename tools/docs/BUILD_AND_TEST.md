@@ -53,22 +53,26 @@ sh tools/wsl-build.sh <标签> --droiddeck
 [基准](../translation/measure.py) 只测离屏计算和 UAV 同步。依次在仓库根目录用 WSL、Windows x64 开发人员命令提示符和 WSL 执行以下三行，共用输出目录。需要 glslangValidator、Windows SDK 的 fxc、MSVC 和已构建的 ARM64 vkd3d-proton。按实际路径设置 [build.sh](../translation/build.sh) 的 `VKD3D_SOURCE`、`VKD3D_BUILD`、`SYSROOT` 和 `VK_LIB_DIR`。
 
 ```text
-bash tools/translation/build.sh tools/work/tg/dx447 headers
-tools\translation\windows.cmd tools\work\tg\dx447
-bash tools/translation/build.sh tools/work/tg/dx447 arm64
+bash tools/translation/build.sh tools/work/tg/dx453 headers
+tools\translation\windows.cmd tools\work\tg\dx453
+bash tools/translation/build.sh tools/work/tg/dx453 arm64
 ```
 
-将 `vk-arm64`、`dx-arm64`、`vk.exe`、`dx.exe`、`libvkd3d-proton-d3d12.so`、`libvkd3d-proton-d3d12core.so`、`measure.py` 和 [tablet.sh](../translation/tablet.sh) 放在 `quick447.zip` 根目录，经 Resilio 的 `drv/` 传输。以普通 DroidDeck 用户解压到可执行、可写的目录，从该目录运行。两个 ARM64 程序要有执行权限。`DRIVER` 指向当前 Linux 驱动库的绝对路径，每次运行用新结果目录。
+`quick453.zip` 取代只测基础负载的 `quick447.zip`。将 `vk-arm64`、`dx-arm64`、`vk.exe`、`dx.exe`、`libvkd3d-proton-d3d12.so`、`libvkd3d-proton-d3d12core.so`、`measure.py` 和 [tablet.sh](../translation/tablet.sh) 放在包根目录，`vkd3d-proton/` 保留许可和版本信息，经 Resilio 的 `drv/` 传输。以普通 DroidDeck 用户解压到可执行、可写的目录，从该目录运行。两个 ARM64 程序要有执行权限。`DRIVER` 指向当前 Linux 驱动库的绝对路径，每次运行用新结果目录。
 
 ```sh
 SAMPLES=7 sh tablet.sh "$DRIVER" result-arm64
+# 复测共享内存时，只跑新增的两组
+WORKLOAD=shared SAMPLES=7 sh tablet.sh "$DRIVER" result-shared
 # 复查只需原始结果，在有 Python 3 的环境运行
 python3 measure.py read result-arm64
 ```
 
-ARM64 路径用原生 Vulkan 对照直接链接 vkd3d-proton 的 DX12。`tablet.sh` 默认传入 `--uav`。仅在已有可用的 DroidDeck Wine 环境中，另跑 `python3 measure.py wine result-wine --prefix '<已配置启动器及参数>' --uav --samples 7`，再用 `python3 measure.py read result-wine` 复查。`read` 自动识别宽屏障记录。工具核对输出哈希和同一运行环境中的设备标识（Linux UUID、Windows 或 Wine LUID）。另查每组的 `*.log`、ARM64 的 `sha256.json` 和 DroidDeck 的 `graphics-report.txt`，确认实际 GPU、驱动、转译层版本及桥接路径。
+ARM64 路径用原生 Vulkan 对照直接链接 vkd3d-proton 的 DX12。`tablet.sh` 默认传入 `--uav --workload both`，一次测 6 组。`WORKLOAD=basic` 只测旧包的 4 组。直接运行 `measure.py` 默认测 `basic`，`read` 自动识别新旧结果目录的负载和宽屏障记录。仅在已有可用的 DroidDeck Wine 环境中，另跑 `python3 measure.py wine result-wine --prefix '<已配置启动器及参数>' --uav --workload both --samples 7`，再用 `python3 measure.py read result-wine` 复查。
 
-每批 128 次派发，每次 1 或 256 个工作组。Vulkan 两组均用 1.3 的 synchronization2。窄屏障仅同步计算阶段目标缓冲区的写入与后续读写。宽屏障同步计算、光栅化前和片元着色阶段的全局读写，参照 vkd3d-proton `16ff748` 在非光追图形及计算队列上处理缓冲区 UAV 的路径（`libs/vkd3d/command.c` 第 4596、6319、14259 行）。
+每批 128 次派发。`basic` 每次 1 或 256 个工作组。`shared` 固定 256 个工作组，每组的 64 个线程各写 9 个 32 位字，组内同步后从另一线程写入的行读取 4 个字，见 [tile.inc](../translation/tile.inc)。两种负载都逐字核对 CPU 参考值，再核对输出哈希和同一运行环境中的设备标识（Linux UUID、Windows 或 Wine LUID）。另查每组的 `*.log`、ARM64 的 `sha256.json` 和 DroidDeck 的 `graphics-report.txt`，确认实际 GPU、驱动、转译层版本及桥接路径。
+
+Vulkan 两组均用 1.3 的 synchronization2。窄屏障仅同步计算阶段目标缓冲区的写入与后续读写。宽屏障同步计算、光栅化前和片元着色阶段的全局读写，参照 vkd3d-proton `16ff748` 在非光追图形及计算队列上处理缓冲区 UAV 的路径（`libs/vkd3d/command.c` 第 4596、6319、14259 行）。
 
 - `chain` 连续更新同一范围，每次派发后加屏障。加 `--uav` 后依次运行窄 Vulkan、宽 Vulkan、DX12、DX12、宽 Vulkan、窄 Vulkan。
 - `split` 写独立范围，批末加屏障。依次运行窄 Vulkan、DX12、DX12、窄 Vulkan。未加 `--uav` 的 `chain` 也用这个顺序。
@@ -79,16 +83,16 @@ ARM64 路径用原生 Vulkan 对照直接链接 vkd3d-proton 的 DX12。`tablet.
 
 ```sh
 sh shadd_base_check.sh /绝对路径/Android驱动.so
-# 显示 Both outputs match the reference 后，在 quick447 目录用同版 Linux 驱动对照
+# 显示 Both outputs match the reference 后，在 quick453 目录用同版 Linux 驱动对照
 PAN_G2_BDA_PUSH=5 sh tablet.sh "$DRIVER" result-449-5
 PAN_G2_BDA_PUSH=21 sh tablet.sh "$DRIVER" result-449-21
 ```
 
-**离线核对命令。** 在 WSL 中按上面的流程将支持 `--record-only` 的 ARM64 工具构建到 `tools/work/tg/dx448`，准备 Linux ARM64 驱动和同架构的两个 vkd3d-proton 库。用 [record.py](../translation/record.py) 在 QEMU 和 fakekbase 下运行，每次指定新结果目录。平板继续用 `quick447.zip`，无需替换文件。
+**离线核对命令。** 在 WSL 中按上面的流程构建 ARM64 工具，准备 Linux ARM64 驱动和同架构的两个 vkd3d-proton 库。用 [record.py](../translation/record.py) 在 QEMU 和 fakekbase 下运行，每次指定新结果目录。以下命令录制共享内存负载，去掉 `--shared` 可录制基础负载。离线录制每次派发只用一个工作组。
 
 ```sh
 QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/record.py \
-    /绝对路径/驱动.so 新结果目录 --bin tools/work/tg/dx448 --vkd3d /root/v3/dist
+    /绝对路径/驱动.so 新结果目录 --bin tools/work/tg/dx453 --vkd3d /root/v3/dist --shared
 ```
 
 每种模式录制预热 3 批和检查 1 批。比较两份 `record.json` 的 `cases`，核对派发、屏障和 `lazywait` 计数。该工具不提交基准队列，不生成 `measure.py` 的计时结果，计数相同也不能说明等待时间相同。
@@ -281,6 +285,24 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 - 图像拷贝：`vulkan_copybench <驱动> <源宽> <源高> <目标宽> <目标高> [次数 [帧数]]`，`COPYBENCH_PATTERN=0/1/2`（噪声、平滑渐变、单色），`COPYBENCH_VERIFY=1` 读回核对（`bad_rows=` 必须是 0）。AFBC 布局假设的核对：`vulkan_afbcraw <驱动> <源宽> <源高> <目标宽> <目标高> <拷贝宽> <拷贝高> [sx sy dx dy]`，`bad=0`（2.70 §6）。
 
 ## 离线分析
+
+### 四组计算着色器检查
+
+优先用 Resilio 的 `drv/compute453.zip`，一次覆盖 quick453a、quick452、quick451（含 `--half`）和 quick449。重建时在 WSL 的仓库根目录执行以下命令。
+
+```sh
+sh tools/csrun-build.sh
+mkdir -p tools/work/tg
+sh tools/compute-checks-build.sh tools/work/tg/compute453.zip
+```
+
+普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh compute_checks.sh /绝对路径/Android驱动.so`。[脚本](../device/compute_checks.sh) 拒绝 root，先验证 `SHA256SUMS`，再打印驱动哈希和每项的 PASS 或 FAIL。单项失败仍跑完其余项目，最后返回非零。详细日志留在当前目录，路径见首行 `log=`。
+
+### 跨基本块常量复用
+
+运行 `glslangValidator -V --target-env vulkan1.1 tools/shaders/incoming_const.comp -o incoming_const.spv`。将生成的 SPIR-V、Android 版 `vulkan_csrun` 和 [incoming_const_check.sh](../device/incoming_const_check.sh) 放在 `quick453a.zip` 根目录。用 `python tools/analysis/incoming_const.py` 复核 4 MiB 输出的参考摘要。
+
+普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh incoming_const_check.sh /绝对路径/Android驱动.so`。脚本拒绝 root，清除 `CSRUN_ROBUST`，以 `PAN_G2_GCM_VN` 4 和 12 各跑 3 次。成功时显示 `Both outputs match the reference`（2.72 §37）。DX12 对照使用另一份包 `quick453.zip`。
 
 ### 工作组共享内存基址
 

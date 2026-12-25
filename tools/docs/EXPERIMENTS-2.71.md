@@ -357,3 +357,13 @@ Policy marker: biblioklept
    - 主机重编 §32 的 4221 个旧 NIR，5 和 37 两组二进制逐一相同。语料只有 66 个顶点和 4155 个片元着色器，仅验证其他阶段未受影响。§30 的 DX12 和 Vulkan 负载也没有工作组共享内存访问，无法用来评估此项收益。
    - 提交 `2f39c75` 的[跨线程读写用例](BUILD_AND_TEST.md#工作组共享内存基址)在上述 Linux 和模拟 Android 配置下均为 159 → 140 条。llvmpipe 的 4 MiB 完整输出摘要与 CPU 参考一致，脚本能检出错误摘要。
    - 电脑端 Resilio 的 `drv/` 已备好 `quick452.zip` 和 `panvk-mali-g2-droiddeck-exp452c-3d36490-a4d1643c.zip`，整包 SHA256 为 `d305b7250819ace6fb437e0b3bb79084d65fd9fbea615fccbc070ff95ee466ce`。平板离线，未安装、未发布，Mali 输出和性能待测。
+
+36. **DX12 和 Vulkan 增加工作组共享内存负载（2026-12-25）**。提交 `07b0c9c`。[运行流程](BUILD_AND_TEST.md#dx12-和-vulkan-对照)。Windows RX 9070 XT 和 WSL llvmpipe（vkd3d-proton 3.2）各用 `--uav --workload both --samples 7` 跑 30 个进程。6 组输出均与 CPU 参考一致，跨 API、跨平台哈希一致。新增 shared 的 chain、split 分别为 `0eb39dc5`、`694e9dc5`。重读原始结果得到相同的完整摘要，6 个测试通过。
+   - exp452c 在 ARM64 QEMU 下用 `record.py --shared` 录制。`PAN_G2_BDA_PUSH` 取 5、21、37、53，每档 5 组，每组 512 次测试派发，WLS 为 2304 字节。DX12 转译后 9 次写入合并为两条 128 位和一条 32 位写入，基址仅能复用两次，未达 §35 的门槛。相对 5，单开位 5 仅改变 Vulkan 着色器哈希，单开位 4 仅改变 DX12 着色器哈希。
+   - 电脑端 Resilio 的 `drv/quick453.zip` 取代 `quick447.zip`，SHA256 为 `a501b54288b90205ab63e136dd7797c467edb2f12cd40d55ad8077c321d9664a`。尚未测量平板性能。
+
+37. **跨基本块复用计算着色器常量（exp453a，2026-12-25）**。提交 `69af0a4` 增加 v15 的 `PAN_G2_GCM_VN` 位 3，默认关闭。ARM64 Linux 在 QEMU 下对照 4 与 12。134 个 Tiny Glade 着色器和 23 个压力样本的默认结果与 exp452c 一致。开启后 6 个改变，合计少 148 条指令、1280 字节。模拟 Android 配置时也有 6 个改变，合计少 148 条。
+   - GI 候选追踪 3062 → 2998 条，24832 → 24320 字节，仍为 64 个寄存器、46 次溢出写入和 79 次读回。景深 `6f`、`72`、`fused`、`grass` 和 `primary_rt_debug` 分别少 16、2、3、1、62 条。FLOW、SPILL 和变化机器码的 TLS 检查通过。对 381 对 BIR 逐条反向检查前驱，20 对改变，仅删除 519 条重复写入。
+   - 固定 `PAN_G2_GCM_VN=12` 重录 §36 的基础负载和 4 档共享内存负载，每档 5 种模式。除驱动哈希外记录一致。另用[独立用例](BUILD_AND_TEST.md#跨基本块常量复用)在 QEMU 下按 Linux 和模拟 Android 两套配置编译，均为 154 → 130 条。WSL 下换用主机版 `vulkan_csrun`，以 `nobody` 运行 llvmpipe，完整 4 MiB 输出摘要与 CPU 参考一致，脚本也能拒绝错误摘要。
+   - 整包基于 `07b0c9c`，驱动补丁与 `69af0a4` 相同。电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp453a-07b0c9c-24c579a0.zip` 和 `drv/quick453a.zip` 的 SHA256 分别为 `246bc51f350bdbf335a8647257135b108d285e3375fb36bd2f9abff6262668e0`、`79ca40c3b1c7b4492279d480f6d37a9fe8216dd58eda0b0b72a4e50199b93058`。平板离线，未安装、未发布，Mali 输出和性能待测。
+   - [合并检查包](BUILD_AND_TEST.md#四组计算着色器检查) `drv/compute453.zip` 的 SHA256 为 `156ed5db9d68eeac3f6e7cc549b1e13f54b0f44027e78e0a215ca3e93f118448`。含 9 个 SPIR-V，四个原包中的同名文件逐字节一致。WSL 换用主机执行器并更新清单后，`nobody` 下 llvmpipe 四组通过。root 和清单不符均被拒绝，故意改错一项后其余三项继续运行，最终返回失败。
