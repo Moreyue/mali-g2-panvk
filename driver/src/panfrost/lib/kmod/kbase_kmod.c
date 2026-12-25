@@ -1312,6 +1312,9 @@ void
 pan_kmod_kbase_sync_submitted(const uint32_t *handles, unsigned count, uint64_t *gens)
 {
    pthread_once(&ks_once, ks_init);
+   if (!count)
+      return;
+
    pthread_mutex_lock(&ks_lock);
    for (uint32_t i = 0; i < count; i++) {
       struct ks_obj *o = ks_get(handles[i]);
@@ -2971,11 +2974,8 @@ kbase_csf_thread(void *arg)
          if (!g->nr_subs || nr_fds == ARRAY_SIZE(pfds))
             continue;
          const int fd = g->subs[g->first_sub].fence_fd;
-         if (fd >= 0) {
-            const int copy = dup(fd);
-            if (copy >= 0)
-               pfds[nr_fds++] = (struct pollfd){.fd = copy, .events = POLLIN};
-         }
+         if (fd >= 0)
+            pfds[nr_fds++] = (struct pollfd){.fd = fd, .events = POLLIN};
       }
       const bool stop = c->stop && !busy;
       pthread_mutex_unlock(&c->lock);
@@ -2985,8 +2985,6 @@ kbase_csf_thread(void *arg)
       /* The event is a wakeup, not the completion record: the seqnos are. A short timeout
        * covers an update whose event was consumed before its submission was recorded. */
       const int ret = poll(pfds, nr_fds, busy ? 2 : 50);
-      for (unsigned i = 2; i < nr_fds; i++)
-         close(pfds[i].fd);
       if (ret > 0 && (pfds[1].revents & POLLIN)) {
          uint64_t value;
          ssize_t got;
