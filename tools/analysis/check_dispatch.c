@@ -25,6 +25,48 @@ static struct pan_ptr test_desc(void)
 #define panvk_priv_bo_create(...) VK_ERROR_OUT_OF_DEVICE_MEMORY
 #include "csf/panvk_vX_cmd_dispatch.c"
 
+static void check_indirect_tasks(void)
+{
+   static struct pan_kmod_dev kmod;
+   static struct panvk_physical_device phys;
+   phys.kmod.dev = &kmod;
+   phys.compute_core_mask = 0xffff;
+   struct pan_kmod_dev_props *props = &kmod.props;
+   props->gpu_id = 0x0f080600f0000103ull;
+   props->max_threads_per_core = 2048;
+   props->max_tasks_per_core = 16;
+   props->max_threads_per_wg = 1024;
+   props->num_registers_per_core = 65536;
+   struct panvk_shader_variant cs = {
+      .cs.local_size = {8, 8, 1}, .info.work_reg_count = 64,
+      .info.wls_size = 2304, .info.tls_size = 80,
+   };
+   struct pan_compute_dim grid = {6984, 1, 1};
+   for (unsigned x = 1; x <= 128; ++x) {
+      cs.cs.local_size.x = x;
+      unsigned baseline = pan_calc_workgroups_per_task(&cs.cs.local_size, props);
+      unsigned groups = g2_indirect_task_increment(&cs, props, baseline);
+      unsigned axis, step;
+      panvk_per_arch(calculate_task_axis_and_increment)(&cs, &phys, &grid, &axis, &step);
+      if (axis != MALI_TASK_AXIS_X || !groups || groups > baseline || groups != step)
+         abort();
+   }
+   cs.cs.local_size.x = 8;
+   if (g2_indirect_task_increment(&cs, props, 2) != 1)
+      abort();
+   for (unsigned i = 0; i < 4; ++i) {
+      struct panvk_shader_variant test = cs;
+      switch (i) {
+      case 0: test.info.wls_size = 0; break;
+      case 1: test.info.has_shader_clk_instr = true; break;
+      case 2: test.gs.poly = true; break;
+      case 3: test.info.work_reg_count = 32; break;
+      }
+      if (g2_indirect_task_increment(&test, props, 2) != 2)
+         abort();
+   }
+}
+
 static void check_tsd(unsigned flags)
 {
    const bool cache = flags & 2;
@@ -313,6 +355,7 @@ int main(void)
       return 2;
    check_tsd(atoi(setting));
    check_image_tasks();
+   check_indirect_tasks();
    check_sequence(atoi(setting));
    bool pack = atoi(setting) & 1;
    unsigned limits[] = {0, 1, 65535, 65536, UINT32_MAX};

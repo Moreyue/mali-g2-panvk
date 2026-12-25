@@ -571,6 +571,22 @@ alloc_wls(struct panvk_cmd_buffer *cmdbuf, uint32_t size)
 DEBUG_GET_ONCE_BOOL_OPTION(g2_wls_pad, "PANVK_G2_WLS_PAD", !DETECT_OS_ANDROID)
 DEBUG_GET_ONCE_NUM_OPTION(g2_dispatch_pack, "PANVK_G2_DISPATCH_PACK", 0)
 DEBUG_GET_ONCE_NUM_OPTION(g2_task_threads, "PANVK_G2_TASK_THREADS", 0)
+DEBUG_GET_ONCE_BOOL_OPTION(g2_indirect_reg_task, "PANVK_G2_INDIRECT_REG_TASK", false)
+
+static unsigned
+g2_indirect_task_increment(const struct panvk_shader_variant *cs,
+                           const struct pan_kmod_dev_props *props, unsigned increment)
+{
+   if (increment <= 1 || cs->gs.poly || cs->info.work_reg_count <= 32 ||
+       !cs->info.wls_size || cs->info.has_shader_clk_instr)
+      return increment;
+
+   const struct pan_compute_dim *local = &cs->cs.local_size;
+   const unsigned threads = local->x * local->y * local->z;
+   const unsigned resident = pan_compute_max_thread_count(props, cs->info.work_reg_count);
+   const unsigned per_task = DIV_ROUND_UP(resident, props->max_tasks_per_core);
+   return CLAMP(per_task / threads, 1u, increment);
+}
 
 static unsigned
 g2_task_budget(const struct panvk_shader_variant *cs, unsigned setting)
@@ -810,6 +826,16 @@ panvk_per_arch(cmd_dispatch_shader)(
    if (indirect)
       wg_per_task = pan_calc_workgroups_per_task(&cs->cs.local_size,
                                                  &phys_dev->kmod.dev->props);
+#if PAN_ARCH == 15
+   if (indirect && !cmdbuf->state.g2_meta_compute && debug_get_option_g2_indirect_reg_task()) {
+      const unsigned groups = g2_indirect_task_increment(cs, &phys_dev->kmod.dev->props,
+                                                         wg_per_task);
+      if (panvk_g2_diagnostics && groups != wg_per_task)
+         panvk_g2_trace("indirect task regs=%u groups=%u->%u", cs->info.work_reg_count,
+                        wg_per_task, groups);
+      wg_per_task = groups;
+   }
+#endif
 
    struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
 #if PAN_ARCH == 15
