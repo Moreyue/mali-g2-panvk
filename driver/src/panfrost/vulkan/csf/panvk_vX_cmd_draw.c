@@ -3769,6 +3769,7 @@ g2_promo_reuse(struct panvk_cmd_buffer *cmdbuf, unsigned stage,
  * GPU-driven renderers set to thousands and then draw a few dozen. 1: the CPU writes one, and the
  * loop over the draws copies it for each draw there is; see g2_indirect_fau_copy(). */
 DEBUG_GET_ONCE_BOOL_OPTION(g2_ind_fau, "PANVK_G2_IND_FAU", !DETECT_OS_ANDROID)
+DEBUG_GET_ONCE_BOOL_OPTION(g2_indirect_skip_empty, "PANVK_G2_INDIRECT_SKIP_EMPTY", false)
 
 static bool
 g2_indirect_fau(const struct panvk_draw_info *draw)
@@ -5820,6 +5821,11 @@ launch_indirect_draw(struct panvk_cmd_buffer *cmdbuf,
    /* Not needed after the loads of the draw count. */
    struct cs_index fau_src = cs_scratch_reg64(b, 12);
    const bool copy_faus = patch_faus && g2_indirect_fau(draw);
+   const bool skip_empty =
+      draw->indirect.draw_count > 1 && !cmdbuf->state.gfx.poly.last &&
+      !cmdbuf->state.gfx.xfb.active && !cmdbuf->state.gfx.occlusion_query.syncobj &&
+      panvk_g2_live(PANVK_G2_LIVE_INDIRECT_SKIP_EMPTY,
+                    debug_get_option_g2_indirect_skip_empty()) == 1;
    if (copy_faus) {
       /* Only the GPU writes them. This pool keeps its big buffers for the next recording. */
       const uint64_t faus =
@@ -5856,6 +5862,15 @@ launch_indirect_draw(struct panvk_cmd_buffer *cmdbuf,
       }
 
 #if PAN_ARCH == 15
+      /* GPU culling can leave zero instances anywhere in a multi-draw.
+       * Test the freshly loaded SR, keeping DrawID and all per-draw
+       * addresses in step even for skipped records.
+       */
+      struct cs_if_else nonempty;
+      if (skip_empty)
+         cs_if_start(b, &nonempty, MALI_CS_CONDITION_NEQUAL,
+                     cs_sr_reg32(b, IDVS, INSTANCE_COUNT));
+
       if (copy_faus) {
          g2_indirect_fau_copy(b, vs, fau_src, vs_fau_addr);
       } else
@@ -5930,6 +5945,10 @@ launch_indirect_draw(struct panvk_cmd_buffer *cmdbuf,
 #endif
       }
 
+#if PAN_ARCH == 15
+      if (skip_empty)
+         cs_if_end(b, &nonempty);
+#endif
       cs_add_imm32(b, draw_count, draw_count, -1);
       cs_add_imm32(b, draw_id, draw_id, 1);
       cs_add_imm64(b, draw_params_addr, draw_params_addr,

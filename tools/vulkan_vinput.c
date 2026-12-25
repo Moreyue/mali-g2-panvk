@@ -4,6 +4,7 @@
  *
  * usage: vulkan_vinput <driver.so> [programs=200] [seed=1] [draws=400]
  * VINPUT_COUNT=1: the indirect draws take their number from a buffer, with a maxDrawCount up to 300 above it.
+ * VINPUT_EMPTY=1: three indirect draws, cycling empty first/middle/last/all, both indexed and not (use >=8 draws).
  * VINPUT_REBIND_STRIDES=1: repeat the same dynamic vertex buffer bindings before each draw.
  * This keeps the random program and CPU reference identical when testing stride state reuse.
  * One pixel (R32_UINT, 512x512) per vertex and instance. The CPU works out what each one has to be.
@@ -175,6 +176,11 @@ int main(int argc, char **argv)
    if (divisors) exts[ne++] = VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME;
    if (dynamic_input) exts[ne++] = VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME;
    const bool counted = multi && getenv("VINPUT_COUNT");
+   const bool empty = getenv("VINPUT_EMPTY") != NULL;
+   if (empty && (!multi || draws < 8)) {
+      fprintf(stderr, "VINPUT_EMPTY requires multi draw indirect and at least 8 draws\n");
+      return 2;
+   }
    const bool rebind_strides = getenv("VINPUT_REBIND_STRIDES") != NULL;
    VkPhysicalDeviceVulkan12Features want12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .drawIndirectCount = counted};
    VkPhysicalDeviceVulkan13Features want13 = {.pNext = &want12, .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .dynamicRendering = VK_TRUE};
@@ -394,14 +400,18 @@ int main(int argc, char **argv)
          }
 
          struct { uint32_t vertices, instances, first_vertex, first_instance; int32_t base; } sub[3];
-         const bool indexed = rnd(2), indirect = rnd(4) == 0;
-         const uint32_t subs = indirect && multi ? 1 + rnd(3) : 1;
+         const bool indexed = empty ? (d / 4) % 2 : rnd(2), indirect = empty || rnd(4) == 0;
+         const uint32_t subs = empty ? 3 : indirect && multi ? 1 + rnd(3) : 1;
          bool other_divisor = false;
          for (uint32_t b = 0; b < VBS; b++) other_divisor |= (live.bindings & (1u << b)) && live.b[b].instance && live.b[b].divisor != 1;
          const bool first_ok = !(other_divisor && !divp.supportsNonZeroFirstInstance) && !(indirect && !multi);
          for (uint32_t s = 0; s < subs; s++) {
             sub[s].instances = 1 + rnd(8);
             sub[s].first_instance = first_ok && rnd(2) ? rnd(8) : 0;
+            if (empty) {
+               if (d % 4 == 3 || s == d % 4) sub[s].instances = 0;
+               sub[s].first_instance = first_ok ? s + 1 : 0;
+            }
             if (indexed) { sub[s].vertices = 1 + rnd(8); sub[s].first_vertex = rnd(1000); sub[s].base = 0; }
             else { sub[s].first_vertex = rnd(8); sub[s].vertices = 1 + rnd(8 - sub[s].first_vertex); sub[s].base = 0; }
          }

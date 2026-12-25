@@ -30,6 +30,7 @@ class LiveFramesTest(unittest.TestCase):
 
     def test_actual_present_deduplication_and_raw_clock_offset(self):
         result = live.summarize(self.d)
+        self.assertEqual(result["slot"], 6)
         self.assertEqual(len(live.presents(self.win)), 91)
         self.assertEqual([r["intervals"] for r in result["runs"]], [8]*8)
         self.assertEqual(result["medians"][0]["gpu_per_frame"], 100)
@@ -49,6 +50,24 @@ class LiveFramesTest(unittest.TestCase):
         (self.d / "perf.log").write_text("90 samples, 1 lost")
         with self.assertRaisesRegex(ValueError, "lost"):
             live.summarize(self.d)
+
+    def test_empty_draw_slot_isolated_and_restored(self):
+        slot = self.d / "live"
+        original = b"\xff"*256
+        slot.write_bytes(original)
+        out = self.d / "sample"
+        out.mkdir()
+        seen = []
+        def read_slots():
+            seen.append(live.struct.unpack_from("<ii", slot.read_bytes(), 24))
+        with patch.object(live, "check_mapping"), patch.object(live, "mark", side_effect=read_slots), \
+                patch.object(live.time, "sleep"), patch.object(live.subprocess, "Popen") as proc:
+            proc.return_value.poll.return_value = None
+            proc.return_value.wait.return_value = 0
+            live.sample(out, slot, 1, "counter_timeline", 7)
+        self.assertEqual(seen, [(-1, m) for m in live.ORDER for _ in range(2)])
+        self.assertEqual(slot.read_bytes(), original)
+        self.assertEqual(json.loads((out / "slot.json").read_text()), 7)
 
     def test_sampler_failure_restores_slot(self):
         data = b"\xff"*256

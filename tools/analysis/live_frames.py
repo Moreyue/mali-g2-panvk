@@ -1,4 +1,4 @@
-"""Time live slot 6 (indirect task grouping) against actual SurfaceFlinger presents.
+"""Time indirect task grouping (slot 6) or empty draw skipping (slot 7) against presents.
 
 Run sample as the app and record overlapping --latency dumps as shell, in parallel.
 Read either on device or after sync. Only Python's standard library is needed.
@@ -15,7 +15,6 @@ import time
 
 
 RECORD = struct.Struct("<514Q")
-SLOT = 6 * 4
 ORDER = (0, 1, 1, 0, 1, 0, 0, 1)
 # Mali G2.xml block indices plus two timestamps. Per-core events are summed
 # over all cores and can overlap. They are not elapsed GPU cycles.
@@ -45,31 +44,33 @@ def check_mapping(pid, live):
     raise ValueError("Game is not using this live file")
 
 
-def sample(folder, live, pid, sampler):
+def sample(folder, live, pid, sampler, slot=6):
+    offset = slot * 4
     check_mapping(pid, live)
     windows = []
     with live.open("r+b") as f, mmap.mmap(f.fileno(), 256) as data, \
             (folder / "perf.bin").open("xb") as out, (folder / "perf.log").open("x") as log:
-        original, = struct.unpack_from("<i", data, SLOT)
+        original, = struct.unpack_from("<i", data, offset)
         proc = subprocess.Popen([sampler, "5000", "21500"], stdout=out, stderr=log)
         try:
             for mode in ORDER:
-                struct.pack_into("<i", data, SLOT, mode)
+                struct.pack_into("<i", data, offset, mode)
                 time.sleep(0.45)
                 start = mark()
                 time.sleep(2)
                 end = mark()
-                if proc.poll() is not None or struct.unpack_from("<i", data, SLOT)[0] != mode:
+                if proc.poll() is not None or struct.unpack_from("<i", data, offset)[0] != mode:
                     raise RuntimeError("Counter stopped or live slot changed")
                 windows.append([mode, start, end])
         finally:
-            struct.pack_into("<i", data, SLOT, original)
+            struct.pack_into("<i", data, offset, original)
             if len(windows) != len(ORDER) and proc.poll() is None:
                 proc.terminate()
             status = proc.wait()
         if status:
             raise RuntimeError(f"counter_timeline exited with {status}")
     check_mapping(pid, live)
+    (folder / "slot.json").write_text(json.dumps(slot))
     (folder / "windows.json").write_text(json.dumps(windows))
 
 
@@ -130,7 +131,9 @@ def summarize(folder):
     keys = ("fps", "p95_ms", "over20_pct", *COUNTERS)
     medians = [{k: statistics.median(r[k] for r in runs if r["mode"] == m) for k in keys}
                for m in (0, 1)]
-    return dict(medians=medians, runs=runs, samples=len(counts))
+    slot = folder / "slot.json"
+    return dict(medians=medians, runs=runs, samples=len(counts),
+                slot=json.loads(slot.read_text()) if slot.exists() else 6)
 
 
 if __name__ == "__main__":
@@ -141,9 +144,10 @@ if __name__ == "__main__":
     record.add_argument("live", type=Path)
     record.add_argument("pid", type=int)
     record.add_argument("sampler", type=Path)
+    record.add_argument("--slot", type=int, choices=(6, 7), default=6)
     sub.add_parser("read").add_argument("folder", type=Path)
     args = parser.parse_args()
     if args.op == "sample":
-        sample(args.folder, args.live, args.pid, args.sampler.resolve())
+        sample(args.folder, args.live, args.pid, args.sampler.resolve(), args.slot)
     else:
         print(json.dumps(summarize(args.folder), indent=2))
