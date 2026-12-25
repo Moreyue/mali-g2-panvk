@@ -1,0 +1,335 @@
+"""Group a PANVK_G2_TRACE_WINDOW trace by host present intervals and match GPU records by ID.
+Use 'read LOG' offline, 'take OUT --serial ... --pid ... --live ... --trace ...'
+for a short capture, or 'report OUT --serial ...' to analyze it again on the tablet.
+The log contains commands and timings, not Vulkan object contents or replayable API calls.
+"""
+import argparse
+import base64
+import collections
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import re
+import shlex
+import statistics
+import struct
+import subprocess
+import time
+import zipfile
+
+
+def duration(intervals, freq):
+    """Union of timestamp intervals. Overlapping jobs count just once."""
+    if not intervals or not freq:
+        return None
+    busy = end = 0
+    for a, b in sorted(intervals):
+        busy += max(0, b - max(end, a))
+        end = max(b, end)
+    return round(busy * 1000 / freq, 4)
+
+
+def analyze(text, pid=None):
+    gpu = {"pprof": {}, "pprofcs": {}}
+    shaders = {}
+    frames = []
+    current = None
+    processes = set()
+    frequencies = set()
+    for line in text.splitlines():
+        if line.startswith((" pprof ", " pprofcs ")):
+            words = line.split()
+            kind = words[0]
+            n = 4 if kind == "pprof" else 2
+            if len(words) < 7 + n or not words[1].isdigit() or not all(x.isdigit() for x in words[-n:]):
+                continue
+            idx = int(words[1])
+            if idx in gpu[kind]:
+                raise ValueError(f"Repeated {kind} ID {idx}, split the log by process and capture")
+            gpu[kind][idx] = list(map(int, words[-n:]))
+            if kind == "pprofcs":
+                shaders[idx] = words[2]
+            continue
+        m = re.match(r"PANVK_G2_V1 pid=(\d+) tid=\d+ t=([0-9.]+) (.*)", line)
+        if not m:
+            continue
+        process, stamp, message = m.groups()
+        if match := re.match(r"pprof(?:cs)? begin freq=(\d+)", message):
+            frequencies.add(int(match[1]))
+            processes.add(int(process))
+        if message.startswith("frame_boundary "):
+            processes.add(int(process))
+            if pid is not None and int(process) != pid:
+                continue
+            seq = int(message.split()[1])
+            if current and seq == current["seq"] + 1:
+                current["end"] = float(stamp)
+                frames.append(current)
+            current = dict(seq=seq, start=float(stamp), events=[])
+        elif current and (pid is None or int(process) == pid):
+            current["events"].append(message)
+    if not frames:
+        raise ValueError("No consecutive presents. Raw data retained. Check process, capture range and log limit.")
+    if len(processes) != 1 or (pid is not None and pid not in processes):
+        raise ValueError(f"Expected one producer for untagged GPU records, found {processes}")
+    if len(frequencies) > 1 or 0 in frequencies:
+        raise ValueError(f"Inconsistent timestamp frequencies {frequencies}")
+    freq = next(iter(frequencies), None)
+    output = []
+    slots = {i % 32768: i for i in gpu["pprof"]}
+    if len(slots) != len(gpu["pprof"]):
+        raise ValueError("Ambiguous render slots, use a shorter capture")
+    for f in frames:
+        events = f.pop("events")
+        def values(pattern):
+            return [int(m[1]) for e in events if (m := re.match(pattern, e))]
+        cs = values(r"dispatch_id (\d+)")
+        app = values(r"dispatch_id (\d+) precomp=0")
+        deps = values(r"cdep (\d+) ")
+        jobs = values(r"pprofjob slot=(\d+)")
+        draws = values(r"pprofjob .* draws=(\d+)")
+        kinds = collections.Counter(e.split()[0] for e in events if e)
+        intervals = collections.defaultdict(list)
+        by_shader = collections.defaultdict(list)
+        missing = 0
+        for kind, ids in (("pprofcs", cs), ("pprof", [slots.get(i) for i in jobs])):
+            for idx in ids:
+                ts = gpu[kind].get(idx, [])
+                stages = ("compute",) if kind == "pprofcs" else ("fragment", "tiling")
+                found = False
+                for stage, a, b in zip(stages, ts[::2], ts[1::2]):
+                    if 0 < a <= b:
+                        found = True
+                        intervals[stage].append((a, b))
+                        if stage == "compute":
+                            by_shader[shaders[idx]].append((a, b))
+                missing += not found
+        combined = [pair for group in intervals.values() for pair in group]
+        shader_ms = {key: duration(group, freq) for key, group in by_shader.items()}
+        output.append(dict(**f, present_ms=round((f["end"]-f["start"])*1000, 3),
+                           dispatches=len(cs), precompiled=len(cs)-len(app), dispatch_ids=cs, job_slots=jobs,
+                           jobs=len(jobs), draws=kinds["draw"], expected_draws=sum(draws),
+                           barriers=kinds["barrier"], fills=sum(e.startswith("cdep fill ") for e in events),
+                           unmatched_deps=sum((collections.Counter(app)-collections.Counter(deps)).values()),
+                           missing_gpu=missing, busy_ms=duration(combined, freq),
+                           compute_ms=duration(intervals["compute"], freq),
+                           fragment_ms=duration(intervals["fragment"], freq),
+                           tiling_ms=duration(intervals["tiling"], freq),
+                           compute_by_hash_ms=shader_ms))
+    return output
+
+
+def run(serial, command, uid=None, timeout=30):
+    if uid is not None:
+        # Project tablet has adbd running as root. Drop privileges for each command.
+        command = as_user(uid, command)
+    return subprocess.check_output(["adb", "-s", serial, "exec-out", command], timeout=timeout)
+
+
+# counter_timeline.c stores two timestamps, then four blocks of 128 u64s.
+# Offsets from tools/references/libGPUCounters-2.5.0/Mali G2.xml.
+COUNTERS = dict(GPU_ACTIVE=6, ITER_COMP_ACTIVE=34, ITER_FRAG_ACTIVE=50,
+                TILER_ACTIVE=134, L2_EXT_READ_BEATS=290, L2_EXT_WRITE_BEATS=305,
+                EXEC_CORE_ACTIVE=412, FRAG_SHADER_THREADS=455)
+
+
+def summarize(frames, counters):
+    if not counters or len(counters) % (514 * 8):
+        raise ValueError("Invalid counter stream")
+    totals = collections.Counter()
+    samples = 0
+    for row in struct.iter_unpack("<514Q", counters):
+        if row[1] < row[0]:
+            raise ValueError("Invalid counter timestamps")
+        if not samples:
+            start = row[0]
+        samples += 1
+        for name, idx in COUNTERS.items():
+            totals[name] += row[idx]
+    fields = ("dispatches", "jobs", "draws", "barriers", "fills",
+              "present_ms", "busy_ms", "compute_ms", "fragment_ms", "tiling_ms")
+    medians = {}
+    for field in fields:
+        vals = [f[field] for f in frames if f[field] is not None]
+        if vals:
+            medians[field] = round(statistics.median(vals), 4)
+    shaders = collections.Counter()
+    for f in frames:
+        shaders.update({k: v for k, v in f["compute_by_hash_ms"].items() if v is not None})
+    return dict(intervals=len(frames), first=frames[0]["seq"], last=frames[-1]["seq"],
+                missing_gpu=sum(f["missing_gpu"] for f in frames),
+                missing_deps=sum(f["unmatched_deps"] for f in frames),
+                draw_mismatches=sum(f["draws"] != f["expected_draws"] for f in frames),
+                median=medians, top_compute_mean_ms={k: round(v/len(frames), 4)
+                                                     for k, v in shaders.most_common(8)},
+                samples=samples, counter_ms=round((row[1]-start)/1e6, 3), counter_totals=totals)
+
+
+def device(info, archive=False):
+    # Run after recording. Reuse the exact byte range even if the log grew.
+    start, end = info["start"], info["end"]
+    if not 0 <= start <= end:
+        raise ValueError("Invalid trace range")
+    with open(info["trace"], "rb") as log:
+        log.seek(start)
+        events = log.read(end - start)
+    counters = Path(info["counter_file"]).read_bytes()
+    if len(events) != end - start or len(counters) != info["counter_bytes"]:
+        raise ValueError("Truncated trace or counters")
+    results = dict(input_bytes=len(events)+len(counters), counter_status=info["counter_status"])
+    frames = []
+    try:
+        frames = analyze(events.decode(errors="replace"), info["pid"])
+        results.update(summarize(frames, counters))
+    except ValueError as err:
+        results["error"] = str(err)
+    if archive:
+        name = info["counter_file"] + ".zip"
+        with zipfile.ZipFile(name, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+            z.writestr("meta.json", json.dumps(info))
+            z.writestr("frames.json", json.dumps(frames))
+            z.writestr("summary.json", json.dumps(results))
+            z.writestr("events.log", events)
+            z.writestr("counters.bin", counters)
+        results["archive_bytes"] = Path(name).stat().st_size
+        results["archive_sha256"] = hashlib.sha256(Path(name).read_bytes()).hexdigest()
+    return results
+
+
+def as_user(uid, command):
+    if uid <= 0:
+        raise ValueError("Expected an unprivileged UID")
+    return f"su {uid} -c " + shlex.quote(command)
+
+
+def tablet(a):
+    """No raw data leaves the tablet through ADB. Use the bundled glibc Python."""
+    info = json.loads((a.out / "meta.json").read_text())
+    uid = int(info["uid"])
+    digest = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    script = shlex.quote(a.script)
+    # The shell can read the sync directory, the app can read its own data.
+    reader = as_user(2000, f"cat {script}")
+    meta = base64.b64encode(json.dumps(info).encode()).decode()
+    # Check the exact bytes before running the synced script in the app.
+    bootstrap = ("import hashlib,sys; data=sys.stdin.buffer.read(); "
+                 f"hashlib.sha256(data).hexdigest() == '{digest}' or "
+                 "sys.exit('Sync the current frame_capture.py first'); "
+                 "exec(compile(data,'frame_capture.py','exec'))")
+    command = (f"umask 077; cd {shlex.quote(a.linuxfs)} && PYTHONHOME=$PWD/usr "
+               "./usr/lib/ld-linux-aarch64.so.1 --library-path ./usr/lib/aarch64-linux-gnu "
+               f"./usr/bin/python3 -B -s -P -c {shlex.quote(bootstrap)} device {meta}")
+    if a.archive:
+        command += " --archive"
+    raw = run(a.serial, reader + " | " + as_user(uid, command), timeout=90)
+    try:
+        report = json.loads(raw)
+    except ValueError:
+        raise SystemExit(raw.decode(errors="replace")[:600] or "Tablet did not return a summary")
+    if a.archive:
+        name = Path(info["counter_file"]).name + ".zip"
+        source = as_user(uid, "cat " + shlex.quote(info["counter_file"] + ".zip"))
+        dest = shlex.quote(a.sync.rstrip("/") + "/" + name)
+        # Verify on device before exposing a complete archive to Resilio.
+        check = report["archive_sha256"]
+        if not re.fullmatch(r"[0-9a-f]{64}", check):
+            raise ValueError("Invalid archive checksum")
+        sink = as_user(2000, f"set -e; t=$(mktemp /data/local/tmp/capture.XXXXXX); "
+                       f"trap 'rm -f \"$t\"' EXIT; cat > \"$t\"; "
+                       f"test \"$(sha256sum \"$t\" | cut -d' ' -f1)\" = {check}; "
+                       f"cp \"$t\" {dest}; sha256sum {dest}")
+        if not run(a.serial, source + " | " + sink, timeout=90).startswith(check.encode()):
+            raise ValueError("Archive transfer to the sync directory failed")
+        report["sync_file"] = name
+    (a.out / "summary.json").write_text(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2))
+    if "error" in report:
+        raise SystemExit(report["error"])
+
+
+def take(a):
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=False)
+    def app(command):
+        return run(a.serial, command, uid)
+    live, trace = map(shlex.quote, (a.live, a.trace))
+    uid = int(run(a.serial, f"stat -c %u /proc/{a.pid}"))
+    if uid == 0 or a.pid <= 1:
+        raise ValueError("Expected an unprivileged application process")
+    def select(pid):
+        data = base64.b64encode(struct.pack("<i", pid)).decode()
+        return f"echo {data} | base64 -d | dd of={live} bs=4 seek=5 conv=notrunc 2>/dev/null"
+    before = app(f"cat {live}")
+    if len(before) != 256 or struct.unpack_from("<i", before, 20)[0] not in (-1, 0):
+        raise ValueError("Missing live map or another capture in progress")
+    start = int(app(f"stat -c %s {trace}"))
+    if start >= 56 * 1024**2:
+        raise ValueError("Use a fresh trace file for the next session")
+    info = dict(pid=a.pid, uid=uid, settings=struct.unpack("<64i", before), label=a.label,
+                timestamp=time.time(), window_ms=a.ms)
+    counter = shlex.quote(a.counter)
+    info.update(start=start, trace=a.trace, period_us=a.period,
+                counter_file=f"{a.live}.{time.time_ns()}.bin")
+    tmp = shlex.quote(info["counter_file"])
+    restore = select(info["settings"][5])
+    try:
+        result = app(f"umask 077; set -e; trap {shlex.quote(restore)} EXIT; {select(a.pid)}; "
+                     f"{counter} {a.period} {a.ms} > {tmp}; {select(0)}; sleep 0.45; "
+                     f"{select(-a.pid)}; sleep 0.65")
+    finally:
+        if app(f"dd if={live} bs=4 skip=5 count=1 2>/dev/null") != before[20:24]:
+            app(restore)
+    end, size = map(int, app(f"stat -c %s {trace} {tmp}").split())
+    info.update(end=end, counter_bytes=size, counter_status=result.decode(errors="replace").strip())
+    (out / "meta.json").write_text(json.dumps(info, indent=2))
+    print(info["counter_status"])
+    if a.screenshot:
+        dest = shlex.quote(a.sync.rstrip("/") + "/" + Path(info["counter_file"]).name + ".png")
+        run(a.serial, f"screencap -p > {dest}", 2000, 45)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    commands = p.add_subparsers(dest="cmd", required=True)
+    read = commands.add_parser("read")
+    read.add_argument("log", type=Path)
+    local = commands.add_parser("device", help="Internal tablet-side entry point")
+    local.add_argument("metadata")
+    local.add_argument("--archive", action="store_true")
+    retry = commands.add_parser("report", help="Re-analyze existing data on the tablet")
+    take_cmd = commands.add_parser("take")
+    for sub in (retry, take_cmd):
+        sub.add_argument("out", type=Path)
+        sub.add_argument("--serial", required=True)
+        sub.add_argument("--linuxfs", default="/data/data/com.droiddeck.launcher/files/linuxfs")
+        sub.add_argument("--script", default="/sdcard/mali-g2-sync/drv/frame_capture.py")
+        sub.add_argument("--sync", default="/sdcard/mali-g2-sync/shots")
+        sub.add_argument("--archive", action="store_true", help="Export the raw capture via Resilio")
+    for key in ("live", "trace"):
+        take_cmd.add_argument("--" + key, required=True)
+    take_cmd.add_argument("--pid", type=int, required=True)
+    take_cmd.add_argument("--ms", type=int, default=350, choices=range(100, 1001), metavar="100..1000")
+    take_cmd.add_argument("--period", type=int, default=250, help="Counter sampling period in microseconds")
+    take_cmd.add_argument("--label", default="")
+    take_cmd.add_argument("--counter", default="/data/local/tmp/mali-g2/bin/counter_timeline")
+    take_cmd.add_argument("--screenshot", action="store_true")
+    a = p.parse_args()
+    if a.cmd == "device":
+        print(json.dumps(device(json.loads(base64.b64decode(a.metadata)), a.archive)))
+        return
+    if a.cmd in ("take", "report"):
+        if a.cmd == "take":
+            if not 100 <= a.period <= a.ms * 1000:
+                p.error("Use a period between 100 microseconds and the capture duration")
+            take(a)
+        tablet(a)
+        return
+    raw = a.log.read_bytes()
+    frames = analyze((gzip.decompress(raw) if raw.startswith(b"\x1f\x8b") else raw).decode(errors="replace"))
+    for f in frames:
+        print({k: v for k, v in f.items() if not isinstance(v, (list, dict))})
+
+
+if __name__ == "__main__":
+    main()

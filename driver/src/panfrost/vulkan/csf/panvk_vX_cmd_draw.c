@@ -702,14 +702,15 @@ panvk_per_arch(g2_pprof_dump)(const struct panvk_device *dev)
    const int64_t now = os_time_get_nano();
 
    const int64_t last = prof ? p_atomic_read(&prof->last_ns) : 0;
-   if (!prof || now - last < 5000000000ll ||
+   if (!prof || !panvk_g2_dumping() ||
+       now - last < (panvk_g2_profile_pid ? 100000000ll : 5000000000ll) ||
        p_atomic_cmpxchg(&prof->last_ns, last, now) != last)
       return;
    /* The newest ones may not have run yet. */
    const uint32_t next = p_atomic_read(&prof->next);
-   if (next < 1024)
+   if (panvk_g2_profile_pid ? next == prof->dumped : next < 1024)
       return;
-   const uint32_t end = next - 768;
+   const uint32_t end = panvk_g2_profile_pid ? next : next - 768;
    const uint32_t begin = end - MIN2(end - MIN2(prof->dumped, end), PPROF_DUMP);
    prof->dumped = end;
    char text[8192];
@@ -732,7 +733,7 @@ panvk_per_arch(g2_pprof_dump)(const struct panvk_device *dev)
       }
    }
    panvk_g2_trace_block(text, length);
-   if (debug_get_option_g2_pass_prof() >= 2)
+   if (!panvk_g2_profile_pid && debug_get_option_g2_pass_prof() >= 2)
       g2_pprof_dump_draws(prof);
    panvk_g2_cpu_mark_dump();
 }
@@ -758,7 +759,7 @@ g2_pprof_stamp(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b, unsigned w
                struct cs_async_op async)
 {
    const struct g2_pprof *prof = to_panvk_device(cmdbuf->vk.base.device)->g2_pprof;
-   if (!prof)
+   if (!prof || !panvk_g2_recording())
       return;
 
    struct cs_index addr = cs_scratch_reg64(b, CS_REG_SCRATCH_COUNT - 2);
@@ -778,7 +779,7 @@ g2_pprof_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader_variant
 {
    const struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
    struct g2_pprof *prof = dev->g2_pprof;
-   if (likely(!prof) || debug_get_option_g2_pass_prof() < 2)
+   if (likely(!prof) || !panvk_g2_recording() || debug_get_option_g2_pass_prof() < 2)
       return;
 
    const uint32_t i = (p_atomic_inc_return(&prof->next_draw) - 1) % PPROF_DRAWS;
@@ -792,6 +793,11 @@ g2_pprof_draw(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader_variant
    d->flags = vs->info.writes_global | (cmdbuf->state.gfx.fs.shader == NULL) << 1 |
               cmdbuf->state.g2_idvs_early << 2;
    d->draw = *draw;
+   if (panvk_g2_profile_pid)
+      panvk_g2_trace("draw slot=%u vs=%08x bytes=%u flags=%u indirect=%u count=%u instances=%u",
+                     d->slot, d->hash, d->bytes, d->flags, !!draw->indirect.buffer_dev_addr,
+                     draw->indirect.buffer_dev_addr ? draw->indirect.draw_count : draw->vertex.count,
+                     draw->indirect.buffer_dev_addr ? 0 : draw->instance.count);
 
    if (prof->draw_bo) {
       struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER);
@@ -815,6 +821,10 @@ g2_pprof_done(struct panvk_cmd_buffer *cmdbuf)
    struct g2_pprof *prof = to_panvk_device(cmdbuf->vk.base.device)->g2_pprof;
    if (!prof)
       return;
+   if (!panvk_g2_recording()) {
+      memset(&cmdbuf->state.g2_pprof, 0, sizeof(cmdbuf->state.g2_pprof));
+      return;
+   }
 
    const struct panvk_rendering_state *render = &cmdbuf->state.gfx.render;
    const struct pan_fb_layout *fb = &render->fb.layout;

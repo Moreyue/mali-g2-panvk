@@ -101,7 +101,7 @@ panvk_QueuePresentKHR(VkQueue _queue, const VkPresentInfoKHR *pPresentInfo)
 {
    const VkResult result = wsi_QueuePresentKHR(_queue, pPresentInfo);
 
-   __atomic_fetch_add(&panvk_g2_present_count, 1, __ATOMIC_RELAXED);
+   panvk_g2_present_tick();
    return result;
 }
 #endif

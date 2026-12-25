@@ -82,7 +82,7 @@ struct panvk_g2_cprof {
    uint32_t next, dumped;
    int64_t last_ns;
    struct {
-      uint32_t hash, size;
+      uint32_t id, hash, size;
       uint16_t local[3];
       bool indirect, precomp;
    } info[CPROF_SLOTS];
@@ -123,13 +123,15 @@ panvk_per_arch(g2_cprof_dump)(struct panvk_device *dev)
    const int64_t now = os_time_get_nano();
    const int64_t last = p ? p_atomic_read(&p->last_ns) : 0;
 
-   if (!p || now - last < 5000000000ll || p_atomic_cmpxchg(&p->last_ns, last, now) != last)
+   if (!p || !panvk_g2_dumping() ||
+       now - last < (panvk_g2_profile_pid ? 100000000ll : 5000000000ll) ||
+       p_atomic_cmpxchg(&p->last_ns, last, now) != last)
       return;
    /* The newest ones may not have run yet. */
    const uint32_t next = p_atomic_read(&p->next);
-   if (next < 2048)
+   if (panvk_g2_profile_pid ? next == p->dumped : next < 2048)
       return;
-   const uint32_t end = next - 1024;
+   const uint32_t end = panvk_g2_profile_pid ? next : next - 1024;
    const uint32_t begin = end - MIN2(end - MIN2(p->dumped, end), CPROF_SLOTS - 8192);
    const struct g2_cprof_gpu *gpu = p->bo->addr.host;
    char text[8192];
@@ -154,6 +156,10 @@ panvk_per_arch(g2_cprof_dump)(struct panvk_device *dev)
    panvk_g2_trace_block(text, length);
 }
 
+static void
+g2_trace_dep(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *shader,
+             const struct panvk_dispatch_info *info, uint32_t id);
+
 /* Before the dispatch, after its registers and its scoreboard slot are set. Returns the slot. */
 uint32_t
 panvk_per_arch(g2_cprof_begin)(struct panvk_cmd_buffer *cmdbuf,
@@ -161,10 +167,14 @@ panvk_per_arch(g2_cprof_begin)(struct panvk_cmd_buffer *cmdbuf,
 {
    struct panvk_g2_cprof *p = to_panvk_device(cmdbuf->vk.base.device)->g2_cprof;
 
-   if (likely(!p))
+   if (likely(!p) || !panvk_g2_recording())
       return 0;
 
-   const uint32_t s = (p_atomic_inc_return(&p->next) - 1) % CPROF_SLOTS;
+   const uint32_t id = p_atomic_inc_return(&p->next) - 1;
+   const uint32_t s = id % CPROF_SLOTS;
+   p->info[s].id = id;
+   if (panvk_g2_profile_pid)
+      panvk_g2_trace("dispatch_id %u precomp=%u", id, precomp);
    memset((struct g2_cprof_gpu *)p->bo->addr.host + s, 0, sizeof(struct g2_cprof_gpu));
    p->info[s].hash = cs->bin_ptr ? _mesa_hash_data(cs->bin_ptr, cs->bin_size) : 0;
    p->info[s].size = cs->bin_size;
@@ -758,6 +768,9 @@ panvk_per_arch(cmd_dispatch_shader)(
 
 #if PAN_ARCH == 15
    const uint32_t cprof = panvk_per_arch(g2_cprof_begin)(cmdbuf, cs, indirect, false);
+   if (cprof && panvk_per_arch(g2_vt_track)())
+      g2_trace_dep(cmdbuf, cmdbuf->state.compute.shader, info,
+                   to_panvk_device(cmdbuf->vk.base.device)->g2_cprof->info[cprof - 1].id);
 #endif
 
    panvk_cond_render(cmdbuf, b)
@@ -801,7 +814,7 @@ panvk_per_arch(cmd_dispatch_shader)(
  * 64 bytes, under the number its pprofcs line will have. For tools/analysis/cdep.py. */
 static void
 g2_trace_dep(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *shader,
-             const struct panvk_dispatch_info *info)
+             const struct panvk_dispatch_info *info, uint32_t id)
 {
    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
    const struct panvk_descriptor_state *ds = &cmdbuf->state.compute.desc_state;
@@ -811,7 +824,8 @@ g2_trace_dep(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *shader,
    int n = 0;
 
    /* A few frames in a row, now and then: the log is only so long. */
-   if (p_atomic_read(&dev->g2_cprof->next) % 8192 >= 1500)
+   if (!panvk_g2_recording() ||
+       (!panvk_g2_profile_pid && id % 8192 >= 1500))
       return;
 
    if (cmdbuf->state.g2_meta_compute) {
@@ -846,7 +860,7 @@ g2_trace_dep(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *shader,
          n += snprintf(text + n, sizeof(text) - n, "%" PRIx64 "/%" PRIx64 ",", r->r[k].lo >> 6,
                        DIV_ROUND_UP(r->r[k].hi, 64) - (r->r[k].lo >> 6));
    }
-   panvk_g2_trace("cdep %u g=%d%d%d%d %s", p_atomic_read(&dev->g2_cprof->next), m->valid,
+   panvk_g2_trace("cdep %u g=%d%d%d%d %s", id, m->valid,
                   m->unknown_r, m->unknown_w, m->global_r, text);
 }
 #endif
@@ -870,8 +884,6 @@ cmd_dispatch_record(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info 
    const bool g2_tracking = panvk_per_arch(g2_vt_track)();
    if (g2_tracking) {
       panvk_per_arch(g2_track_dispatch)(cmdbuf, cmdbuf->state.compute.shader);
-      if (panvk_g2_diagnostics && to_panvk_device(cmdbuf->vk.base.device)->g2_cprof)
-         g2_trace_dep(cmdbuf, cmdbuf->state.compute.shader, info);
       if (info->indirect.buffer_dev_addr)
          g2_ranges_add(&cmdbuf->state.g2_track.a[PANVK_SUBQUEUE_COMPUTE][1],
                        info->indirect.buffer_dev_addr, info->indirect.buffer_dev_addr + 12);

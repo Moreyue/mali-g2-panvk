@@ -20,6 +20,7 @@ enum panvk_g2_live_slot {
    /* PANVK_G2_VT_TRACK bit 14: 0 off, 1 only at barriers no other subqueue waits at for compute
     * work, 2 everywhere */
    PANVK_G2_LIVE_CC,
+   PANVK_G2_LIVE_PROFILE_PID,
    PANVK_G2_LIVE_COUNT = 64,
 };
 extern const volatile int32_t *panvk_g2_live_map;
@@ -315,6 +316,30 @@ unsigned panvk_g2_fsreq(void);
 extern unsigned panvk_g2_ubo_buffers[2];
 /* Images handed back to the window, counted for PANVK_KBASE_INFLIGHT_FRAMES. */
 extern unsigned panvk_g2_present_count;
+extern int32_t panvk_g2_profile_pid;
+void panvk_g2_trace(const char *format, ...);
+
+static inline bool
+panvk_g2_recording(void)
+{
+   return !panvk_g2_profile_pid ||
+          panvk_g2_live(PANVK_G2_LIVE_PROFILE_PID, 0) == panvk_g2_profile_pid;
+}
+
+static inline bool
+panvk_g2_dumping(void)
+{
+   return !panvk_g2_profile_pid ||
+          panvk_g2_live(PANVK_G2_LIVE_PROFILE_PID, 0) == -panvk_g2_profile_pid;
+}
+
+static inline void
+panvk_g2_present_tick(void)
+{
+   unsigned seq = __atomic_add_fetch(&panvk_g2_present_count, 1, __ATOMIC_RELAXED);
+   if (panvk_g2_profile_pid && panvk_g2_recording())
+      panvk_g2_trace("frame_boundary %u", seq);
+}
 
 static inline void
 panvk_g2_rec_stat(enum panvk_g2_rec_stat stat)
@@ -322,8 +347,6 @@ panvk_g2_rec_stat(enum panvk_g2_rec_stat stat)
    if (panvk_g2_diagnostics)
       __atomic_fetch_add(&panvk_g2_rec_stats[stat], 1, __ATOMIC_RELAXED);
 }
-
-void panvk_g2_trace(const char *format, ...);
 
 /* PANVK_G2_PASS_PROF: what the CPU did when, next to the GPU times of the passes (both clocks are
  * CLOCK_MONOTONIC). S = vkQueueSubmit (arg: us blocked by the in-flight limit), R = the driver's

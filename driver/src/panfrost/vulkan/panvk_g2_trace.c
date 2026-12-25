@@ -21,12 +21,14 @@
 static pthread_once_t trace_once = PTHREAD_ONCE_INIT;
 static int trace_fd = -1;
 static int trace_file_fd = -1;
+static size_t trace_file_limit = 8388608;
 /* Written by the lines of single events, and by everything else that is not a statistic: shaders
  * compiled while a game loads must not use up what there is for the events. */
 static atomic_size_t trace_file_bytes[2];
 static long long trace_start_s;
 static long long trace_after_s;
 bool panvk_g2_diagnostics;
+int32_t panvk_g2_profile_pid;
 const volatile int32_t *panvk_g2_live_map;
 
 void
@@ -35,6 +37,8 @@ panvk_g2_live_init(void)
    const char *path = debug_get_option("PANVK_G2_LIVE", NULL);
    int32_t unset[PANVK_G2_LIVE_COUNT];
 
+   if (panvk_g2_diagnostics && debug_get_bool_option("PANVK_G2_TRACE_WINDOW", false))
+      panvk_g2_profile_pid = getpid();
    if (!path || !path[0] || panvk_g2_live_map)
       return;
    const int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
@@ -72,12 +76,14 @@ init_trace(void)
    const char *path = debug_get_option(
       "PANVK_G2_TRACE_FILE",
       "/storage/emulated/0/Download/panvk-g2-driver-events.log");
+   if (panvk_g2_profile_pid)
+      trace_file_limit = 67108864;
    if (path[0])
       trace_file_fd = open(path, O_WRONLY | O_APPEND | O_CLOEXEC);
    if (trace_file_fd >= 0) {
       struct stat statbuf;
       if (fstat(trace_file_fd, &statbuf) || !S_ISREG(statbuf.st_mode) ||
-          statbuf.st_size >= 8388608) {
+          statbuf.st_size >= trace_file_limit) {
          close(trace_file_fd);
          trace_file_fd = -1;
       } else {
@@ -100,7 +106,11 @@ init_trace(void)
 void
 panvk_g2_trace(const char *format, ...)
 {
-   if (!panvk_g2_diagnostics)
+   /* The drain interval can last longer than the recording. Only its GPU
+    * headers belong in the trace, not another window of unprofiled events. */
+   if (!panvk_g2_diagnostics ||
+       (!panvk_g2_recording() &&
+        !(panvk_g2_dumping() && !strncmp(format, "pprof", 5))))
       return;
    int saved_errno = errno;
    pthread_once(&trace_once, init_trace);
@@ -132,7 +142,7 @@ panvk_g2_trace(const char *format, ...)
                         strncmp(format, "image ", 6) == 0;
    /* Writing thousands of lines a frame costs most of the frame rate: stop with the file full. */
    if (trace_fd < 0 && !is_stat &&
-       atomic_load_explicit(&trace_file_bytes[event], memory_order_relaxed) >= 8388608)
+       atomic_load_explicit(&trace_file_bytes[event], memory_order_relaxed) >= trace_file_limit)
       goto out;
    char message[1024];
    int prefix = snprintf(message, sizeof(message),
@@ -157,7 +167,7 @@ panvk_g2_trace(const char *format, ...)
              (const struct sockaddr *)&destination, sizeof(destination));
    if (trace_file_fd >= 0 &&
        (is_stat || atomic_fetch_add_explicit(&trace_file_bytes[event], length + 1,
-                                             memory_order_relaxed) < 8388608)) {
+                                             memory_order_relaxed) < trace_file_limit)) {
       const struct iovec lines[] = {
          {.iov_base = message, .iov_len = length},
          {.iov_base = "\n", .iov_len = 1},
@@ -172,7 +182,7 @@ void
 panvk_g2_trace_block(const char *text, unsigned long length)
 {
    pthread_once(&trace_once, init_trace);
-   if (trace_file_fd >= 0 && length)
+   if (trace_file_fd >= 0 && length && panvk_g2_dumping())
       (void)!write(trace_file_fd, text, length);
 }
 
@@ -188,7 +198,7 @@ static atomic_uint cpu_mark_next;
 void
 panvk_g2_cpu_mark(char kind, unsigned long long t0, unsigned long long t1, unsigned arg)
 {
-   if (!panvk_g2_cpu_marks)
+   if (!panvk_g2_cpu_marks || !panvk_g2_recording())
       return;
    const unsigned i = atomic_fetch_add_explicit(&cpu_mark_next, 1, memory_order_relaxed);
    __typeof__(cpu_marks[0]) *m = &cpu_marks[i % CPU_MARKS];

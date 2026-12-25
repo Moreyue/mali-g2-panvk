@@ -59,6 +59,41 @@ sh tools/wsl-build.sh <标签> --droiddeck
 - **单个计算着色器计时**：`sh tools/csbench-build.sh` 编出 `vulkan_csbench`，用 **Android 版**的库，锁 GPU 频率，和原厂或另一个开关比。要读上一次结果的着色器（前缀和、剔除、散布）用造的输入会跑死，不要放进去。
 - **原子和子组的正确性**：`tools/shaders/atomic_slots.comp` 加 `tools/analysis/atomic_slots.py`，`tools/shaders/subgroup.comp`，都用 `vulkan_csrun` 跑，和原厂比。
 
+### 同一场景保留连续帧
+
+先留一段无抓帧层的上屏间隔，记录驱动版本、开关、画质和视角。用下面的短窗口定位热点。需要离线查 Vulkan 调用、着色器或资源时，再给诊断会话加 GFXReconstruct。两种采集都增加开销，不能拿它们的帧率当性能成绩。保持系统调频，不运行调频脚本。
+
+1. **驱动窗口。** 在应用能写的目录准备一个新的空日志，指定 `PANVK_G2_TRACE_FILE` 和同目录的 `PANVK_G2_LIVE`（驱动可创建）。启动时设 `PANVK_G2_DIAGNOSTICS=1`、`PANVK_G2_PASS_PROF=2`、`PANVK_G2_TRACE_WINDOW=1`。要分析计算依赖需启用 `VT_TRACK` 的跟踪功能。确认 PID 对应实际加载该库的进程。示例中的路径用 Android 端看到的绝对路径。先把仓库内的 `tools/analysis/frame_capture.py` 原样放进 Resilio 的 `drv/`，工具会核对平板端脚本 SHA256。
+
+   ```sh
+   python tools/analysis/frame_capture.py take tools/work/snapshot --serial "$SERIAL" \
+       --pid "$GAME_PID" --live "$EXP/live" --trace "$EXP/events" --ms 480 \
+       --label "build,scene,options" --screenshot
+   # 需要原始数据时复用同一段，整包经 Resilio 返回
+   python tools/analysis/frame_capture.py report tools/work/snapshot --serial "$SERIAL" --archive
+   ```
+
+   [frame_capture.py](../analysis/frame_capture.py) 适用于本项目已具备切换 UID 能力的 adbd。只在应用 UID 下写槽 5、运行 `counter_timeline` 和 DroidDeck 的 glibc Python，采样后恢复原槽值。可选截图由 shell UID 在采样后写入 Resilio 的 `shots/`。文件走 Resilio，ADB 只发命令和读取元数据、摘要。平板解析时只依赖 Python 标准库，电脑保存 `meta.json` 和 `summary.json`。摘要包括各阶段时间中位数、计算着色器按区间平均的前八名、计数器总量和缺失检查。计数器总量覆盖整个采样窗口，不能直接除以完整区间数。
+
+   保留平板上的原始 trace 和 `meta.json` 所列的计数器文件。断线后用 `report` 重新解析同一段，工具按已记录的起止字节读取，允许日志继续增长。加 `--archive` 才将压缩包写入 `shots/`，取回后比对 `archive_sha256`。包内含逐帧的 `frames.json`、`events.log`、`counters.bin`、摘要和元数据。可用 `python tools/analysis/frame_capture.py read events.log` 离线查看。确认不再复用之后可清理对应的临时计数器和压缩包。
+
+   分组范围是相邻的主机 present，异步录制可能跨提交。只统计有两端边界的区间，先查摘要的 `missing_gpu`、`missing_deps`、`draw_mismatches` 和计数器丢样。时长按 GPU 时间戳频率换算，同组取区间并集。`compute_by_hash_ms` 是各着色器的独立跨度，彼此可重叠。解压原始文件可继续用 `cnttl.py`、`pprofcs.py` 等工具。单进程单设备一份日志，避免环形槽复用和多进程时间戳混淆。
+
+2. **Vulkan 连续帧。** 在有驱动 sysroot 的 WSL 中分别运行 `sh tools/gfxr/build.sh layer` 和 `sh tools/gfxr/build.sh host`。固定 [GFXReconstruct SDK 1.4.370.0](https://github.com/LunarG/gfxreconstruct/tree/vulkan-sdk-1.4.370.0)。将 `~/gfxr438/build/layer/` 中的 ARM64 glibc 层 `libVkLayer_gfxreconstruct.so` 和 `VkLayer_gfxreconstruct.json` 一起通过 Resilio 送到应用可读目录。以下变量只加到临时诊断环境，路径替换成进程可见的绝对路径。
+
+   ```ini
+   VK_ADD_LAYER_PATH=/path/to/gfxr
+   VK_LOADER_LAYERS_ENABLE=VK_LAYER_LUNARG_gfxreconstruct
+   GFXRECON_CAPTURE_PROCESS_NAME=<目标进程名>
+   GFXRECON_CAPTURE_FRAMES=1600-1602
+   GFXRECON_CAPTURE_FILE=/path/to/sample.gfxr
+   GFXRECON_CAPTURE_COMPRESSION_TYPE=LZ4
+   GFXRECON_MEMORY_TRACKING_MODE=unassisted
+   GFXRECON_LOG_FILE=/path/to/gfxr.log
+   ```
+
+   从 1 开始选取进入目标场景后的 2–3 帧。Wine 下核对进程的 argv[0]，本版按正斜杠取末段，再截到首个空格。先从进程映射确认抓帧层和驱动。不要让短窗口与初始快照写盘重叠。文件关闭后先执行 `python tools/analysis/gfxr_index.py sample.gfxr` 核对块边界、状态快照和各帧调用数，通常先在平板运行索引。需要完整参数时才通过 Resilio 传回原件并比对 SHA256。完整文件可用 `~/gfxr438/build-host/tools/info/gfxrecon-info` 和同目录树的 `convert/gfxrecon-convert --format jsonl` 解码。索引只读头部，不能证明资源正确或可以重放。检查抓帧层日志，尤其留意设备地址捕获与重放能力。结束后恢复启动环境。包含游戏资源的原始捕获、截图和私有配置只留本地，不入库。
+
 ## 伴侣 APP（G2 补帧）
 
 ```sh

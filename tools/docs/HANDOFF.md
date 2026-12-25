@@ -15,7 +15,7 @@ XRing O3 的 Mali-G2-Ultra-NX（Valhall v15）上的 PanVK。只改驱动；伴�
 | 持续优化性能，并覆盖大部分游戏（用户 2026-12-21） | 进行中，见第 2 节第 3 项 |
 | 《星之卡比》系统调频下稳定 60 fps，看帧间隔不看平均值（2026-12-22） | **达到**：10 分钟 60.02 帧/s，紧接着热透后 20 分钟 59.97 帧/s、迟到 0.2%、最低的一分钟 59.80（exp414，2.70 §56）。更热时如果 CPU 上限降到 1804 MHz，仍会是 58–59 |
 | TOTK 达到原厂的 150%–200%（2026-12-19） | 世界里早已超过；标题场景卡在应用给剧情定的 30 fps，用户决定保持。之后只和自己的上一版比（2026-12-20） |
-| DroidDeck 里 Tiny Glade Demo 60 fps，最好 120（2026-12-24） | **开场视角达到 60，要抬高 DDR 和 L3**：热机连续 9 分钟平均 60.1，板温 52 °C 以上 59.6（exp432a，2.72 §14）。镜头贴着草地的重视角原画质只有 45.6，`resolution_scale` 0.65 才守得住 60。真实 120 做不到：几乎没有像素时 CPU 每帧也要 13–14 ms、GPU 8.4 ms。平板上现在用补帧显示 120：DroidDeck 的 `DD-FG 2×`，加 [tg120.sh](../device/tg120.sh) `on`（0.6、关景深、限 60、抬频），重视角热透平均 119.6（2.72 §15）。`tg120.sh off` 还原用户的画质；补帧是全局的，会让 ICEY 从 120 掉到 113–116 |
+| DroidDeck 里 Tiny Glade Demo 默认画质、系统调频稳定 60 fps（2026-12-24） | **重视角未达到**。保守深度提前剔除有短测收益，仍需验证更多场景。游戏设置已还原，补帧关闭，不运行 root 调频脚本。已留存连续帧与计数器供离线分析（2.72 §17） |
 | LOR 1080p 120 fps | 测试条件下能到，约 40 s 后被小米过热限帧；没有收尾，见第 2 节第 1 项 |
 
 ### 平板上的驱动
@@ -88,12 +88,13 @@ exp414 的验收见 2.70 §56；以前各包的 md5 在 2.70 各节。
 4. 应用升级后重新确认内存导入仍然自动打开（日志里要有 `guest heap imported … 2144 MB`）。0.5.3-beta 上实测过，0.5.8-beta 只看过代码。
 5. **GPU 侧剩余差距**：同频下每三角形多 3.5%–4.5%（2.69 §132），主要在 tiler 迭代器和队列串行化，现在不影响实际帧率。已估价、不做的见第 4 节；逐项计数器对照见存档的交接和 2.69 §68、§74、§85。
 6. 原厂 shader 二进制在 `tools/work/vsnap290`（本地、不进 git），用 `vshader.py` 看；小用例用 `BUFBENCH_DUMP` 加 `mbs.py` 直接对比。
-7. **DroidDeck（2.72 §7–§15）**：平板上的显示驱动和运行时驱动都是 `panvk-mali-g2-droiddeck-exp432a-35b5e3d-912f0340.zip`（同步文件夹的 `drv/`，取代 exp416–exp423f），桥和 Venus 关着。步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。
+7. **DroidDeck（2.72 §7–§17）**：平板上的显示驱动和运行时驱动都是 `panvk-mali-g2-droiddeck-exp432a-35b5e3d-912f0340.zip`（同步文件夹的 `drv/`，取代 exp416–exp423f），桥和 Venus 关着。步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。
    - `droiddeck-env` 常驻五行，备份在平板 `/data/local/tmp/mali-g2/env8`：四行让 Steam overlay 透明，**exp419 或更早的包不能配它**，会把整机内存占满；`DD_HANDOFF=` 没有就两秒退出，原因没查。
-   - **要抬 DDR 和 L3 的频率才有 60 帧**：会话启动后 root 跑 [memclk.sh](../device/memclk.sh)（不带参数就是验证过的 9600 / 2140 MHz），会话结束会自己还原。没有做成开机服务，耗电没有量。
+   - 已将 `droiddeck-env` 恢复为 `env8`，游戏的 `settings.ron` 与原始备份一致。临时诊断驱动、GFXReconstruct 层和采集开关均未常驻。
    - 只在 Linux 版默认打开的改动（GPU 组低一级优先级、录制线程门槛、间接绘制的 push uniform、按延迟重排、小 fill 等）见 [KNOBS.md](KNOBS.md)。
-   - exp432a 上看过 Tiny Glade Demo（Vulkan，热机 60 帧）和 ICEY 标题画面（D3D11，120 帧），都正常；用到几何、细分或 DX12 的游戏还没有。Bright Memory 不支持光线追踪就拒绝运行，不能拿来测。
-   - **下一步**：找一个不要求光线追踪的 DX12 游戏，和一个用到几何或细分着色器的 3D 游戏；出问题先用 `PANVK_G2_XFB=0`、`PANVK_G2_TESS=0`、`PANVK_G2_GS=0` 逐个对照，并先看 `graphics-report.txt` 确认没有走桥。想再快：计算不等无关的片元作业，上限约 1.6 ms，要逐个资源跟踪。
+   - exp432a 验证过 Tiny Glade Demo（Vulkan，开场 60 fps 依赖抬频）和 ICEY 标题画面（D3D11，120 fps）。几何、细分和 DX12 游戏尚待验证。Bright Memory 要求光线追踪，无法用于这项测试。
+   - **下一步**先用已采集的驱动事件、硬件计数器和 Vulkan 调用分析重负载下的片元及计算开销，再用同一视角短测通用改动。完整捕获有额外开销，帧率对照时不加载捕获层。缓冲区设备地址重放仍待验证。采集流程见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md)。
+   - 找一个不要求光线追踪的 DX12 游戏和一个用到几何或细分着色器的 3D 游戏。先看 `graphics-report.txt` 确认没有走桥，出问题用 `PANVK_G2_XFB=0`、`PANVK_G2_TESS=0`、`PANVK_G2_GS=0` 逐个对照。
    - 线框、多 viewport、裁剪距离仍由 DroidDeck 的兼容层顶替。光线追踪没有。
 
 ## 3. 工作约束（用户明确要求）
