@@ -1,10 +1,11 @@
-"""Compare indirect tasks (6), empty draws (7) or early varying shading (8) against presents.
+"""Measure a fixed setting, indirect tasks (6), empty draws (7) or early varying shading (8).
 
-Run sample as the app and record overlapping --latency dumps as shell, in parallel.
+Run steady or sample as the app and record overlapping --latency dumps as shell, in parallel.
 Read either on device or after sync. Only Python's standard library is needed.
 """
 import argparse
 from collections import Counter
+from contextlib import ExitStack
 import json
 import math
 import mmap
@@ -18,12 +19,14 @@ import time
 
 RECORD = struct.Struct("<514Q")
 ORDER = (0, 1, 1, 0, 1, 0, 0, 1)
+STEADY = (None,) * len(ORDER)
 # Mali G2.xml block indices plus two timestamps. Per-core events are summed
 # over all cores and can overlap. They are not elapsed GPU cycles.
 COUNTERS = {
     "gpu_per_frame": 6, "compute_per_frame": 34, "fragment_per_frame": 50,
     "compute_jobs_per_present": 35, "fragment_jobs_per_present": 51,
     "tiler_jobs_per_present": 67, "tiler_active_per_present": 134,
+    "triangles_per_present": 136, "visible_primitives_per_present": 141,
     "position_warps_per_frame": 151, "varying_warps_per_frame": 166,
     "position_wait_per_frame": 194, "visible_dvs_per_frame": 201,
     "dvs_warps_per_frame": 492, "icache_starved_per_frame": 418,
@@ -51,32 +54,62 @@ def check_mapping(pid, live):
     raise ValueError("Game is not using this live file")
 
 
+def process_start(pid):
+    # The comm field can contain spaces and ')' characters. State and starttime
+    # are fields 3 and 22, counting from the beginning of /proc/PID/stat.
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text(errors="replace").rsplit(")", 1)[1].split()
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"Game process {pid} exited") from exc
+    if fields[0] in ("Z", "X", "x"):
+        raise RuntimeError(f"Game process {pid} exited")
+    return int(fields[19])
+
+
 def sample(folder, live, pid, sampler, slot=6):
-    offset = slot * 4
-    check_mapping(pid, live)
+    order = STEADY if slot is None else ORDER
     windows = []
-    with live.open("r+b") as f, mmap.mmap(f.fileno(), 256) as data, \
-            (folder / "perf.bin").open("xb") as out, (folder / "perf.log").open("x") as log:
-        original, = struct.unpack_from("<i", data, offset)
+    with ExitStack() as stack:
+        if slot is None:
+            started = process_start(pid)
+        else:
+            check_mapping(pid, live)
+            offset = slot * 4
+            f = stack.enter_context(live.open("r+b"))
+            data = stack.enter_context(mmap.mmap(f.fileno(), 256))
+            original, = struct.unpack_from("<i", data, offset)
+        out = stack.enter_context((folder / "perf.bin").open("xb"))
+        log = stack.enter_context((folder / "perf.log").open("x"))
         proc = subprocess.Popen([sampler, "5000", "21500"], stdout=out, stderr=log)
         try:
-            for mode in ORDER:
-                struct.pack_into("<i", data, offset, mode)
+            for mode in order:
+                if slot is not None:
+                    struct.pack_into("<i", data, offset, mode)
                 time.sleep(0.45)
                 start = mark()
                 time.sleep(2)
                 end = mark()
-                if proc.poll() is not None or struct.unpack_from("<i", data, offset)[0] != mode:
-                    raise RuntimeError("Counter stopped or live slot changed")
+                if proc.poll() is not None:
+                    raise RuntimeError("Counter stopped")
+                if slot is None:
+                    if process_start(pid) != started:
+                        raise RuntimeError("Game process changed")
+                elif struct.unpack_from("<i", data, offset)[0] != mode:
+                    raise RuntimeError("Live slot changed")
                 windows.append([mode, start, end])
         finally:
-            struct.pack_into("<i", data, offset, original)
-            if len(windows) != len(ORDER) and proc.poll() is None:
+            if slot is not None:
+                struct.pack_into("<i", data, offset, original)
+            if len(windows) != len(order) and proc.poll() is None:
                 proc.terminate()
             status = proc.wait()
         if status:
             raise RuntimeError(f"counter_timeline exited with {status}")
-    check_mapping(pid, live)
+    if slot is None:
+        if process_start(pid) != started:
+            raise RuntimeError("Game process changed")
+    else:
+        check_mapping(pid, live)
     (folder / "slot.json").write_text(json.dumps(slot))
     (folder / "windows.json").write_text(json.dumps(windows))
 
@@ -122,8 +155,11 @@ def summarize(folder, *, fixed_view=False, target_fps=None):
         periods = {}
     times = presents(folder / "win", periods=periods)
     windows = json.loads((folder / "windows.json").read_text())
-    if tuple(w[0] for w in windows) != ORDER:
-        raise ValueError("Incomplete A/B sequence")
+    slot_file = folder / "slot.json"
+    slot = json.loads(slot_file.read_text()) if slot_file.exists() else 6
+    order = STEADY if slot is None else ORDER
+    if tuple(w[0] for w in windows) != order:
+        raise ValueError("Incomplete steady sequence" if slot is None else "Incomplete A/B sequence")
     # Midpoint in twice raw ns. Keep only the counters we will sum.
     counts = [(v[0]+v[1], *(v[i] for i in COUNTERS.values())) for v in
               RECORD.iter_unpack((folder / "perf.bin").read_bytes())]
@@ -161,10 +197,8 @@ def summarize(folder, *, fixed_view=False, target_fps=None):
                 raise ValueError(f"Unstable fixed view: {key} differs by more than 20%")
     keys = ("fps", "p95_ms", "over20_pct", *COUNTERS)
     medians = [{k: statistics.median(r[k] for r in runs if r["mode"] == m) for k in keys}
-               for m in (0, 1)]
-    slot = folder / "slot.json"
-    result = dict(medians=medians, runs=runs, samples=len(counts),
-                  slot=json.loads(slot.read_text()) if slot.exists() else 6)
+               for m in dict.fromkeys(order)]
+    result = dict(medians=medians, runs=runs, samples=len(counts), slot=slot)
     if periods is not None:
         # SurfaceFlinger reports whole nanoseconds, e.g. 16666667 for 60 Hz.
         limit = 1e9 / target_fps + 0.5
@@ -184,6 +218,10 @@ if __name__ == "__main__":
     record.add_argument("sampler", type=Path)
     record.add_argument("--slot", type=int, choices=(6, 7, 8), default=6,
                         help="slot 8 requires PANVK_G2_IDVS_EARLY=0 before startup")
+    steady = sub.add_parser("steady", help="record eight windows without changing any live setting")
+    steady.add_argument("folder", type=Path)
+    steady.add_argument("pid", type=int)
+    steady.add_argument("sampler", type=Path)
     read = sub.add_parser("read")
     read.add_argument("folder", type=Path)
     read.add_argument("--fixed-view", action="store_true",
@@ -194,6 +232,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.op == "sample":
         sample(args.folder, args.live, args.pid, args.sampler.resolve(), args.slot)
+    elif args.op == "steady":
+        sample(args.folder, None, args.pid, args.sampler.resolve(), None)
     else:
         result = summarize(args.folder, fixed_view=args.fixed_view, target_fps=args.target_fps)
         print(json.dumps(result, indent=2))

@@ -106,14 +106,77 @@ class LiveFramesTest(unittest.TestCase):
         path = self.d / "perf.bin"
         rows = [list(row) for row in live.RECORD.iter_unpack(path.read_bytes())]
         for row in rows:
+            row[136], row[141] = 301, 99
             row[151], row[166], row[194], row[201], row[492] = 50, 2, 12, 70, 31
         path.write_bytes(b"".join(live.RECORD.pack(*row) for row in rows))
         m = live.summarize(self.d)["medians"][0]
+        self.assertEqual(m["triangles_per_present"], 301)
+        self.assertEqual(m["visible_primitives_per_present"], 99)
         self.assertEqual(m["position_warps_per_frame"], 50)
         self.assertEqual(m["varying_warps_per_frame"], 2)
         self.assertEqual(m["position_wait_per_frame"], 12)
         self.assertEqual(m["visible_dvs_per_frame"], 70)
         self.assertEqual(m["dvs_warps_per_frame"], 31)
+
+    def test_steady_records_one_group_without_a_live_file(self):
+        out = self.d / "steady"
+        out.mkdir()
+        windows = json.loads((self.d / "windows.json").read_text())
+        marks = [t for _, a, b in windows for t in (a, b)]
+        with patch.object(live, "process_start", return_value=7123), \
+                patch.object(live, "mark", side_effect=marks), patch.object(live.time, "sleep"), \
+                patch.object(live.subprocess, "Popen") as proc:
+            proc.return_value.poll.return_value = None
+            proc.return_value.wait.return_value = 0
+            live.sample(out, None, 77, "counter_timeline", None)
+        (self.d / "win").rename(out / "win")
+        perf = (self.d / "perf.bin").read_bytes()
+        rows = [list(row) for row in live.RECORD.iter_unpack(perf)]
+        for i, row in enumerate(rows):
+            row[136] = i // 10
+        (out / "perf.bin").write_bytes(b"".join(live.RECORD.pack(*row) for row in rows))
+        (out / "perf.log").write_text((self.d / "perf.log").read_text())
+        cmd = [sys.executable, "-B", live.__file__, "read", out, "--fixed-view", "--target-fps", "60"]
+        result = json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True).stdout)
+        self.assertIsNone(result["slot"])
+        self.assertEqual([r["mode"] for r in result["runs"]], [None] * 8)
+        self.assertEqual(len(result["medians"]), 1)
+        self.assertEqual(result["medians"][0]["triangles_per_present"], 3.5)
+        self.assertEqual(result["refresh"]["below_target"], [])
+
+    def test_steady_rejects_partial_or_mixed_windows(self):
+        (self.d / "slot.json").write_text("null")
+        path = self.d / "windows.json"
+        windows = json.loads(path.read_text())
+        with self.assertRaisesRegex(ValueError, "steady"):
+            live.summarize(self.d)
+        path.write_text(json.dumps([[None, a, b] for _, a, b in windows[:-1]]))
+        with self.assertRaisesRegex(ValueError, "steady"):
+            live.summarize(self.d)
+
+    def test_steady_checks_process_identity_and_stops_sampler(self):
+        for name, last in (("reused", 777), ("gone", RuntimeError("Game process exited"))):
+            with self.subTest(name=name):
+                out = self.d / name
+                out.mkdir()
+                with patch.object(live, "process_start", side_effect=[123, 123, last]), \
+                        patch.object(live, "mark"), patch.object(live.time, "sleep"), \
+                        patch.object(live.subprocess, "Popen") as proc:
+                    proc.return_value.poll.return_value = None
+                    with self.assertRaisesRegex(RuntimeError, "Game process"):
+                        live.sample(out, None, 77, "counter_timeline", None)
+                    proc.return_value.terminate.assert_called_once()
+                    proc.return_value.wait.assert_called_once()
+                self.assertFalse((out / "windows.json").exists())
+
+    def test_process_stat_handles_parentheses_and_zombies(self):
+        stat = "77 (some ) process) S " + "5 " * 18 + "12345 9 10"
+        with patch.object(Path, "read_text", side_effect=[stat, stat.replace(") S ", ") Z "), FileNotFoundError()]):
+            self.assertEqual(live.process_start(77), 12345)
+            with self.assertRaisesRegex(RuntimeError, "exited"):
+                live.process_start(77)
+            with self.assertRaisesRegex(RuntimeError, "exited"):
+                live.process_start(77)
 
     def test_live_slot_isolated_and_restored(self):
         for index in (7, 8):
