@@ -4,6 +4,8 @@
  *
  * usage: vulkan_vinput <driver.so> [programs=200] [seed=1] [draws=400]
  * VINPUT_COUNT=1: the indirect draws take their number from a buffer, with a maxDrawCount up to 300 above it.
+ * VINPUT_REBIND_STRIDES=1: repeat the same dynamic vertex buffer bindings before each draw.
+ * This keeps the random program and CPU reference identical when testing stride state reuse.
  * One pixel (R32_UINT, 512x512) per vertex and instance. The CPU works out what each one has to be.
  * Prints the first wrong pixels of a program and VINPUT_RESULT programs=<n> bad=<n>.
  */
@@ -173,6 +175,7 @@ int main(int argc, char **argv)
    if (divisors) exts[ne++] = VK_KHR_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME;
    if (dynamic_input) exts[ne++] = VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME;
    const bool counted = multi && getenv("VINPUT_COUNT");
+   const bool rebind_strides = getenv("VINPUT_REBIND_STRIDES") != NULL;
    VkPhysicalDeviceVulkan12Features want12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .drawIndirectCount = counted};
    VkPhysicalDeviceVulkan13Features want13 = {.pNext = &want12, .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .dynamicRendering = VK_TRUE};
    divf.pNext = &want13;
@@ -379,6 +382,9 @@ int main(int argc, char **argv)
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &ds, 1, &dyn_at);
             ds_bound = true;
          }
+         /* o64 and s64 mirror all bindings, even after a partial update. */
+         if (stride_dyn && rebind_strides)
+            vkCmdBindVertexBuffers2(cmd, 0, VBS, vbs, o64, NULL, s64);
          push[0] = d * 128;
          vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, 4, push);
          if (d == 0 || rnd(3) == 0) {
