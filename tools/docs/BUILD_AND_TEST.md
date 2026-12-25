@@ -452,6 +452,19 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
 ```
 
+**共享数组转置（2.72 §70）。** 上面的主机检查含 [8 个 NIR 正反例](../analysis/check_wls_transpose.c)。另用 [wls_transpose.comp](../fixtures/wls_transpose.comp) 交叉测试 `LENGTH` 3/9 和 `CROSS_LANE` 0/1。每个模块分别以 `PAN_G2_BDA_PUSH` 5/69 运行，逐字节比较完整输出和 llvmpipe 参考。只有 `CROSS_LANE=0` 允许转置。下例为 9 个元素的私有行。
+
+```sh
+glslangValidator -V -DLENGTH=9 -DCROSS_LANE=0 tools/fixtures/wls_transpose.comp -o wls.spv
+spirv-val wls.spv
+python3 -c 'from pathlib import Path; Path("zero.bin").write_bytes(bytes(32*24*16))'
+for mode in 5 69; do
+  PAN_G2_BDA_PUSH="$mode" FSRUN_OUTPUT=s0b0 FSRUN_SSBO_s0b0=zero.bin \
+    FSRUN_DUMP="wls-$mode.bin" vulkan_fsrun "$DRIVER" wls.spv 32 24 3
+done
+cmp wls-5.bin wls-69.bin
+```
+
 **间接派发与工作组共享内存（2.72 §65）。** 在仓库根目录编译 [indirect_wls.comp](../fixtures/indirect_wls.comp)，下例为 4 行、72 字。其余 `ROWS/WORDS` 组合为 6/72、8/72、12/72、4/40、8/40、8/8。输出宽 1024、高为 `32 × ROWS`。用不同的 `FSRUN_DUMP` 文件比较 `PANVK_G2_INDIRECT_REG_TASK` 0/1，另去掉 `FSRUN_INDIRECT` 核对直接派发。
 
 ```sh
