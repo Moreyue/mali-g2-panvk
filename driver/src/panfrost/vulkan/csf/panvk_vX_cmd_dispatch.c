@@ -569,6 +569,7 @@ alloc_wls(struct panvk_cmd_buffer *cmdbuf, uint32_t size)
 
 #if PAN_ARCH == 15
 DEBUG_GET_ONCE_BOOL_OPTION(g2_wls_pad, "PANVK_G2_WLS_PAD", !DETECT_OS_ANDROID)
+DEBUG_GET_ONCE_NUM_OPTION(g2_dispatch_pack, "PANVK_G2_DISPATCH_PACK", 0)
 #endif
 
 /* The size of the shared memory of one workgroup. The instances lie back to back, so a shader that
@@ -594,6 +595,13 @@ panvk_per_arch(cmd_dispatch_prepare_tls)(
 {
    struct panvk_physical_device *phys_dev =
       to_panvk_physical_device(cmdbuf->vk.base.device->physical);
+
+#if PAN_ARCH == 15
+   const bool empty = !cs->info.tls_size && !cs->info.wls_size &&
+                      (debug_get_option_g2_dispatch_pack() & 2);
+   if (empty && cmdbuf->state.tls.empty_compute_tsd)
+      return cmdbuf->state.tls.empty_compute_tsd;
+#endif
 
    struct pan_ptr tsd = panvk_cmd_alloc_desc(cmdbuf, LOCAL_STORAGE);
    if (!tsd.gpu)
@@ -636,8 +644,44 @@ panvk_per_arch(cmd_dispatch_prepare_tls)(
    }
 
    GENX(pan_emit_tls)(&tlsinfo, tsd.cpu);
+#if PAN_ARCH == 15
+   if (empty)
+      cmdbuf->state.tls.empty_compute_tsd = tsd.gpu;
+#endif
 
    return tsd.gpu;
+}
+
+void
+panvk_per_arch(cmd_emit_compute_grid)(struct cs_builder *b,
+                                     const struct pan_compute_dim *dim)
+{
+#if PAN_ARCH == 15
+   if (debug_get_option_g2_dispatch_pack() & 1) {
+      static_assert(MALI_COMPUTE_SR_JOB_OFFSET_Y == MALI_COMPUTE_SR_JOB_OFFSET_X + 1, "grid register pair");
+      static_assert(MALI_COMPUTE_SR_JOB_SIZE_X == MALI_COMPUTE_SR_JOB_OFFSET_Z + 1, "grid register pair");
+      static_assert(MALI_COMPUTE_SR_JOB_SIZE_Z == MALI_COMPUTE_SR_JOB_SIZE_Y + 1, "grid register pair");
+      cs_move64_to(b, cs_sr_reg64(b, COMPUTE, JOB_OFFSET_X), 0);
+      if (dim) {
+         cs_move64_to(b, cs_sr_reg64(b, COMPUTE, JOB_OFFSET_Z),
+                      (uint64_t)dim->x << 32);
+         cs_move64_to(b, cs_sr_reg64(b, COMPUTE, JOB_SIZE_Y),
+                      ((uint64_t)dim->z << 32) | dim->y);
+      } else {
+         cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_OFFSET_Z), 0);
+      }
+      return;
+   }
+#endif
+
+   cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_OFFSET_X), 0);
+   cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_OFFSET_Y), 0);
+   cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_OFFSET_Z), 0);
+   if (dim) {
+      cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_X), dim->x);
+      cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_Y), dim->y);
+      cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_Z), dim->z);
+   }
 }
 
 void
@@ -714,9 +758,7 @@ panvk_per_arch(cmd_dispatch_shader)(
        * Because job offset doesn't apply to wg_id on Mali, we set this to 0.
        * XXX: We could teach nir_lower_system_values how to handle Mali weird
        * case. */
-      cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_OFFSET_X), 0);
-      cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_OFFSET_Y), 0);
-      cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_OFFSET_Z), 0);
+      panvk_per_arch(cmd_emit_compute_grid)(b, indirect ? NULL : &dim);
 
       if (indirect) {
          /* Load parameters from indirect buffer and update workgroup count
@@ -749,13 +791,6 @@ panvk_per_arch(cmd_dispatch_shader)(
          }
 
          cs_flush_stores(b);
-      } else {
-         cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_X),
-                      info->direct.wg_count.x);
-         cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_Y),
-                      info->direct.wg_count.y);
-         cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_Z),
-                      info->direct.wg_count.z);
       }
    }
 

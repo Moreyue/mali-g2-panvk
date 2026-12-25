@@ -108,17 +108,8 @@ panvk_per_arch(dispatch_precomp)(struct panvk_precomp_ctx *ctx,
       }
       cs_move32_to(b, cs_sr_reg32(b, COMPUTE, WG_SIZE), wg_size.opaque[0]);
 
-      /* Job offset */
-      cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_OFFSET_X), 0);
-      cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_OFFSET_Y), 0);
-      cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_OFFSET_Z), 0);
-
-      /* Job size */
-      if (!grid.csf.dynamic_count) {
-         cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_X), grid.count[0]);
-         cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_Y), grid.count[1]);
-         cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_Z), grid.count[2]);
-      } else {
+      panvk_per_arch(cmd_emit_compute_grid)(b, grid.csf.dynamic_count ? NULL : &dim);
+      if (grid.csf.dynamic_count) {
          /* If job size is dynamic, JOB_SIZE_* were already filled by the
           * caller. Patch the num_workgroups sysvals with the dynamic values
           * if the kernel reads them. Precompiled kernels read them from

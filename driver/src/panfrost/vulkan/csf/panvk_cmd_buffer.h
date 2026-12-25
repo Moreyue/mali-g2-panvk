@@ -554,6 +554,7 @@ panvk_cs_reg_whitelist(cmdbuf_regs, {PANVK_CS_REG_RUN_IDVS_SR_START,
 
 struct panvk_tls_state {
    struct pan_ptr desc;
+   uint64_t empty_compute_tsd;
    struct pan_tls_info info;
    unsigned max_wg_count;
 };
@@ -1504,6 +1505,9 @@ panvk_per_arch(calculate_task_axis_and_increment)(
    assert(*task_axis <= MALI_TASK_AXIS_Z);
    assert(*task_increment > 0);
 }
+
+void panvk_per_arch(cmd_emit_compute_grid)(struct cs_builder *b,
+                                          const struct pan_compute_dim *dim);
 
 void panvk_per_arch(cmd_dispatch_shader)(
    struct panvk_cmd_buffer *cmdbuf,
