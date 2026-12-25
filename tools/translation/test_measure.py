@@ -26,6 +26,12 @@ class MeasureTests(unittest.TestCase):
         tile = header.replace("warmup=3", "warmup=3 shared=1")
         shared = events.replace("wls=0", "wls=2304")
         record.summarize(tile, shared, "d3d12", "chain", True)
+        large = tile.replace("groups=1 ", "groups=256 ")
+        trace256 = shared.replace("dispatch 1x1x1", "dispatch 256x1x1")
+        record.summarize(large, trace256, "d3d12", "chain", True, 256)
+        for log, trace in ((large, shared), (tile, trace256)):
+            with self.assertRaises(ValueError):
+                record.summarize(log, trace, "d3d12", "chain", True, 256)
         for log, trace, flag in ((tile, events, True), (header, shared, False),
                                  (header, shared, True)):
             with self.assertRaises(ValueError):

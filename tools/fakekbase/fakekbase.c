@@ -331,7 +331,8 @@ gpuprops(uint8_t *buf)
 {
    unsigned n = 0;
    n = prop(buf, n, 55, 0x0f080600f0000103ull); /* GPU_ID */
-   n = prop(buf, n, 25, 0xffff);                /* SHADER_PRESENT: MC16 */
+   /* Both MC16, but the sparse ID range changes the size of TLS and WLS. */
+   n = prop(buf, n, 25, getenv("FAKEKBASE_XRING_MASK") ? 0x4770777 : 0xffff);
    n = prop(buf, n, 9, 0xc3ffff9e);             /* TEXTURE_FEATURES_0 */
    n = prop(buf, n, 32, 0x2830);                /* MMU_FEATURES */
    n = prop(buf, n, 51, 0x809);                 /* TILER_FEATURES */
@@ -393,6 +394,8 @@ mali_ioctl(unsigned long op, void *arg)
       break;
    case 5: { /* MEM_ALLOC */
       const uint64_t size = a[0] * 4096, flags = a[3];
+      LOG("MEM_ALLOC bytes=%llu flags=%#llx", (unsigned long long)size,
+          (unsigned long long)flags);
       uint64_t *next = flags & 0x10 ? &next_exec : &next_cookie;
       a[0] = flags;
       a[1] = *next;
