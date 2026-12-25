@@ -462,3 +462,9 @@ Policy marker: biblioklept
    - quick440b 的 `vulkan_zs` 在 `PANVK_G2_ZS_EXP` 0/1 下各跑 1728 例，`failed=0 bad=0 skipped=0`。用 compute464b 的 `vulkan_csrun`（SHA256 前缀 `9b32f85a`）跑 quick440b 的 13 个 SPIR-V，设 `CSRUN_ROBUST=1`、参数 `8 65536 3`，`PAN_G2_SPILL` 1/3 均与 `host.log` 一致。旧执行器两档结果彼此一致，但绑定 0 的哈希为 `1dd54ecf`，与参考的 `1e2dfd0d` 不同，不能直接比。
    - quick443 设 `FSRUN_TEX_FORMAT_b4=97`、64×64，`PAN_G2_ISEL` 3899647/37454079 的 BASE、RED、BARRIER、MASK 输出均与原厂 Mali 逐字节一致。RED、MASK 的哈希与 llvmpipe 不同。
    - quick444 的 `wait_alu` 在 ISEL 3899647/71008511 下均与主机参考一致。quick445 五种尺寸均通过。quick446 保持默认顶点绑定，两档均为 `programs=4 bad=0`，dual、shadow 像素输出在两档间逐字节相同。
+
+54. **在计算着色器等待前发出独立纹理和 UBO 读取（exp465a，2026-12-25）**。提交 `15e2811` 为 v15 增加 `PAN_G2_ISEL` 位 29，包含位 26 功能，默认关闭。主机 13 组 BIR 调度检查通过。
+   - ARM64 QEMU 下启用 robust，Linux 默认编译 157 个输入与 exp464a 一致。位 26 单开 → 叠加位 29 改变 25 个，消息顺序、TLS、寄存器和溢出不变，FLOW/SPILL 检查通过。按机器码顺序配对同槽最近消息与等待，遇分支重置。791 对 TEX 中立即等待 196 → 174，距离 ≤2 条的 546 → 490，其中 `_gi_eval_screen_radiance` 减少 20 对。仅计静态距离。
+   - 平板 UID 10328 用 [quick465](BUILD_AND_TEST.md#计算派发网格和存储描述符) 测默认、位 26、位 26 加 29，着色器哈希依次为 `4ac219ac`、`cc55460d`、`1f391a70`。三档输出逐字节一致。与原厂 Mali 相比，128²、512² 分别有 2/65536、70/1048576 个半精度分量相差 1 ULP。改用 `precise vec4 sum` 后两个尺寸与原厂逐字节相同，但未触发优化。
+   - 512² 另按上述三档编号 0/1/2，以 `012210120021` 顺序各跑 4 个进程，每进程 353 次。提交加等待先在进程内取中位数，再按档取中位数，得到 981.5/766.5/831 µs。全 GPU 每 2.5 ms 采样，共 4401 条、零丢失。进程区间 `GPU_ACTIVE` 总量除以 353，再按档取中位数，约为 0.378/0.394/0.382 百万。初始化和系统调频等因素影响结果，未证实提速。
+   - Resilio 的 `drv/panvk-mali-g2-droiddeck-exp465a-67a8d1a-ebefd364.zip`、`drv/quick465.zip` 的 SHA256 分别为 `71bf8d3490b487aca432fdd4d8be6e237c00a6f19de622317183a5ca98b8f221`、`8075ed7f6632569f588bfb513f92b97c30edf30eef64c1ab03f1f2a2bc255517`。常驻库未改。
