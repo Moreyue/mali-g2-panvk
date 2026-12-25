@@ -5654,24 +5654,30 @@ bi_compile_variant_nir(nir_shader *nir,
       }
 
       uint32_t const_amount = _mesa_hash_table_u64_num_entries(const_hist);
-      uint32_t *sorted = rzalloc_array(ctx, uint32_t, const_amount);
-
-      uint32_t idx = 0;
-      hash_table_u64_foreach(const_hist, entry)
-      {
-         sorted[idx++] = (uintptr_t)entry.data;
-      }
-
-      util_qsort_r(sorted, const_amount, sizeof(uint32_t),
-                   ctx->arch >= 15 && (pan_g2_isel() & 2048) ? compare_u32_desc : compare_u32,
-                   NULL);
       uint32_t max_amount =
          ctx->inputs->fau.promote_immediates
             ? MIN2(const_amount, pan_fau_available(ctx->info.fau))
             : 0;
-      uint32_t min_count_for_fau =
-         max_amount > 0 ? sorted[max_amount - 1] : UINT32_MAX;
-      ralloc_free(sorted);
+      const bool by_frequency =
+         (ctx->arch >= 15 && (pan_g2_isel() & BITFIELD_BIT(11))) ||
+         (ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE &&
+          (pan_g2_bda_push() & BITFIELD_BIT(7)));
+      uint32_t min_count_for_fau = UINT32_MAX;
+      if (by_frequency && max_amount && max_amount == const_amount) {
+         min_count_for_fau = 1;
+      } else if (max_amount) {
+         uint32_t *sorted = ralloc_array(ctx, uint32_t, const_amount);
+         uint32_t idx = 0;
+         hash_table_u64_foreach(const_hist, entry)
+         {
+            sorted[idx++] = (uintptr_t)entry.data;
+         }
+
+         util_qsort_r(sorted, const_amount, sizeof(uint32_t),
+                      by_frequency ? compare_u32_desc : compare_u32, NULL);
+         min_count_for_fau = sorted[max_amount - 1];
+         ralloc_free(sorted);
+      }
 
       /* FAU words left once every constant counted above has its own word.
        * Pairing constants into shared 64-bit slots may only use these, so it
