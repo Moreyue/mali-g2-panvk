@@ -75,6 +75,15 @@ ARM64 路径用原生 Vulkan 对照直接链接 vkd3d-proton 的 DX12。`tablet.
 
 每个进程先预热 3 批，默认再测 31 批。两种 API 都在命令缓冲内安排 GPU 时间戳读回。摘要以微秒/批给出录制、提交、等待、GPU 和整批墙钟的中位数与 P95。`process_mean` 为进程内各线程每批平均 CPU 核时，不含独立服务进程。CPU 核时、GPU 时间和墙钟有重叠，不能相加。用 `uav_minus_vk_median_us` 比较屏障范围，用 `dx_minus_uav_median_us` 比较 DX12 和宽 Vulkan。两条 API 路径及驱动都会影响差值，无法单独归因于转译层，也不能推算游戏帧率。
 
+**离线核对命令。** 在 WSL 中按上面的流程将支持 `--record-only` 的 ARM64 工具构建到 `tools/work/tg/dx448`，准备 Linux ARM64 驱动和同架构的两个 vkd3d-proton 库。用 [record.py](../translation/record.py) 在 QEMU 和 fakekbase 下运行，每次指定新结果目录。平板继续用 `quick447.zip`，无需替换文件。
+
+```sh
+QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/record.py \
+    /绝对路径/驱动.so 新结果目录 --bin tools/work/tg/dx448 --vkd3d /root/v3/dist
+```
+
+每种模式录制预热 3 批和检查 1 批。比较两份 `record.json` 的 `cases`，核对派发、屏障和 `lazywait` 计数。该工具不提交基准队列，不生成 `measure.py` 的计时结果，计数相同也不能说明等待时间相同。
+
 ### DroidDeck 里量游戏性能
 
 - **换驱动不用重新导入**：把 Linux 版的 `.so` 和一个 `icd.json` 放进会话的 `linuxfs/tmp/exp/`，在 `droiddeck-env` 里写 `DD_VK_DRIVER=<icd.json 的路径>`，重启会话生效。量完删掉这一行和目录。
