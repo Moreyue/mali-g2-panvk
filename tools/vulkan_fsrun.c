@@ -19,6 +19,10 @@
  * Environment (b<N> is the binding number; the per-binding variables apply to binding N of any set,
  * and FSRUN_..._s<S>b<N> applies to binding N of set S only and wins when both are present):
  *   FSRUN_TEX_SIZE=WxH        size of every sampled image (default: the target size)
+ *   FSRUN_TEX_SIZE_b<N>=WxH   override one sampled 2D image's size
+ *   FSRUN_TEX_FILE_b<N>=file  raw tightly packed mip 0 of a single 2D image
+ *   FSRUN_GROUPS=XxY          explicit compute group counts, independent of output size
+ *   FSRUN_ROBUST=1            require robust buffers and images (Vulkan 1.3)
  *   FSRUN_TEX_FORMAT_b<N>=F   VkFormat of that image: 97 RGBA16F (default), 100 R32F, 37 RGBA8,
  *                             109 RGBA32F, 103 RG32F, 131-146 BC1-BC7 (random blocks; the mode
  *                             setting does not apply, width and height must be multiples of 4)
@@ -184,6 +188,23 @@ env_sb(const char *prefix, uint32_t set, uint32_t binding)
    return getenv(name);
 }
 
+static int
+parse_extent(const char *s, uint32_t *x, uint32_t *y)
+{
+   char *end;
+   errno = 0;
+   unsigned long a = strtoul(s, &end, 10);
+   if (*s < '0' || *s > '9' || *end != 'x' || !a || a > UINT32_MAX || errno)
+      return 0;
+   s = end + 1;
+   unsigned long b = strtoul(s, &end, 10);
+   if (*s < '0' || *s > '9' || *end || !b || b > UINT32_MAX || errno)
+      return 0;
+   *x = a;
+   *y = b;
+   return 1;
+}
+
 static const char *
 descriptor_name(VkDescriptorType t)
 {
@@ -215,6 +236,9 @@ static uint32_t
 bytes_per_texel(VkFormat f)
 {
    switch (f) {
+   case VK_FORMAT_R8_UNORM: return 1;
+   case VK_FORMAT_R8G8B8A8_SNORM: return 4;
+   case VK_FORMAT_R32G32_UINT: return 8;
    case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_UNORM:
    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: case VK_FORMAT_R32_SFLOAT:
    case VK_FORMAT_R16G16_SFLOAT: case VK_FORMAT_R32_UINT: case VK_FORMAT_R32_SINT:
@@ -287,7 +311,7 @@ fill(uint8_t *out, VkFormat f, uint32_t w, uint32_t h, uint32_t binding, uint32_
          case VK_FORMAT_R16G16B16A16_SFLOAT:
             for (uint32_t c = 0; c < 4; c++) { uint16_t hv = half(v[c]); memcpy(out, &hv, 2); out += 2; }
             break;
-         default: { uint32_t zero = 0; memcpy(out, &zero, bytes_per_texel(f)); out += bytes_per_texel(f); }
+         default: memset(out, 0, bytes_per_texel(f)); out += bytes_per_texel(f);
          }
       }
 }
@@ -330,8 +354,11 @@ main(int argc, char **argv)
    const uint64_t bda_bytes = bda ? strtoull(getenv("FSRUN_BDA"), NULL, 10) : 0;
    if (bda && !bda_bytes) { fprintf(stderr, "FSRUN_BDA: size must be above zero\n"); return 1; }
    uint32_t tex_w = w, tex_h = h;
-   if (getenv("FSRUN_TEX_SIZE"))
-      sscanf(getenv("FSRUN_TEX_SIZE"), "%ux%u", &tex_w, &tex_h);
+   if (getenv("FSRUN_TEX_SIZE") && !parse_extent(getenv("FSRUN_TEX_SIZE"), &tex_w, &tex_h)) {
+      fprintf(stderr, "FSRUN_TEX_SIZE requires positive WxH\n");
+      return 2;
+   }
+   const int robust = getenv("FSRUN_ROBUST") && atoi(getenv("FSRUN_ROBUST"));
 
    size_t spv_size;
    spv = read_file(argv[2], &spv_size);
@@ -355,6 +382,11 @@ main(int argc, char **argv)
          memcpy(local, &spv[i + 3], sizeof(local));
    }
    if (!entry) { fprintf(stderr, "no fragment or compute entry point\n"); return 1; }
+   uint32_t gx = 0, gy = 0;
+   if (getenv("FSRUN_GROUPS") && (!compute || !parse_extent(getenv("FSRUN_GROUPS"), &gx, &gy))) {
+      fprintf(stderr, "FSRUN_GROUPS requires a compute shader and positive XxY\n");
+      return 2;
+   }
    const VkShaderStageFlags stage = compute ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
    const VkPipelineStageFlags shader_stage =
       compute ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
@@ -456,7 +488,7 @@ main(int argc, char **argv)
       create = (PFN_vkCreateInstance)get(NULL, "vkCreateInstance");
    VkApplicationInfo application = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
       .pApplicationName = "g2_fsrun",
-      .apiVersion = bda ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1};
+      .apiVersion = robust ? VK_API_VERSION_1_3 : bda ? VK_API_VERSION_1_2 : VK_API_VERSION_1_1};
    VkInstanceCreateInfo instance_info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
       .pApplicationInfo = &application};
    VkInstance instance;
@@ -473,19 +505,31 @@ main(int argc, char **argv)
    CHECK(vkEnumeratePhysicalDevices(instance, &n, &physical));
    VkPhysicalDeviceProperties props;
    vkGetPhysicalDeviceProperties(physical, &props);
+   if (gx > props.limits.maxComputeWorkGroupCount[0] || gy > props.limits.maxComputeWorkGroupCount[1]) {
+      fprintf(stderr, "FSRUN_GROUPS exceeds device limits\n");
+      return 2;
+   }
    VkPhysicalDeviceMemoryProperties mp;
    vkGetPhysicalDeviceMemoryProperties(physical, &mp);
    VkPhysicalDeviceFeatures features;
    vkGetPhysicalDeviceFeatures(physical, &features);
-   features.robustBufferAccess = VK_FALSE;
+   if (robust && (props.apiVersion < VK_API_VERSION_1_3 || !features.robustBufferAccess)) {
+      fprintf(stderr, "FSRUN_ROBUST requires Vulkan 1.3 and robustBufferAccess\n");
+      return 1;
+   }
+   features.robustBufferAccess = robust != 0;
    float priority = 1.0f;
    VkDeviceQueueCreateInfo queue_info = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
       .queueFamilyIndex = 0, .queueCount = 1, .pQueuePriorities = &priority};
    VkPhysicalDeviceBufferDeviceAddressFeatures bda_features = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
       .bufferDeviceAddress = VK_TRUE};
+   VkPhysicalDeviceImageRobustnessFeatures image_features = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_ROBUSTNESS_FEATURES,
+      .pNext = bda ? &bda_features : NULL, .robustImageAccess = VK_TRUE};
    VkDeviceCreateInfo device_info = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-      .pNext = bda ? &bda_features : NULL, .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info, .pEnabledFeatures = &features};
+      .pNext = robust ? (void *)&image_features : bda ? &bda_features : NULL,
+      .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info, .pEnabledFeatures = &features};
    VkDevice device;
    CHECK(vkCreateDevice(physical, &device_info, NULL, &device));
 
@@ -752,7 +796,20 @@ main(int argc, char **argv)
             VkImage image;
             /* A compute shader's storage images are its targets: they get the target size. */
             const int target = compute && b->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            const uint32_t tw = target ? w : cube ? 256 : tex_w, th = target ? h : cube ? 256 : tex_h;
+            uint32_t tw = target ? w : cube ? 256 : tex_w, th = target ? h : cube ? 256 : tex_h;
+            const char *extent = env_sb("FSRUN_TEX_SIZE", b->set, b->binding);
+            const char *file = env_sb("FSRUN_TEX_FILE", b->set, b->binding);
+            if ((extent && (target || cube || !parse_extent(extent, &tw, &th))) ||
+                tw > props.limits.maxImageDimension2D || th > props.limits.maxImageDimension2D ||
+                (file && (layers != 1 || b->count != 1))) {
+               fprintf(stderr, "set %u binding %u: invalid image size or raw image shape\n", b->set, b->binding);
+               return 2;
+            }
+            if (!file && !target && (f == VK_FORMAT_R8_UNORM || f == VK_FORMAT_R8G8B8A8_SNORM ||
+                                      f == VK_FORMAT_R32G32_UINT)) {
+               fprintf(stderr, "set %u binding %u: format %u requires raw texels\n", b->set, b->binding, f);
+               return 2;
+            }
             IMAGE_EX(image, dii[e].imageView, f, tw, th,
                   VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                   (b->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
@@ -763,7 +820,17 @@ main(int argc, char **argv)
                                                 : (VkDeviceSize)tw * th * bytes_per_texel(f);
             BUFFER(staging, texels, layer_bytes * layers, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
             uint32_t seed = b->binding + e + (only_set ? 0 : 16 * b->set);
-            if (bc)
+            if (file) {
+               size_t size;
+               void *src = read_file(file, &size);
+               if (size != layer_bytes) {
+                  fprintf(stderr, "%s: expected %llu bytes, got %zu\n", file, (unsigned long long)layer_bytes, size);
+                  free(src);
+                  return 2;
+               }
+               memcpy(texels, src, size);
+               free(src);
+            } else if (bc)
                fill_bc(texels, f, tw, th, seed);
             else
                fill(texels, f, tw, th, seed, mode);
@@ -781,7 +848,7 @@ main(int argc, char **argv)
             vkCmdCopyBufferToImage(cmds[0], staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
             VkImageMemoryBarrier to_read = to_dst;
             to_read.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            to_read.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            to_read.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | (target ? VK_ACCESS_SHADER_WRITE_BIT : 0);
             to_read.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
             to_read.newLayout = b->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
                                    ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -907,7 +974,8 @@ main(int argc, char **argv)
             vkCmdBindDescriptorSets(cmds[1], bind_point, layout, s, 1, &sets[s], set_dyn[s], dyn_offs);
       if (push_size)
          vkCmdPushConstants(cmds[1], layout, stage, 0, push_size, push);
-      vkCmdDispatch(cmds[1], (w + local[0] - 1) / local[0], (h + local[1] - 1) / local[1], 1);
+      vkCmdDispatch(cmds[1], gx ? gx : (w + local[0] - 1) / local[0],
+                    gy ? gy : (h + local[1] - 1) / local[1], 1);
    }
    for (uint32_t p = 0; p < passes && !compute; p++) {
       VkClearValue clears[MAX_RT + 1];
