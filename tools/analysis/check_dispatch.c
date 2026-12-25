@@ -82,6 +82,27 @@ static void check_tsd(bool cache)
    printf("mixed TSD descriptors %u\n", next_desc);
 }
 
+static void decode(const uint64_t *buf, unsigned count, uint32_t *regs)
+{
+   for (unsigned n = 0; n < count; n++) {
+      pan_cast_and_unpack(&buf[n], CS_BASE, base);
+      if (base.opcode == MALI_CS_OPCODE_MOVE48) {
+         pan_cast_and_unpack(&buf[n], CS_MOVE48, move);
+         if (move.destination >= 95 || move.destination % 2)
+            abort();
+         regs[move.destination] = move.immediate;
+         regs[move.destination + 1] = move.immediate >> 32;
+      } else if (base.opcode == MALI_CS_OPCODE_MOVE32) {
+         pan_cast_and_unpack(&buf[n], CS_MOVE32, move);
+         if (move.destination >= 96)
+            abort();
+         regs[move.destination] = move.immediate;
+      } else {
+         abort();
+      }
+   }
+}
+
 static unsigned check(const struct pan_compute_dim *dim, bool pack)
 {
    uint64_t buf[16];
@@ -110,27 +131,84 @@ static unsigned check(const struct pan_compute_dim *dim, bool pack)
       want[38] = dim->y;
       want[39] = dim->z;
    }
-   for (unsigned n = 0; n < count; n++) {
-      pan_cast_and_unpack(&buf[n], CS_BASE, base);
-      if (base.opcode == MALI_CS_OPCODE_MOVE48) {
-         pan_cast_and_unpack(&buf[n], CS_MOVE48, move);
-         if (move.destination >= 95 || move.destination % 2)
-            abort();
-         regs[move.destination] = move.immediate;
-         regs[move.destination + 1] = move.immediate >> 32;
-      } else if (base.opcode == MALI_CS_OPCODE_MOVE32) {
-         pan_cast_and_unpack(&buf[n], CS_MOVE32, move);
-         if (move.destination >= 96)
-            abort();
-         regs[move.destination] = move.immediate;
-      } else {
-         abort();
-      }
-   }
+   decode(buf, count, regs);
    if (memcmp(want, regs, sizeof(regs)))
       abort();
    cs_builder_fini(&b);
    return count;
+}
+
+static unsigned emit(struct panvk_cmd_buffer *cmd, const struct panvk_shader_variant *cs,
+                     const struct pan_compute_dim *dim, uint32_t *regs)
+{
+   uint64_t buf[16];
+   struct cs_builder b;
+   struct cs_builder_conf conf = {.nr_registers = 96};
+   cs_builder_init(&b, &conf, (struct cs_buffer){
+      .cpu = buf, .gpu = 4096, .capacity = ARRAY_SIZE(buf)});
+   emit_dispatch_grid(cmd, &b, cs, dim);
+   if (!cs_is_valid(&b))
+      abort();
+   unsigned count = b.cur_chunk.pos;
+   decode(buf, count, regs);
+   cs_builder_fini(&b);
+   return count;
+}
+
+static void check_sequence(unsigned mode)
+{
+   static struct panvk_cmd_buffer cmd;
+   struct panvk_shader_variant cs = {.cs.local_size = {64, 1, 1}};
+   struct pan_compute_dim dim = {256, 1, 1};
+   uint32_t regs[96], want[96];
+   for (unsigned r = 0; r < ARRAY_SIZE(regs); r++)
+      regs[r] = 0xbeef0000u + r;
+   unsigned moves = 0;
+   for (unsigned n = 0; n < 512; n++) {
+      if (!(n % 128)) {
+         memset(&cmd.state, 0, sizeof(cmd.state));
+         memset(regs + 32, 0xa5, 8 * sizeof(*regs));
+      }
+      moves += emit(&cmd, &cs, &dim, regs);
+      if (regs[32] || regs[33] != 63 || regs[34] || regs[35] || regs[36] ||
+          regs[37] != 256 || regs[38] != 1 || regs[39] != 1)
+         abort();
+   }
+   if (moves != ((mode & 4) ? 4 : 512) * ((mode & 1) ? 5 : 8))
+      abort();
+   printf("4 batches of 128 direct dispatches: %u grid moves\n", moves);
+
+   for (unsigned n = 0; n < 2048; n++) {
+      const unsigned step = n % 32;
+      const bool indirect = step == 9;
+      cmd.state.cond_render.enabled = step == 13;
+      cmd.state.g2_meta_compute = step == 17;
+      cs.gs.poly = step == 21;
+      if (step == 1) dim.x = n * 65537u;
+      if (step == 2) dim.y = UINT32_MAX - n;
+      if (step == 3) dim.z = n + 65535u;
+      if (step == 4) cs.info.cs.allow_merging_workgroups ^= 1;
+      if (step == 5) cs.cs.local_size = (struct pan_compute_dim){8, 8, 4};
+      if (step == 6) cs.cs.local_size = (struct pan_compute_dim){1, 1, 1};
+      if (step == 25) dim = (struct pan_compute_dim){1, 0, 0};
+      if (step == 28) dim = (struct pan_compute_dim){UINT32_MAX, 1, 1};
+      memcpy(want, regs, sizeof(regs));
+      want[32] = 0;
+      want[33] = (cs.cs.local_size.x - 1) | ((cs.cs.local_size.y - 1) << 10) |
+                 ((cs.cs.local_size.z - 1) << 20) |
+                 ((uint32_t)cs.info.cs.allow_merging_workgroups << 31);
+      want[34] = want[35] = want[36] = 0;
+      if (!indirect) {
+         want[37] = dim.x;
+         want[38] = dim.y;
+         want[39] = dim.z;
+      }
+      emit(&cmd, &cs, indirect ? NULL : &dim, regs);
+      if (memcmp(regs, want, sizeof(regs)))
+         abort();
+      if (indirect || cs.gs.poly || cmd.state.g2_meta_compute || cmd.state.cond_render.enabled)
+         memset(regs + 32, 0x5a, 8 * sizeof(*regs));
+   }
 }
 
 int main(void)
@@ -139,6 +217,7 @@ int main(void)
    if (!setting)
       return 2;
    check_tsd(atoi(setting) & 2);
+   check_sequence(atoi(setting));
    bool pack = atoi(setting) & 1;
    unsigned limits[] = {0, 1, 65535, 65536, UINT32_MAX};
    unsigned count = 0, moves = 0;

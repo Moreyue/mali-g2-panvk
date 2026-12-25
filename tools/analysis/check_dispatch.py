@@ -42,7 +42,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "check_dispatch"
         build_test(args.build.resolve(), exe, "dispatch")
-        for cfg in range(4):
+        for cfg in range(8):
             print(f"PANVK_G2_DISPATCH_PACK={cfg}", flush=True)
             subprocess.run([exe], input="".join(grids), text=True, check=True,
                            env=dict(os.environ, PANVK_G2_DISPATCH_PACK=str(cfg), PANVK_G2_WLS_PAD="1"))

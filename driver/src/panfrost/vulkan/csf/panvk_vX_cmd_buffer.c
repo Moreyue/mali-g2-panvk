@@ -3995,6 +3995,9 @@ panvk_cmd_invalidate_state(struct panvk_cmd_buffer *cmdbuf)
    compute_state_set_dirty(cmdbuf, CS);
    compute_state_set_dirty(cmdbuf, DESC_STATE);
    compute_state_set_dirty(cmdbuf, PUSH_UNIFORMS);
+#if PAN_ARCH == 15
+   cmdbuf->state.g2_grid.valid = false;
+#endif
 }
 
 VKAPI_ATTR void VKAPI_CALL

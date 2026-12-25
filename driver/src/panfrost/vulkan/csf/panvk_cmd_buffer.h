@@ -932,6 +932,11 @@ struct panvk_cmd_buffer {
       uint64_t g2_xfer_w[2], g2_xfer_r[2];
       struct g2_track g2_track;
       struct g2_cc g2_cc;
+      struct {
+         bool valid;
+         uint32_t wg_size;
+         struct pan_compute_dim dim;
+      } g2_grid;
       /* PANVK_G2_IDVS_EARLY: draws shade their varyings with their positions. */
       bool g2_idvs_early;
       /* PANVK_G2_INV_LAZY: subqueues that have to invalidate the read-only caches before their

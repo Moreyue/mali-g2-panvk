@@ -33,6 +33,7 @@ panvk_per_arch(dispatch_precomp)(struct panvk_precomp_ctx *ctx,
    struct panvk_cmd_buffer *cmdbuf = ctx->cmdbuf;
    struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
 #if PAN_ARCH == 15
+   cmdbuf->state.g2_grid.valid = false;
    if (!cmdbuf->state.g2_cunk_tag)
       G2_CUNK_TAG(cmdbuf, 5);
 #endif

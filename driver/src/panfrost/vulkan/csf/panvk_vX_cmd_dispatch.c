@@ -687,6 +687,51 @@ panvk_per_arch(cmd_emit_compute_grid)(struct cs_builder *b,
    }
 }
 
+static void
+emit_dispatch_grid(struct panvk_cmd_buffer *cmdbuf, struct cs_builder *b,
+                   const struct panvk_shader_variant *cs,
+                   const struct pan_compute_dim *dim)
+{
+   struct mali_compute_size_workgroup_packed wg_size;
+   pan_pack(&wg_size, COMPUTE_SIZE_WORKGROUP, cfg) {
+      cfg.workgroup_size_x = cs->cs.local_size.x;
+      cfg.workgroup_size_y = cs->cs.local_size.y;
+      cfg.workgroup_size_z = cs->cs.local_size.z;
+      cfg.allow_merging_workgroups = cs->info.cs.allow_merging_workgroups;
+   }
+
+#if PAN_ARCH == 15
+   if (debug_get_option_g2_dispatch_pack() & 4) {
+      __typeof__(cmdbuf->state.g2_grid) *grid = &cmdbuf->state.g2_grid;
+      if (!dim || cs_cur_block(b) || cs->gs.poly ||
+          cmdbuf->state.cond_render.enabled || cmdbuf->state.g2_meta_compute) {
+         grid->valid = false;
+      } else {
+         const bool reuse = grid->valid;
+         if (reuse) {
+            if (grid->wg_size != wg_size.opaque[0])
+               cs_move32_to(b, cs_sr_reg32(b, COMPUTE, WG_SIZE), wg_size.opaque[0]);
+            if (grid->dim.x != dim->x)
+               cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_X), dim->x);
+            if (grid->dim.y != dim->y)
+               cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_Y), dim->y);
+            if (grid->dim.z != dim->z)
+               cs_move32_to(b, cs_sr_reg32(b, COMPUTE, JOB_SIZE_Z), dim->z);
+         }
+         grid->valid = true;
+         grid->wg_size = wg_size.opaque[0];
+         grid->dim = *dim;
+         if (reuse)
+            return;
+      }
+   }
+#endif
+
+   cs_move32_to(b, cs_sr_reg32(b, COMPUTE, GLOBAL_ATTRIBUTE_OFFSET), 0);
+   cs_move32_to(b, cs_sr_reg32(b, COMPUTE, WG_SIZE), wg_size.opaque[0]);
+   panvk_per_arch(cmd_emit_compute_grid)(b, dim);
+}
+
 void
 panvk_per_arch(cmd_dispatch_shader)(
    struct panvk_cmd_buffer *cmdbuf,
@@ -743,25 +788,11 @@ panvk_per_arch(cmd_dispatch_shader)(
 
       cs_move64_to(b, cs_reg64(b, PANVK_COMPUTE_TSD), tsd);
 
-      /* Global attribute offset */
-      cs_move32_to(b, cs_sr_reg32(b, COMPUTE, GLOBAL_ATTRIBUTE_OFFSET),
-                   0);
-
-      struct mali_compute_size_workgroup_packed wg_size;
-      pan_pack(&wg_size, COMPUTE_SIZE_WORKGROUP, cfg) {
-         cfg.workgroup_size_x = cs->cs.local_size.x;
-         cfg.workgroup_size_y = cs->cs.local_size.y;
-         cfg.workgroup_size_z = cs->cs.local_size.z;
-         cfg.allow_merging_workgroups = cs->info.cs.allow_merging_workgroups;
-      }
-      cs_move32_to(b, cs_sr_reg32(b, COMPUTE, WG_SIZE),
-                   wg_size.opaque[0]);
-
       /* global_id and wg_id in NIR are expected to have base_workgroup_id added.
        * Because job offset doesn't apply to wg_id on Mali, we set this to 0.
        * XXX: We could teach nir_lower_system_values how to handle Mali weird
        * case. */
-      panvk_per_arch(cmd_emit_compute_grid)(b, indirect ? NULL : &dim);
+      emit_dispatch_grid(cmdbuf, b, cs, indirect ? NULL : &dim);
 
       if (indirect) {
          /* Load parameters from indirect buffer and update workgroup count
