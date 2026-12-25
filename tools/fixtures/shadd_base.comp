@@ -1,0 +1,25 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+// vulkan_csrun supplies words 1..32. Test address arithmetic without dereferencing it.
+layout(local_size_x = 64) in;
+layout(push_constant, std430) uniform Params {
+    uvec2 first;
+    uvec2 second;
+    layout(offset = 120) uvec2 last;
+} p;
+layout(set = 0, binding = 0, std430) writeonly buffer Output {
+    uvec4 words[];
+} result;
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    uint64_t delta = packUint2x32(uvec2(~(i & 31u), i * 0x9e3779b9u));
+    uint64_t neg = uint64_t(int64_t(-int(i) - 1));
+    // The reversed and mixed words cannot be replaced by an intact uniform slot.
+    result.words[2 * i] = uvec4(unpackUint2x32(packUint2x32(p.first) + delta),
+                                unpackUint2x32(packUint2x32(p.last) + neg));
+    result.words[2 * i + 1] = uvec4(unpackUint2x32(packUint2x32(p.second.yx) + delta),
+                                    unpackUint2x32(packUint2x32(uvec2(p.first.x, p.last.y)) + neg));
+}
