@@ -320,3 +320,9 @@ Policy marker: biblioklept
    - 两端按 chain 小/大、split 小/大排列的输出哈希均为 `0ea04ec5`、`21bf9dc5`、`81c0cdc5`、`d5129dc5`。WSL 的 DX12 录制中位数分别比窄屏障 Vulkan 多 13.46、13.41、11.06、14.28 微秒/批。
    - chain 两组另用 Vulkan 全局内存屏障模拟缓冲区 UAV 屏障范围。小、大两组录制中位数，宽 Vulkan 减窄 Vulkan 分别为 −0.16、+0.06 微秒/批，DX12 减宽 Vulkan 分别为 +13.62、+13.36 微秒/批。主机只测计算派发和 UAV 同步，不能单独量出转译开销或推断 Android 的结果。
    - Linux ARM64 交叉编译和 QEMU 下 `ld-linux --list` 依赖检查通过。平板离线，未改动现有驱动和设置，尚未实测平板或 Wine。
+
+31. **复用 v15 屏障的依赖计算（exp448a，2026-12-25）**。提交 `3ceb7ba`，Android 和 Linux 默认启用。每个录制线程缓存 8 项，逐项核对归一化和扩宽后的源、目标阶段与访问掩码以及 `exec_src`。仅复用子队列等待和缓存刷新计算，渲染状态和迭代器掩码等动态依赖仍逐次处理。
+   - WSL x64 的 `build-host` 将 `113e215` 与新版 `collect_cs_deps` 的完整输出逐项比较。`IDVS_EARLY` 取 1 或 2，交叉切换 `INV_BY_STAGE`、`HOST_BY_STAGE`、`FRAG_IMPLICIT_INV`、`VT_NO_FRAG_WAIT`，32 组各 264582 次全部一致。每组含 §17 三帧 446 条屏障命令的 2182 项、宽窄屏障各 128 项，以及含极端掩码的 65536 个随机输入在 4 种渲染上下文下的结果，交替使用两种迭代器掩码。
+   - 默认配置交替先后顺序，11 轮每轮约百万次调用。仅计该函数的线程 CPU 时间，中位数按纳秒/项计，三帧样本 23.952 → 13.606，UAV 宽屏障 24.613 → 14.688，窄屏障 23.248 → 14.258，随机输入反而从 92.207 增至 95.296。
+   - ARM64 QEMU 和 fakekbase 下用 exp446b、exp448a 各录制 §30 的 Vulkan 三种模式和原生 vkd3d-proton 3.2 的 DX12 两种模式，每批 128 次派发，预热 3 批后录制 16 批。另用 exp448a 诊断 3+1 批，DX12 chain 与 Vulkan chain-uav 均有 512 次 `M:4000000880>4000000880:60>60`，DX12 split 仅 4 次。DX12 两种模式还各有两次初始化相关屏障和每批一次 copy → copy 屏障。仅核对录制，未提交基准队列或校验 GPU 输出，未实测 Android、Wine 或 FEX。
+   - 两版构建通过。电脑端 Resilio `drv/panvk-mali-g2-droiddeck-exp448a-113e215-04f7eda9.zip` 的 SHA256 为 `cd24e44dca87c7ac811a69355ef2f73a0829336a9040029b242f85732ae3b34c`。平板离线，整包未安装、未发布。
