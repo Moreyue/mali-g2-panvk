@@ -190,6 +190,14 @@ DroidDeck 0.9.0 中，Tiny Glade Demo 的“请检查显卡驱动程序”对应
 
 **检查刷新率（2.72 §76）。** 验证 60 fps 时用 `python3 live_frames.py read "$RUN" --fixed-view --target-fps 60 >summary.json`。工具逐份读取 `win/*.sf` 首行的刷新周期，允许整纳秒取整误差。其余检查通过后，若任一份低于 60 Hz，仍写出完整摘要，再以状态码 1 退出。`refresh.min_hz` 给出最低刷新率，`period_ns_counts` 按周期统计份数，`below_target` 列出不达标的文件。省略 `--target-fps` 时沿用原输出。通过此检查只说明采样时报告的刷新率足够，还须核对各段实际上屏间隔及长帧。比较两档性能时也要核对刷新率是否中途切换。
 
+### 固定编译参数跨进程对照
+
+每档重启游戏，核对渲染进程的驱动映射和环境变量。保持画质和镜头一致，每轮新建 `$RUN`，无需 `PANVK_G2_LIVE`。按上节以 shell 用户运行 `sh live_present.sh "$RUN/win" "$LAYER"`。出现 `0.sf` 后立即以应用 UID 并行运行 `python3 live_frames.py steady "$RUN" "$PID" "$COUNTER"`。采样器核对进程启动时间，八段均保持同一配置。
+
+两端结束后将上屏记录放到该轮的 `$RUN/win`，运行 `python3 live_frames.py read "$RUN" --fixed-view --target-fps 60 >"$RUN/summary.json"`。`medians[0]` 汇总八段。每三角形的位置等待须先在 `runs` 各段计算 `position_wait_per_frame / triangles_per_present`，再取中位数。三角形数为零时该指标无定义。
+
+`--fixed-view` 只检查单轮内的作业数稳定性。跨轮还要核对 `triangles_per_present`、`visible_primitives_per_present`、计算和片元作业数，以及 `refresh.period_ns_counts`。几何负载明显不同或中途切换刷新率时，不宜直接比较帧率。
+
 ### 同一场景保留连续帧
 
 先留一段无抓帧层的上屏间隔，记录驱动版本、开关、画质和视角。用下面的短窗口定位热点。需要离线查 Vulkan 调用、着色器或资源时，再给诊断会话加 GFXReconstruct。两种采集都增加开销，不能拿它们的帧率当性能成绩。保持系统调频，不运行调频脚本。
