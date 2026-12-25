@@ -194,7 +194,7 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
      --dump-resources-dir "$PWD/dr" "$CAPTURE"
    ```
 
-   用 [gfxr_fsrun.py](../analysis/gfxr_fsrun.py) 从 `dr/*_dr.json` 生成独立的输入目录。脚本支持直接二维派发、UBO、只读取 mip 0 的二维采样图和单张存储图。采样图和 UBO 取派发前的 `file`，UBO 已经切片。存储图从 `beforeFile` 初始化，派发后的 `file` 保存为 `reference.bin`。另行核对 SPIR-V 的视图映射、常量和设备地址，脚本不会重建它们。不能用帧初快照直接替代派发前输入。
+   用 [gfxr_fsrun.py](../analysis/gfxr_fsrun.py) 从 `dr/*_dr.json` 生成独立的输入目录。脚本支持直接二维派发、UBO、只读取 mip 0 的二维采样图和一张或多张独立存储图。采样图和 UBO 取派发前的 `file`，UBO 已经切片。每张存储图从 `beforeFile` 初始化，第一张的派发后内容保存为 `reference.bin`，其余按集合与绑定编号保存为 `reference-s<S>b<N>.bin`。另行核对 SPIR-V 的视图映射、常量和设备地址，脚本不会重建它们。不能用帧初快照直接替代派发前输入。
 
    将 `REPO`、`FSRUN`、`SPV` 分别设为仓库、主机 [vulkan_fsrun](../vulkan_fsrun.c) 和原始模块的绝对路径。示例的 `FSRUN_GROUPS` 为 80×46，输出为 1920×368。`FSRUN_TEX_SIZE_s<S>b<N>` 和 `FSRUN_TEX_FILE_s<S>b<N>` 指定单张图的尺寸和紧排 mip 0 原始数据。按捕获启用 `robustBufferAccess`，独立的 `FSRUN_ROBUST_IMAGE` 默认关闭。
 
@@ -205,6 +205,13 @@ QEMU=/root/gfxr438/qemu/root/usr/bin/qemu-aarch64 python3 -B tools/translation/r
    export FSRUN_ROBUST=1 FSRUN_ROBUST_IMAGE=0 MESA_SHADER_CACHE_DISABLE=true
    FSRUN_DUMP=actual "$FSRUN" /usr/lib/x86_64-linux-gnu/libvulkan_lvp.so "$SPV" "$TARGET_W" "$TARGET_H" 1
    cmp actual reference.bin
+   ```
+
+   多张存储图可以分别指定尺寸和回读目标。例如改用同一提交的派发 `196863` 和对应的 `_gi_blur_screen_radiance` 模块，重新导出到空目录并按上面的步骤生成输入。此时默认回读 `s0b14`（1920×368），再在同一输入目录运行下面的命令核对 `s0b15`（640×368）。它是只读的存储图，数据应保持原样。切换目标不改变派发网格。
+
+   ```sh
+   FSRUN_OUTPUT=s0b15 FSRUN_DUMP=second "$FSRUN" /usr/lib/x86_64-linux-gnu/libvulkan_lvp.so "$SPV" "$TARGET_W" "$TARGET_H" 1
+   cmp second reference-s0b15.bin
    ```
 
    上述比较只验证同一主机软件驱动的单次派发和整帧回放。另行计时时关闭诊断和输出导出，设 `FSRUN_WINDOW=1` 记录提交循环的 `CLOCK_MONOTONIC_RAW` 起止纳秒，排除初始化和读回。按同一时钟下的采样中点筛选计数器，再除以窗口内的派发次数。
