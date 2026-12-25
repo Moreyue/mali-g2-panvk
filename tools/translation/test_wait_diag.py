@@ -70,6 +70,7 @@ class WaitDiagnosticTests(unittest.TestCase):
                     return json.loads(out.getvalue())
             result = invoke()
             self.assertEqual(len(result["runs"]), 2)
+            self.assertEqual(result["runs"][0]["log"], (root / "split-1-1-dx.log").as_posix())
             self.assertEqual(result["runs"][0]["completed_null_mean_us"], 0.1)
             for suffix, contents in [("txt", STDOUT), ("log", LOG)]:
                 path = root / f"split-1-2-dx.{suffix}"

@@ -95,7 +95,7 @@ def main():
     for log in logs:
         try:
             run = parse(log.read_text(errors="replace"), log.with_suffix(".txt").read_text())
-            runs.append(dict(log=str(log), **summarize(run)))
+            runs.append(dict(log=log.as_posix(), **summarize(run)))
         except (ValueError, OSError) as exc:
             raise ValueError(f"{log}: {exc}") from exc
     print(json.dumps(dict(schema=1, units="microseconds", runs=runs), separators=(",", ":")))
