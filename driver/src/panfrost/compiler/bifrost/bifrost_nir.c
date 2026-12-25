@@ -600,8 +600,10 @@ static void
 g2_keep_sampling_loops(nir_shader *nir, unsigned arch)
 {
    const unsigned mode = pan_g2_unroll();
-
-   if (!mode || arch < 15 || nir->info.stage != MESA_SHADER_FRAGMENT)
+   const bool compute = arch == 15 && nir->info.stage == MESA_SHADER_COMPUTE;
+   const unsigned min_trips = (mode >> 8) & 0xff;
+   const bool fragment = arch >= 15 && nir->info.stage == MESA_SHADER_FRAGMENT;
+   if (!(compute && min_trips) && !(fragment && (mode & 3)))
       return;
 
    nir_foreach_function_impl(impl, nir) {
@@ -636,8 +638,13 @@ g2_keep_sampling_loops(nir_shader *nir, unsigned arch)
          if (trips < 3)
             continue;
 
-         if ((mode & 2) || !loop->info->exact_trip_count_known)
+         if (compute) {
+            if (loop->control == nir_loop_control_none && loop->info->exact_trip_count_known &&
+                trips >= min_trips)
+               loop->control = nir_loop_control_dont_unroll;
+         } else if ((mode & 2) || !loop->info->exact_trip_count_known) {
             loop->control = nir_loop_control_dont_unroll;
+         }
       }
    }
 }

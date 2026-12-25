@@ -1,0 +1,28 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_samplerless_texture_functions : require
+
+#ifndef TRIPS
+#define TRIPS 16
+#endif
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D src;
+layout(binding = 1, rgba32f) writeonly uniform image2D dst;
+
+void main()
+{
+   ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+   ivec2 mask = textureSize(src, 0) - 1;
+   uvec2 sum = uvec2(0);
+#ifdef FORCE_UNROLL
+   [[unroll]]
+#elif defined(KEEP_LOOP)
+   [[dont_unroll]]
+#endif
+   for (int i = 0; i < TRIPS; ++i) {
+      ivec2 q = (p + ivec2(5, 3) * i) & mask;
+      vec4 texel = texelFetch(src, q, 0);
+      sum = sum * 65599u + uvec2(packHalf2x16(texel.xy), packHalf2x16(texel.zw));
+   }
+   imageStore(dst, p, vec4(sum & 65535u, sum >> 16u));
+}
