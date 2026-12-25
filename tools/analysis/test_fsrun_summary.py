@@ -1,7 +1,9 @@
 import io
 import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
 
-from fsrun_summary import RECORD, summarize
+from fsrun_summary import COUNTERS, RECORD, summarize
 
 
 def sample(t, active):
@@ -16,6 +18,31 @@ def log(label, start, end, digest="abc", us=10):
 
 
 class FsrunSummaryTest(unittest.TestCase):
+    def test_counter_indices_match_g2_layout(self):
+        path = Path(__file__).resolve().parents[1] / "references/libGPUCounters-2.5.0/Mali G2.xml"
+        if not path.is_file():
+            self.skipTest("optional libGPUCounters reference is not installed")
+        blocks = ["GPU Front-end", "Tiler", "Memory System", "Shader Core"]
+        indices = {}
+        for block in ET.parse(path).findall("CounterBlock"):
+            if block.get("type") in blocks:
+                base = 2 + 128 * blocks.index(block.get("type"))
+                for counter in block.findall("Counter"):
+                    indices[counter.get("name")] = base + int(counter.get("index"))
+        for name, index in COUNTERS.items():
+            with self.subTest(name=name):
+                self.assertEqual(index, indices[name])
+
+    def test_shader_counters_are_per_dispatch(self):
+        row = [0, 10] + [0] * 512
+        row[413], row[414], row[418], row[502] = 12, 30, 9, 18
+        result = summarize(log("gi 0", 0, 10).splitlines(), io.BytesIO(RECORD.pack(*row)))
+        counts = result["medians"][0]["per_dispatch"]
+        self.assertEqual(counts["EXEC_INSTR_FMA"], 2)
+        self.assertEqual(counts["EXEC_INSTR_CVT"], 5)
+        self.assertEqual(counts["EXEC_STARVE_ICACHE"], 1.5)
+        self.assertEqual(counts["EXEC_MSG_STALLED_LSC"], 3)
+
     def test_warmup_midpoints_and_per_dispatch_median(self):
         lines = (log("warm 0", 0, 5) + log("blur 0", 15, 35) +
                  log("blur 0", 36, 53, us=14) + log("gi 0", 53, 60, "def"))

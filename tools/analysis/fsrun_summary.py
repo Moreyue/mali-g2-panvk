@@ -11,8 +11,9 @@ from pathlib import Path
 # Two timestamps followed by four 128-counter blocks, Mali G2.xml order.
 COUNTERS = {
     "GPU_ACTIVE": 6, "ITER_COMP_ACTIVE": 34, "EXEC_CORE_ACTIVE": 412,
+    "EXEC_INSTR_FMA": 413, "EXEC_INSTR_CVT": 414, "EXEC_STARVE_ICACHE": 418,
     "TEX_TFCH_STARVED_PENDING_DATA_FETCH": 424, "BEATS_RD_TEX": 444,
-    "BEATS_RD_TEX_EXT": 445, "EXEC_MSG_STALLED_TEX": 498,
+    "BEATS_RD_TEX_EXT": 445, "EXEC_MSG_STALLED_TEX": 498, "EXEC_MSG_STALLED_LSC": 502,
 }
 RECORD = struct.Struct("<514Q")
 
