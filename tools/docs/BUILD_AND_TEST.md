@@ -284,6 +284,16 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 ### 计算着色器的寄存器压力
 
+**用空闲寄存器保留溢出值（2.72 §33）。** 在仓库根目录编译带分支的用例。将三个 SPIR-V、Android 版 `vulkan_csrun` 和 [spill_keep_check.sh](../device/spill_keep_check.sh) 放在 `quick450.zip` 根目录。
+
+```sh
+for n in 64 80 96; do
+    glslangValidator -V -DSPILL_BRANCH=1 -DWORDS="$n" tools/shaders/spill_pressure.comp -o "$n.spv"
+done
+```
+
+普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh spill_keep_check.sh /绝对路径/Android驱动.so`。脚本拒绝 root，以 `PAN_G2_SPILL=1` 和 `5` 各跑每种用例 3 次，校验哈希与重复结果，成功时显示 `Both configurations match the reference`。手动导出这组用例的输出时，给下方 CPU 检查命令加上 `--branch`。Linux 重场景对照用 3 和 7。
+
 在 v15 上对比同一管线的四种编译设置。Linux 版分别用 `PAN_G2_ISEL=12288255` 和 `29065471`，与 `PAN_G2_LATENCY=96` 和 `224` 交叉。保留最终选用的代码。用 `python tools/analysis/tls_verify.py base.bin candidate.bin` 比较 `PANVK_G2_DUMP_BIN` 的两份文件，`replay_nir` 的无头二进制加 `--raw`。不传路径会运行正反例。工具比较直接 TLS 地址、每个字对应的物理寄存器和先后次序，检查 16 字节边界与入口可达路径上的等待。查看 `unknown` 和 `reachable` 判断解码及路径覆盖。多入口、间接地址和分歧执行仍要用设备检查。溢出统计在寄存器分配时计算，后续合并的实际消息数看最终机器码。
 
 用 [spill_pressure.comp](../shaders/spill_pressure.comp) 跨工作组屏障保留一组中间值。必须展开循环，未展开时主要测到动态数组寻址。以下示例用主机 Vulkan 库建立参考值，`CSRUN` 指向编好的 [vulkan_csrun](../vulkan_csrun.c)，`DRIVER` 指向 ICD 的共享库。

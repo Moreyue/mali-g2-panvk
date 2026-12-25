@@ -335,3 +335,10 @@ Policy marker: biblioklept
    - 主机编译 4221 个旧 NIR，LOR、TOTK、顶点集分别改变 1/4000、10/157、0/64，寄存器档位和 TLS 不变，FLOW 与 SPILL 检查通过。Tiny Glade 的 134 个计算样本两组完全相同，不能据此推断帧率收益。
    - 提交 `a8851e7` 的 [边界用例](../fixtures/shadd_base.comp) 每次派发 1024 个调用，各算 4 个 64 位和，覆盖进位、负偏移、倒序和跨槽。QEMU 下用 Linux 库分别按默认值和模拟 Android 的 ISEL、LATENCY、SPILL 配置编译，均为 40 → 33 条，仅折叠两处同槽顺序正确的基址。普通用户在 llvmpipe 上运行[检查脚本](../device/shadd_base_check.sh)，两组各 3 次通过，4 MiB 输出与独立 CPU 参考一致。脚本拒绝 root，Mali 正确性与性能仍待实测。
    - 电脑端 Resilio 的 `drv/` 已备好 `quick449.zip` 和 `panvk-mali-g2-droiddeck-exp449a-d80648a-d3a6eac4.zip`，整包 SHA256 为 `75ed0eb922e9745ced7062a837d24c1e8a83580468940dba56e035baefb7d070`。平板离线，未安装、未发布。
+
+33. **用空闲寄存器保留计算着色器的溢出值（exp450b，2026-12-25）**。提交 `0e532ed` 增加 v15 的 `PAN_G2_SPILL` 位 2，默认关闭。exp450a 使 12 个压力样本的程序字节数或指令数增加。exp450b 保留原始溢出代价用于选择变体，统计时扣除改成 MOV 的读写。
+   - ARM64 Linux 在 QEMU 和 fakekbase 下对照 3 与 7。134 个 Tiny Glade 样本和 23 个压力样本中仅 6 个游戏着色器改变。实际寄存器用量和算术估算周期增加，档位仍为 64，TLS 分配、程序字节数和指令数均未增加。FLOW 和 SPILL 检查无报错。
+   - §17 重视角 18 个采样区间中每次都出现的全分辨率景深、半分辨率景深和 `halfres_all`（均为 `6f`）、GI 候选追踪、生成 HZB 的静态溢出写入和读回总数分别为 42 → 33、34 → 25、21 → 9、125 → 108、62 → 21。另一个 `halfres_all` 变体 `72` 为 85 → 73。另比对寄存器分配后的 381 份变体，62 份改变，181 次写入和 357 次读回改为 MOV，消除 8 次冗余读回。
+   - 另对 157 个样本同时启用 `PAN_G2_ISEL=96174335`（位 24、26）和 `PAN_G2_LATENCY=224`（位 7），切换 `PAN_G2_SPILL` 3 → 7 仍有 6 个改变。TLS 宽度和等待检查无报错。`halfres_all` 的 `6f` 少一次合并机会，指令数 2269 → 2270，其余 5 个未增加。实机先单独验证溢出优化。
+   - 提交 `eccfd17` 增加[分支用例及板端检查](BUILD_AND_TEST.md#计算着色器的寄存器压力)。llvmpipe 上 8 种分支用例的 2048 个输出、原模式的 256 个输出均与独立 CPU 参考一致，普通用户运行脚本通过。QEMU 下用 Linux 库模拟 Android 的 ISEL、LATENCY、SPILL 设置，1 → 5 时 8 个用例各少 2 写、4 读。Linux 3 → 7 时 8 个均未改变。
+   - 电脑端 Resilio 的 `drv/` 已备好 `quick450.zip` 和 `panvk-mali-g2-droiddeck-exp450b-952e771-88c29ac6.zip`，整包 SHA256 为 `db2776f88a4f65da8e56884ce8cb89325d4f07069114d7466cef2eb2155c958f`。未安装、未发布，Mali 输出和实机性能待测。
