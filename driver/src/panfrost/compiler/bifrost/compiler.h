@@ -1408,6 +1408,8 @@ typedef struct {
    unsigned loop_count;
    unsigned spills;
    unsigned fills;
+   unsigned g2_saved_spills, g2_saved_fills;
+   uint64_t g2_saved_spill_cost;
 
    /* Pre-RA scheduling: 0 the greedy bottom-up pass alone, 1 also the depth-first and
     * top-down candidates (see bi_pressure_schedule) */

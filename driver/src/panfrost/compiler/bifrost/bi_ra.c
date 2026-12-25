@@ -10,6 +10,7 @@
 #include "compiler.h"
 #include "nodearray.h"
 #include "valhall.h"
+#include "valhall/va_compiler.h"
 
 struct lcra_state {
    unsigned node_count;
@@ -1607,6 +1608,85 @@ op_is_store(enum bi_opcode op)
    }
 }
 
+static bool
+g2_keep_spills_in_registers(bi_context *ctx, unsigned bytes)
+{
+   bi_block *entry = bi_start_block(&ctx->blocks);
+   uint64_t free_regs = UINT64_MAX << 48;
+   uint64_t stored = 0, blocked = 0;
+   unsigned reads[64] = {0};
+   unsigned regs[64] = {0};
+
+   bi_foreach_block(ctx, block) {
+      bi_foreach_instr_in_block(block, I) {
+         free_regs &= ~(bi_instr_read_mask(I, false) | bi_instr_write_mask(I));
+         if (!free_regs)
+            return false;
+
+         unsigned words = va_direct_tls_words(I);
+         if (!words) {
+            if ((op_is_load(I->op) || op_is_store(I->op)) && I->seg == BI_SEG_TL)
+               return false;
+            bi_foreach_src(I, s) {
+               if (I->src[s].type == BI_INDEX_FAU && I->src[s].value == BIR_FAU_TLS_PTR)
+                  return false;
+            }
+            continue;
+         }
+
+         unsigned slot = I->byte_offset / 4;
+         if (slot + words > ARRAY_SIZE(reads) || (slot + words) * 4 > bytes)
+            return false;
+         uint64_t mask = BITFIELD64_MASK(words) << slot;
+         bool load = I->nr_dests != 0;
+         bi_index r = load ? I->dest[0] : I->src[0];
+         if (words != 1 || r.type != BI_INDEX_REGISTER ||
+             !bi_is_value_equiv(r, bi_register(r.value))) {
+            blocked |= mask;
+         } else if (load) {
+            if (!(stored & mask))
+               blocked |= mask;
+            reads[slot]++;
+         } else {
+            if (block != entry || (stored & mask))
+               blocked |= mask;
+            stored |= mask;
+         }
+      }
+   }
+
+   uint64_t slots = stored & ~blocked;
+   while (free_regs && slots) {
+      unsigned best = 0, score = 0;
+      u_foreach_bit64(slot, slots) {
+         if (reads[slot] > score) {
+            best = slot;
+            score = reads[slot];
+         }
+      }
+      if (!score)
+         break;
+      regs[best] = u_bit_scan64(&free_regs);
+      slots &= ~BITFIELD64_BIT(best);
+   }
+
+   if (slots == (stored & ~blocked))
+      return false;
+
+   bi_foreach_instr_global_safe(ctx, I) {
+      if (va_direct_tls_words(I) != 1 || !regs[I->byte_offset / 4])
+         continue;
+      bi_index saved = bi_register(regs[I->byte_offset / 4]);
+      bi_builder b = bi_init_builder(ctx, bi_before_instr(I));
+      if (I->nr_dests)
+         bi_mov_i32_to(&b, I->dest[0], saved);
+      else
+         bi_mov_i32_to(&b, saved, I->src[0]);
+      bi_remove_instruction(I);
+   }
+   return true;
+}
+
 static void
 compute_spill_cost(bi_context *ctx)
 {
@@ -1801,10 +1881,28 @@ bi_register_allocate(bi_context *ctx)
    assert(success);
    assert(l != NULL);
 
+   const bool no_scratch = !ctx->info.tls_size;
    if (ctx->arch >= 9)
       spill_count = ALIGN_POT(spill_count, 16);
    ctx->info.tls_size = spill_count;
    bi_install_registers(ctx, l);
+   if (ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE &&
+       ctx->info.work_reg_count == BI_MAX_REGS && no_scratch &&
+       spill_count && spill_count <= 256 && (pan_g2_spill() & BITFIELD_BIT(2)) &&
+       g2_keep_spills_in_registers(ctx, spill_count)) {
+      const unsigned spills = ctx->spills, fills = ctx->fills;
+      const uint64_t cost = ctx->spill_cost;
+      compute_spill_cost(ctx);
+      ctx->g2_saved_spills = spills - ctx->spills;
+      ctx->g2_saved_fills = fills - ctx->fills;
+      ctx->g2_saved_spill_cost = cost - ctx->spill_cost;
+      if (getenv("PAN_G2_RA_STATS"))
+         fprintf(stderr, "RA_TLS remaining_spills=%u remaining_fills=%u\n",
+                 ctx->spills, ctx->fills);
+      ctx->spills = spills;
+      ctx->fills = fills;
+      ctx->spill_cost = cost;
+   }
 
    lcra_free(l);
 }
