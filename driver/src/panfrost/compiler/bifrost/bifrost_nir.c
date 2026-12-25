@@ -2783,6 +2783,20 @@ bi_count_nir_instrs(nir_shader *nir)
    return count;
 }
 
+static bool
+bi_try_compute_gcm(nir_shader *nir, unsigned arch, unsigned gcm_vn)
+{
+   if (arch != 15 || nir->info.stage != MESA_SHADER_COMPUTE ||
+       !(gcm_vn & BITFIELD_BIT(4)))
+      return false;
+
+   nir_foreach_block(block, nir_shader_get_entrypoint(nir)) {
+      if (block->successors[1])
+         return true;
+   }
+   return false;
+}
+
 void
 bifrost_compile_shader_nir(nir_shader *nir,
                            const struct pan_compile_inputs *inputs,
@@ -2835,7 +2849,8 @@ bifrost_compile_shader_nir(nir_shader *nir,
    const bool force_vn = gcm_vn & (is_fs ? 1 : 2);
    nir_shader *gcm_nir = NULL;
 
-   if (!force_vn && (gcm_vn & 4) && is_fs && !inputs->is_blend && !bi_use_kraid(nir, arch))
+   if (!force_vn && ((is_fs && (gcm_vn & 4)) || bi_try_compute_gcm(nir, arch, gcm_vn)) &&
+       !inputs->is_blend && !bi_use_kraid(nir, arch))
       gcm_nir = nir_shader_clone(NULL, nir);
 
    bi_optimize_late_gcm(nir, arch, force_vn);
@@ -2857,7 +2872,9 @@ bifrost_compile_shader_nir(nir_shader *nir,
          NIR_PASS(_, gcm_nir, pan_nir_g2_fuse_tex_dual);
       bi_scalarize_consts_and_phis(gcm_nir, arch);
 
-      if (bi_count_nir_instrs(gcm_nir) * 20 > bi_count_nir_instrs(nir) * 19) {
+      unsigned orig = bi_count_nir_instrs(nir);
+      unsigned alt = bi_count_nir_instrs(gcm_nir);
+      if (is_fs ? alt * 20 > orig * 19 : alt >= orig) {
          ralloc_free(gcm_nir);
          gcm_nir = NULL;
       }

@@ -1,0 +1,19 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x=64) in;
+layout(set=0, binding=0, std430) writeonly restrict buffer Output { uint dst[]; };
+layout(set=0, binding=1, std430) readonly restrict buffer Input { uint src[]; };
+void main()
+{
+   uint i = gl_GlobalInvocationID.x;
+   uint j = (17u * i + 11u) & 2047u;
+   uint m = src[i] & 3u;
+   [[branch]] if (m == 0u)
+      dst[i] = src[j] * 7u + src[i + 1u];
+   else if (m == 1u)
+      dst[i] = (src[j] ^ i) + src[i + 2u];
+   else if (m == 2u)
+      dst[i] = (src[j] - 13u) ^ src[i + 3u];
+   else
+      dst[i] = src[j] + 1u;
+}

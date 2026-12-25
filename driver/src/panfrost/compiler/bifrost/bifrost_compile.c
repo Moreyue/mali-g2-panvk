@@ -5720,11 +5720,17 @@ g2_try_slack(bi_context *ctx, nir_shader *nir, const struct pan_compile_inputs *
    return ctx;
 }
 
-/* gcm_nir (PAN_G2_GCM_VN bit 2): the same shader with value numbering turned on in global code
+static bool
+g2_compute_gcm_better(const struct valhall_stats *orig, const struct valhall_stats *alt)
+{
+   return alt->instrs < orig->instrs && alt->code_size <= orig->code_size &&
+          alt->cycles <= orig->cycles && alt->ls <= orig->ls && alt->t <= orig->t &&
+          (alt->ls < orig->ls || alt->t < orig->t);
+}
+
+/* gcm_nir: the same shader with value numbering turned on in global code
  * motion, or NULL. Merging equal values from sibling blocks makes them live across more of the
- * shader, which on some shaders costs a register step or new spills, so both are compiled and
- * the value-numbered one is kept only when it is at least 5% smaller and costs nothing in
- * registers. */
+ * shader, which on some shaders costs a register step or new spills. */
 void
 bi_compile_variant_gcm(nir_shader *nir, nir_shader *gcm_nir,
                        const struct pan_compile_inputs *inputs,
@@ -5795,7 +5801,7 @@ bi_compile_variant_gcm(nir_shader *nir, nir_shader *gcm_nir,
    }
 
    /* No higher register step, no more spill and fill instructions, no more TLS. */
-   if (gcm_nir && !ctx->g2_lcra_gave_up) {
+   if (gcm_nir && ctx->stage == MESA_SHADER_FRAGMENT && !ctx->g2_lcra_gave_up) {
       const size_t end = binary->size;
       void *first = malloc(end - offset);
       bool keep = false;
@@ -5979,6 +5985,36 @@ bi_compile_variant_gcm(nir_shader *nir, nir_shader *gcm_nir,
        (pan_g2_spill() & 2))
       ctx = g2_try_slack(ctx, nir, inputs, binary, info, stats, idvs, offset, &info_before,
                          0, 1, true);
+
+   if (gcm_nir && ctx->stage == MESA_SHADER_COMPUTE && !ctx->g2_lcra_gave_up &&
+       !ctx->spills && !ctx->fills) {
+      assert(offset == 0 && idvs == BI_IDVS_NONE);
+      struct pan_shader_info orig = *info;
+      struct util_dynarray alt;
+      util_dynarray_init(&alt, NULL);
+      *info = info_before;
+      unsigned mode = ctx->g2_sched_mode | ctx->g2_lat_off;
+      if (ctx->g2_lat_used)
+         mode |= G2_LAT_SHADER | (ctx->g2_latency & 0xff00);
+
+      bi_context *other =
+         bi_compile_variant_nir(gcm_nir, inputs, &alt, info, stats, idvs, mode,
+                                ctx->g2_ssa_slack, 1, 0);
+      if (!other->g2_lcra_gave_up && !other->spills && !other->fills &&
+          other->info.work_reg_count <= ctx->info.work_reg_count &&
+          other->info.tls_size <= ctx->info.tls_size && alt.size <= binary->size &&
+          g2_compute_gcm_better(&orig.stats.valhall, &stats->valhall)) {
+         ralloc_free(ctx);
+         ctx = other;
+         nir = gcm_nir;
+         memcpy(binary->data, alt.data, alt.size);
+         binary->size = alt.size;
+      } else {
+         ralloc_free(other);
+         *info = orig;
+      }
+      util_dynarray_fini(&alt);
+   }
 
    /* A register is preloaded <==> it is live before the first block */
    bi_block *first_block = list_first_entry(&ctx->blocks, bi_block, link);
