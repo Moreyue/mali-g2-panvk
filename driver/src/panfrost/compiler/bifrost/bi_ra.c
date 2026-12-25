@@ -1609,6 +1609,55 @@ op_is_store(enum bi_opcode op)
 }
 
 static bool
+g2_forward_saved_fill(bi_block *block, bi_instr *load, unsigned reg)
+{
+   const unsigned dst = load->dest[0].value;
+   const uint64_t bit = BITFIELD64_BIT(dst);
+   bi_index *uses[8];
+   unsigned count = 0, distance = 0;
+
+   bi_foreach_instr_in_block_from(block, I, bi_next_op(load)) {
+      if (++distance > 32 || bi_is_branch(I))
+         return false;
+
+      if (bi_instr_read_mask(I, false) & bit) {
+         const struct va_opcode_info *info = &valhall_opcodes[I->op];
+         if (info->unit > VA_UNIT_SFU || !info->has_dest ||
+             info->nr_staging_srcs || info->nr_staging_dests ||
+             info->nr_srcs != I->nr_srcs || bi_get_opcode_props(I)->message ||
+             bi_side_effects(I))
+            return false;
+
+         bi_foreach_src(I, s) {
+            if (I->src[s].type != BI_INDEX_REGISTER)
+               continue;
+            if (bi_count_read_registers(I, s) != 1 ||
+                va_src_info(I->op, s).size == VA_SIZE_64)
+               return false;
+            if (I->src[s].value == dst) {
+               if (count == ARRAY_SIZE(uses))
+                  return false;
+               uses[count++] = &I->src[s];
+            }
+         }
+      }
+
+      if (!(bi_instr_write_mask(I) & bit))
+         continue;
+
+      if (!count || I->nr_dests != 1 || I->dest[0].type != BI_INDEX_REGISTER ||
+          I->dest[0].swizzle != BI_SWIZZLE_H01)
+         return false;
+
+      for (unsigned i = 0; i < count; ++i)
+         uses[i]->value = reg;
+      return true;
+   }
+
+   return false;
+}
+
+static bool
 g2_keep_spills_in_registers(bi_context *ctx, unsigned bytes)
 {
    bi_block *entry = bi_start_block(&ctx->blocks);
@@ -1673,16 +1722,21 @@ g2_keep_spills_in_registers(bi_context *ctx, unsigned bytes)
    if (slots == (stored & ~blocked))
       return false;
 
-   bi_foreach_instr_global_safe(ctx, I) {
-      if (va_direct_tls_words(I) != 1 || !regs[I->byte_offset / 4])
-         continue;
-      bi_index saved = bi_register(regs[I->byte_offset / 4]);
-      bi_builder b = bi_init_builder(ctx, bi_before_instr(I));
-      if (I->nr_dests)
-         bi_mov_i32_to(&b, I->dest[0], saved);
-      else
-         bi_mov_i32_to(&b, saved, I->src[0]);
-      bi_remove_instruction(I);
+   const bool forward = pan_g2_spill() & BITFIELD_BIT(3);
+   bi_foreach_block(ctx, block) {
+      bi_foreach_instr_in_block_safe(block, I) {
+         if (va_direct_tls_words(I) != 1 || !regs[I->byte_offset / 4])
+            continue;
+         bi_index saved = bi_register(regs[I->byte_offset / 4]);
+         bi_builder b = bi_init_builder(ctx, bi_before_instr(I));
+         if (I->nr_dests) {
+            if (!forward || !g2_forward_saved_fill(block, I, saved.value))
+               bi_mov_i32_to(&b, I->dest[0], saved);
+         } else {
+            bi_mov_i32_to(&b, saved, I->src[0]);
+         }
+         bi_remove_instruction(I);
+      }
    }
    return true;
 }
