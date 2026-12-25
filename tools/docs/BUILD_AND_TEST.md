@@ -124,11 +124,15 @@ Vulkan 两组均用 1.3 的 synchronization2。窄屏障仅同步计算阶段目
 - `chain` 连续更新同一范围，每次派发后加屏障。加 `--uav` 后依次运行窄 Vulkan、宽 Vulkan、DX12、DX12、宽 Vulkan、窄 Vulkan。
 - `split` 写独立范围，批末加屏障。依次运行窄 Vulkan、DX12、DX12、窄 Vulkan。未加 `--uav` 的 `chain` 也用这个顺序。
 
-每个进程先预热 3 批，默认再测 31 批。两种 API 都在命令缓冲内安排 GPU 时间戳读回。摘要以微秒/批给出录制、提交、等待、GPU 和整批墙钟的中位数与 P95。`record_submit` 先逐批相加录制与提交时间，再统计中位数和 P95。CPU 核时、GPU 时间和墙钟有重叠，不能相加。
+每个进程先预热 3 批，默认再测 31 批。默认模式下两种 API 都在命令缓冲内安排 GPU 时间戳读回。摘要以微秒/批给出录制、提交、等待、GPU 和整批墙钟的中位数与 P95。`record_submit` 先逐批相加录制与提交时间，再统计中位数和 P95。CPU 核时、GPU 时间和墙钟有重叠，不能相加。
 
 每批平均 CPU 核时分为全进程 `process_mean`、调用线程 `caller_mean` 和二者之差 `other_threads_mean`。差值涵盖同进程所有其他线程，不含外部服务。任一轮原始核时缺失或为 0 时，对应均值和相关差值为 `null`。若调用线程核时超过进程核时，其他线程核时也记为 `null`。旧日志仍可复算，缺少调用线程数据时无法拆分。
 
 用 `dx_minus_vk` 比较 DX12 和窄 Vulkan，`uav_minus_vk` 比较屏障范围，`dx_minus_uav` 比较 DX12 和宽 Vulkan。后缀 `_median_us` 和 `_p95_us` 分别表示两种路径的中位数之差和 P95 之差。`_process_mean_us`、`_caller_mean_us` 和 `_other_threads_mean_us` 分别给出上述三项 CPU 核时之差。`_run_batch_medians_us` 按正序、逆序分别给出整批墙钟的中位数之差。两条 API 路径及驱动都会影响差值，无法单独归因于转译层，也不能推算游戏帧率。
+
+**多批在途（2.72 §82）。** 重建四个基准程序并更新 `measure.py`。在上述 Wine 会话和应用侧分别直接运行 `measure.py wine` 和 `measure.py linux-arm64`，保留各自的启动参数。后者传入 `--linuxfs` 和 `--driver` 的绝对路径。用不同结果目录分别加 `--inflight 1`、`--inflight 3`，均加 `--samples 127 --require-vkd3d`。读回时 `measure.py read` 自动识别深度。单独调用基准程序用 `--inflight=N`，N 为 1–4，不能同时用 `--record-only` 或 `DX_BENCH_WAIT_DIAG=1`。
+
+两档均关闭 GPU 时间戳查询，逐批提交并发出围栏信号，达到深度后等待最早一批。预热和测量分别排空。比较 `elapsed_mean`（整轮含末尾排空的平均 µs/批）、正逆序的 `run_elapsed_mean_us` 和 `dx_minus_vk_elapsed_mean_us`。`iteration` 计一次循环，`wait` 可能等的是较早的提交，不能当作当前批次的完成延迟。基准程序控制的是应用允许的在途批数，驱动另有 `PANVK_KBASE_MAX_INFLIGHT` 限制。
 
 **64 位基址检查（2.72 §32）。** 用 `glslangValidator -V --target-env vulkan1.1 tools/fixtures/shadd_base.comp -o shadd_base.spv` 编译。将生成的 SPIR-V、Android 版 `vulkan_csrun` 和 [shadd_base_check.sh](../device/shadd_base_check.sh) 放在 `quick449.zip` 根目录。普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限。脚本拒绝 root，分别用 5 和 21 各跑 3 次并校验完整输出。
 
