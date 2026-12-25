@@ -907,12 +907,12 @@ struct panvk_cmd_buffer {
       /* g2_xfer_w/r only cover buffer memory: no image takes part. */
       bool g2_xfer_bufonly;
       /* PANVK_G2_VT_TRACK bit 12: a dispatch of the application is being recorded; its arguments
-       * and predicate, and which of the waits still deferred it goes ahead of (keep), looked up
+       * and predicate (or, when fill[1] is set, vkCmdFillBuffer and the memory it writes), and which of the waits still deferred it goes ahead of (keep), looked up
        * once for the sync points in point. */
       struct {
          bool active, valid;
          uint32_t mask, keep;
-         uint64_t args, cond;
+         uint64_t args, cond, fill[2];
          int32_t point[PANVK_SUBQUEUE_COUNT];
       } g2_ahead;
       uint64_t g2_xfer_w[2], g2_xfer_r[2];
@@ -1154,6 +1154,9 @@ uintptr_t panvk_per_arch(g2_compute_pos)(struct panvk_cmd_buffer *cmdbuf);
 void panvk_per_arch(g2_track_own_compute)(struct panvk_cmd_buffer *cmdbuf, bool begin);
 /* The same; flush false: the waits barriers left deferred for the compute subqueue stay deferred
  * (what is recorded in between depends on none of them). */
+/* Whether PANVK_G2_VT_TRACK bit 12 applies to what is recorded next on the compute subqueue. */
+bool panvk_per_arch(g2_ahead_on)(const struct panvk_cmd_buffer *cmdbuf);
+void panvk_per_arch(g2_track_fill_begin)(struct panvk_cmd_buffer *cmdbuf, uint64_t lo, uint64_t hi);
 void panvk_per_arch(g2_track_own_compute_ex)(struct panvk_cmd_buffer *cmdbuf, bool begin,
                                              bool flush);
 void panvk_per_arch(g2_track_dispatch)(struct panvk_cmd_buffer *cmdbuf,

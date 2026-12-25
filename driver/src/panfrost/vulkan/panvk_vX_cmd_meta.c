@@ -1267,7 +1267,7 @@ panvk_per_arch(CmdFillBuffer)(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
 #if PAN_ARCH == 15
    /* PANVK_G2_VT_TRACK: what it writes, so that later work does not count it as writing all
     * of memory (exp310). */
-   panvk_per_arch(g2_track_own_compute)(cmdbuf, true);
+   panvk_per_arch(g2_track_fill_begin)(cmdbuf, addr, addr + range);
    if (panvk_per_arch(g2_vt_track)()) {
       struct g2_track *t = &cmdbuf->state.g2_track;
 
@@ -1280,7 +1280,8 @@ panvk_per_arch(CmdFillBuffer)(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
       struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
       struct cs_index dst = cs_scratch_reg64(b, 0), value = cs_scratch_reg32(b, 2);
 
-      panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
+      if (!cmdbuf->state.g2_ahead.active)
+         panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
       cs_move64_to(b, dst, addr);
       cs_move32_to(b, value, data);
       for (uint32_t i = 0; i < range; i += 4)

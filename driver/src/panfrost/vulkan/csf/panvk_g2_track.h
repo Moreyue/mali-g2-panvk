@@ -667,6 +667,23 @@ g2_track_dispatch_ahead(struct panvk_device *dev, struct panvk_g2_view_cache *vc
    return G2_AHEAD_OK;
 }
 
+/* The same for vkCmdFillBuffer, which only writes [lo, hi). */
+static inline enum g2_ahead_why
+g2_track_fill_ahead(struct panvk_device *dev, const struct g2_track *t, uint64_t lo, uint64_t hi,
+                    bool vt)
+{
+   if (g2_track_aliased(dev))
+      return G2_AHEAD_ALIASED;
+   if (vt)
+      return t->cv_for_frag ? G2_AHEAD_STAND_IN
+             : g2_ranges_hit(&t->vr[0], lo, hi) ? G2_AHEAD_BUF_W : G2_AHEAD_OK;
+   if (t->cw[0].all || t->ca[0].all)
+      return G2_AHEAD_STAND_IN;
+   return g2_ranges_hit(&t->cw[0], lo, hi) || g2_ranges_hit(&t->ca[0], lo, hi) ||
+          g2_ranges_hit(&t->cv[0], lo, hi) || g2_ranges_hit(&t->cp[0], lo, hi) ?
+             G2_AHEAD_BUF_W : G2_AHEAD_OK;
+}
+
 /* Bit 11: the vertex/tiler subqueue waits for the subqueues in mask only; what it still defers
  * stays listed. Slot 0 (render pass writes) goes with the fragment subqueue. */
 static inline void

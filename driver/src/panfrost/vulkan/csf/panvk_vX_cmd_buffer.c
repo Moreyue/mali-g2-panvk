@@ -1443,6 +1443,36 @@ panvk_per_arch(g2_track_own_compute)(struct panvk_cmd_buffer *cmdbuf, bool begin
    panvk_per_arch(g2_track_own_compute_ex)(cmdbuf, begin, true);
 }
 
+bool
+panvk_per_arch(g2_ahead_on)(const struct panvk_cmd_buffer *cmdbuf)
+{
+   return !cmdbuf->state.g2_meta_compute &&
+          (panvk_per_arch(g2_vt_track)() & (4096 | 2048 | 2)) == (4096 | 2048 | 2) &&
+          panvk_g2_live(PANVK_G2_LIVE_AHEAD, 1);
+}
+
+/* g2_track_own_compute(true) for vkCmdFillBuffer writing [lo, hi). Of the waits left for the
+ * compute subqueue it only emits those the fill needs (PANVK_G2_VT_TRACK bit 12): applications
+ * reset a counter with one before nearly every group of dispatches, which would then find nothing
+ * left to go ahead of. */
+void
+panvk_per_arch(g2_track_fill_begin)(struct panvk_cmd_buffer *cmdbuf, uint64_t lo, uint64_t hi)
+{
+   __typeof__(cmdbuf->state.g2_ahead) *ah = &cmdbuf->state.g2_ahead;
+
+   if (!panvk_per_arch(g2_vt_track)())
+      return;
+   ah->active = panvk_per_arch(g2_ahead_on)(cmdbuf);
+   ah->valid = false;
+   ah->args = ah->cond = 0;
+   ah->fill[0] = lo;
+   ah->fill[1] = hi;
+   panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, PANVK_SUBQUEUE_COMPUTE, 0,
+                                          ah->active ? PANVK_G2_LAZY_SITE_BUILDER
+                                                     : PANVK_G2_LAZY_SITE_OTHER);
+   panvk_per_arch(g2_track_own_compute_ex)(cmdbuf, true, false);
+}
+
 void
 panvk_per_arch(g2_track_own_compute_ex)(struct panvk_cmd_buffer *cmdbuf, bool begin, bool flush)
 {
@@ -1458,6 +1488,7 @@ panvk_per_arch(g2_track_own_compute_ex)(struct panvk_cmd_buffer *cmdbuf, bool be
    } else {
       t->compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
       cmdbuf->state.g2_cunk_tag = 0;
+      cmdbuf->state.g2_ahead.active = false;
    }
    t->own_compute = begin;
 }
@@ -1893,6 +1924,8 @@ g2_dispatch_ahead(struct panvk_cmd_buffer *cmdbuf, uint32_t mask)
           (x == vt && (panvk_per_arch(g2_vt_async)() & 5) != 5))
          continue;
       const enum g2_ahead_why why = panvk_per_arch(g2_vt_track)() & 8192 ? G2_AHEAD_OK :
+         ah->fill[1] ? g2_track_fill_ahead(dev, &cmdbuf->state.g2_track, ah->fill[0], ah->fill[1],
+                                           x == vt) :
          g2_track_dispatch_ahead(dev, &cmdbuf->g2_view_cache, &cmdbuf->state.g2_track,
                                  &cmdbuf->state.compute.desc_state, &cs->desc_info.g2_mem,
                                  ah->args, ah->cond, x == vt);

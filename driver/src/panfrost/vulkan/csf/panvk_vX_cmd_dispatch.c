@@ -823,10 +823,9 @@ cmd_dispatch_record(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info 
                        cmdbuf->state.cond_render.addr, cmdbuf->state.cond_render.addr + 4);
    }
    __typeof__(cmdbuf->state.g2_ahead) *ahead = &cmdbuf->state.g2_ahead;
-   ahead->active = !cmdbuf->state.g2_meta_compute &&
-                   (panvk_per_arch(g2_vt_track)() & (4096 | 2048 | 2)) == (4096 | 2048 | 2) &&
-                   panvk_g2_live(PANVK_G2_LIVE_AHEAD, 1);
+   ahead->active = panvk_per_arch(g2_ahead_on)(cmdbuf);
    ahead->valid = false;
+   ahead->fill[0] = ahead->fill[1] = 0;
    ahead->args = info->indirect.buffer_dev_addr;
    ahead->cond = cmdbuf->state.cond_render.enabled ? cmdbuf->state.cond_render.addr : 0;
    if (panvk_g2_diagnostics && (cmdbuf->state.g2_lazy.mask[PANVK_SUBQUEUE_COMPUTE] &
