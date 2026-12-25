@@ -1,0 +1,140 @@
+"""Time live slot 6 (indirect task grouping) against actual SurfaceFlinger presents.
+
+Run sample as the app and record overlapping --latency dumps as shell, in parallel.
+Read either on device or after sync. Only Python's standard library is needed.
+"""
+import argparse
+import json
+import mmap
+from pathlib import Path
+import re
+import statistics
+import struct
+import subprocess
+import time
+
+
+RECORD = struct.Struct("<514Q")
+SLOT = 6 * 4
+ORDER = (0, 1, 1, 0, 1, 0, 0, 1)
+
+
+def mark():
+    return [time.monotonic_ns(), time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW),
+            int(Path("/sys/devices/system/cpu/cpufreq/policy8/scaling_max_freq").read_text()),
+            int(Path("/sys/class/power_supply/battery/temp").read_text())]
+
+
+def check_mapping(pid, live):
+    info = live.stat()
+    for line in Path(f"/proc/{pid}/maps").read_text().splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) == 6 and int(fields[4]) == info.st_ino and fields[1].endswith("s"):
+            path = Path(fields[5])
+            if path.is_file() and path.samefile(live):
+                return
+    raise ValueError("Game is not using this live file")
+
+
+def sample(folder, live, pid, sampler):
+    check_mapping(pid, live)
+    windows = []
+    with live.open("r+b") as f, mmap.mmap(f.fileno(), 256) as data, \
+            (folder / "perf.bin").open("xb") as out, (folder / "perf.log").open("x") as log:
+        original, = struct.unpack_from("<i", data, SLOT)
+        proc = subprocess.Popen([sampler, "5000", "21500"], stdout=out, stderr=log)
+        try:
+            for mode in ORDER:
+                struct.pack_into("<i", data, SLOT, mode)
+                time.sleep(0.45)
+                start = mark()
+                time.sleep(2)
+                end = mark()
+                if proc.poll() is not None or struct.unpack_from("<i", data, SLOT)[0] != mode:
+                    raise RuntimeError("Counter stopped or live slot changed")
+                windows.append([mode, start, end])
+        finally:
+            struct.pack_into("<i", data, SLOT, original)
+            if len(windows) != len(ORDER) and proc.poll() is None:
+                proc.terminate()
+            status = proc.wait()
+        if status:
+            raise RuntimeError(f"counter_timeline exited with {status}")
+    check_mapping(pid, live)
+    (folder / "windows.json").write_text(json.dumps(windows))
+
+
+def presents(folder):
+    files = sorted(folder.glob("*.sf"), key=lambda p: int(p.stem))
+    layers = folder / "list"
+    if layers.exists():
+        names = layers.read_text().splitlines()
+        if len(names) != len(files) or len(set(names)) != 1 or not all(names):
+            raise ValueError("Missing or changed SurfaceFlinger layer")
+    seen = set()
+    previous = None
+    for path in files:
+        current = {int(fields[1]) for line in path.read_text().splitlines()
+                   if len(fields := line.split()) == 3 and 0 < int(fields[1]) < 2**62}
+        if not current or (previous is not None and previous.isdisjoint(current)):
+            raise ValueError(f"Empty or non-overlapping SurfaceFlinger history at {path}")
+        seen.update(current)
+        previous = current
+    if not seen:
+        raise ValueError("Missing SurfaceFlinger history")
+    return sorted(seen)
+
+
+def summarize(folder):
+    times = presents(folder / "win")
+    windows = json.loads((folder / "windows.json").read_text())
+    if tuple(w[0] for w in windows) != ORDER:
+        raise ValueError("Incomplete A/B sequence")
+    # Midpoint in twice raw ns. Keep only the counters we will sum.
+    counts = [(v[0]+v[1], v[6], v[34]) for v in
+              RECORD.iter_unpack((folder / "perf.bin").read_bytes())]
+    status = re.search(r"(\d+) samples, (\d+) lost", (folder / "perf.log").read_text())
+    if not counts or not status or tuple(map(int, status.groups())) != (len(counts), 0):
+        raise ValueError("Missing or lost counter samples")
+    if any(a[0] >= b[0] for a, b in zip(counts, counts[1:])):
+        raise ValueError("Invalid counter timestamps")
+    runs = []
+    last = times[0]
+    for mode, a, b in windows:
+        if not last <= a[0] < b[0] <= times[-1]:
+            raise ValueError("Overlapping windows or missing present times")
+        last = b[0]
+        t = [v for v in times if a[0] < v < b[0]]
+        if len(t) < 2:
+            raise ValueError("No complete present interval")
+        # Present timestamps use CLOCK_MONOTONIC. Convert each end separately.
+        lo, hi = 2*(t[0]+a[1]-a[0]), 2*(t[-1]+b[1]-b[0])
+        c = [v for v in counts if lo < v[0] < hi]
+        if not c or counts[0][0] > lo or counts[-1][0] < hi:
+            raise ValueError("Incomplete counter coverage")
+        d = sorted((r-l)/1e6 for l, r in zip(t, t[1:]))
+        n = len(d)
+        runs.append(dict(mode=mode, intervals=n, fps=n*1e9/(t[-1]-t[0]),
+                         p95_ms=d[int(.95*(n-1))], over20_pct=100*sum(x > 20 for x in d)/n,
+                         gpu_per_frame=sum(v[1] for v in c)/n, compute_per_frame=sum(v[2] for v in c)/n,
+                         cpu_max_khz=[a[2], b[2]], battery_deci_c=[a[3], b[3]]))
+    keys = ("fps", "p95_ms", "over20_pct", "gpu_per_frame", "compute_per_frame")
+    medians = [{k: statistics.median(r[k] for r in runs if r["mode"] == m) for k in keys}
+               for m in (0, 1)]
+    return dict(medians=medians, runs=runs, samples=len(counts))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="op", required=True)
+    record = sub.add_parser("sample")
+    record.add_argument("folder", type=Path)
+    record.add_argument("live", type=Path)
+    record.add_argument("pid", type=int)
+    record.add_argument("sampler", type=Path)
+    sub.add_parser("read").add_argument("folder", type=Path)
+    args = parser.parse_args()
+    if args.op == "sample":
+        sample(args.folder, args.live, args.pid, args.sampler.resolve())
+    else:
+        print(json.dumps(summarize(args.folder), indent=2))

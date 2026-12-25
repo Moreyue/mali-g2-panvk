@@ -1,0 +1,64 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import live_frames as live
+
+
+class LiveFramesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = Path(tmp.name)
+        self.win = self.d / "win"
+        self.win.mkdir()
+        for i, start in enumerate((1, 401)):
+            rows = [f"0 {t} 0" for t in range(start, start+501, 10)]
+            (self.win / f"{i}.sf").write_text("\n".join(["8333333", *rows, "1 9223372036854775807 0"]))
+        (self.win / "list").write_text("game#1\ngame#1\n")
+        windows = [[mode, [a, a+1000, 10, 20], [a+90, a+1090, 10, 20]]
+                   for mode, a in zip(live.ORDER, range(10, 810, 100))]
+        (self.d / "windows.json").write_text(json.dumps(windows))
+        with (self.d / "perf.bin").open("wb") as f:
+            for t in range(1000, 1900, 10):
+                row = [t, t+10] + [0]*512
+                row[6], row[34] = 100, 50
+                f.write(live.RECORD.pack(*row))
+        (self.d / "perf.log").write_text("90 samples, 0 lost")
+
+    def test_actual_present_deduplication_and_raw_clock_offset(self):
+        result = live.summarize(self.d)
+        self.assertEqual(len(live.presents(self.win)), 91)
+        self.assertEqual([r["intervals"] for r in result["runs"]], [8]*8)
+        self.assertEqual(result["medians"][0]["gpu_per_frame"], 100)
+        self.assertEqual(result["medians"][1]["compute_per_frame"], 50)
+
+    def test_switched_layer(self):
+        (self.win / "list").write_text("game#1\ngame#2\n")
+        with self.assertRaisesRegex(ValueError, "layer"):
+            live.summarize(self.d)
+
+    def test_missing_history(self):
+        (self.win / "1.sf").write_text("8333333\n1 800 0\n")
+        with self.assertRaisesRegex(ValueError, "non-overlapping"):
+            live.summarize(self.d)
+
+    def test_counter_loss(self):
+        (self.d / "perf.log").write_text("90 samples, 1 lost")
+        with self.assertRaisesRegex(ValueError, "lost"):
+            live.summarize(self.d)
+
+    def test_sampler_failure_restores_slot(self):
+        data = b"\xff"*256
+        slot = self.d / "live"
+        slot.write_bytes(data)
+        out = self.d / "failed"
+        out.mkdir()
+        with patch.object(live, "check_mapping"), patch.object(live, "mark"), \
+                patch.object(live.time, "sleep"), patch.object(live.subprocess, "Popen"):
+            with self.assertRaisesRegex(RuntimeError, "stopped"):
+                live.sample(out, slot, 1, "counter_timeline")
+        self.assertEqual(slot.read_bytes(), data)
+        self.assertFalse((out / "windows.json").exists())
