@@ -3,6 +3,7 @@
 #define COBJMACROS
 #define INITGUID
 #include "bench.h"
+#include <stdbool.h>
 #ifdef _WIN32
 #include <d3d12.h>
 #else
@@ -22,6 +23,12 @@
       exit(1); \
    } \
 } while (0)
+
+struct wait_diagnostic {
+   uint64_t execute_enqueue, signal_enqueue, null_wait;
+};
+
+static struct wait_diagnostic wait_diagnostics[256];
 
 static ID3D12Resource *
 buffer(ID3D12Device *dev, size_t bytes, D3D12_HEAP_TYPE type)
@@ -46,10 +53,12 @@ buffer(ID3D12Device *dev, size_t bytes, D3D12_HEAP_TYPE type)
 
 static void
 execute(ID3D12CommandQueue *queue, ID3D12GraphicsCommandList *list,
-        ID3D12Fence *fence, UINT64 value, uint64_t *submitted)
+        ID3D12Fence *fence, UINT64 value, uint64_t *submitted, uint64_t *executed)
 {
    ID3D12CommandList *cmd = (ID3D12CommandList *)list;
    ID3D12CommandQueue_ExecuteCommandLists(queue, 1, &cmd);
+   if (executed)
+      *executed = now_ns();
    CHECK(ID3D12CommandQueue_Signal(queue, fence, value));
    *submitted = now_ns();
    /* A null event waits on the calling thread on both implementations. */
@@ -59,6 +68,8 @@ execute(ID3D12CommandQueue *queue, ID3D12GraphicsCommandList *list,
 int
 run_bench(const struct config *c)
 {
+   const char *diagnostic = getenv("DX_BENCH_WAIT_DIAG");
+   const bool diagnose_wait = diagnostic && !strcmp(diagnostic, "1");
    ID3D12Device *dev;
    CHECK(D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&dev));
 #ifdef _WIN32
@@ -143,7 +154,7 @@ run_bench(const struct config *c)
    CHECK(ID3D12GraphicsCommandList_Close(list));
    uint64_t submitted, serial = 1;
    if (!c->record_only)
-      execute(queue, list, fence, serial++, &submitted);
+      execute(queue, list, fence, serial++, &submitted, NULL);
    for (unsigned f = 0; f < c->samples + c->warmup; f++) {
       const uint64_t start = now_ns();
       CHECK(ID3D12CommandAllocator_Reset(allocator));
@@ -166,13 +177,19 @@ run_bench(const struct config *c)
       if (c->record_only)
          continue;
       const uint64_t recorded = now_ns();
-      execute(queue, list, fence, serial++, &submitted);
+      uint64_t executed = 0;
+      execute(queue, list, fence, serial++, &submitted, diagnose_wait ? &executed : NULL);
       const uint64_t done = now_ns();
       CHECK(ID3D12Resource_Map(times, 0, NULL, &ptr));
       const uint64_t *ts = ptr;
       const uint64_t gpu = (uint64_t)((ts[1] - ts[0]) * 1e9 / hz);
       ID3D12Resource_Unmap(times, 0, &empty);
       sample(c, f, recorded - start, submitted - recorded, done - submitted, gpu);
+      if (diagnose_wait && f >= c->warmup) {
+         wait_diagnostics[f - c->warmup] = (struct wait_diagnostic){
+            executed - recorded, submitted - executed, done - submitted,
+         };
+      }
    }
 
    int rc = 0;
@@ -185,10 +202,38 @@ run_bench(const struct config *c)
    ID3D12GraphicsCommandList_ResourceBarrier(list, 1, &trans);
    ID3D12GraphicsCommandList_CopyBufferRegion(list, back, 0, data, 0, bytes);
    CHECK(ID3D12GraphicsCommandList_Close(list));
-   execute(queue, list, fence, serial, &submitted);
+   execute(queue, list, fence, serial, &submitted, NULL);
    CHECK(ID3D12Resource_Map(back, 0, NULL, &ptr));
    rc = verify(c, ptr);
    ID3D12Resource_Unmap(back, 0, &empty);
+   if (diagnose_wait && !rc) {
+      const unsigned iterations = 4096, warmup = 16;
+      const UINT64 completed = ID3D12Fence_GetCompletedValue(fence);
+      if (completed == UINT64_MAX || completed < serial) {
+         fprintf(stderr, "wait diagnostic fence is not complete\n");
+         rc = 1;
+         goto release;
+      }
+      CHECK(ID3D12Device_GetDeviceRemovedReason(dev));
+      for (unsigned i = 0; i < warmup; i++)
+         CHECK(ID3D12Fence_SetEventOnCompletion(fence, serial, NULL));
+      const uint64_t fast_start = now_ns();
+      for (unsigned i = 0; i < iterations; i++)
+         CHECK(ID3D12Fence_SetEventOnCompletion(fence, serial, NULL));
+      const uint64_t fast_elapsed = now_ns() - fast_start;
+      fprintf(stderr, "dx_wait_diag v=1 mode=%s groups=%u dispatches=%u samples=%u "
+              "warmup=%u shared=%u fast_iterations=%u fast_warmup=%u\n",
+              c->independent ? "split" : "chain", c->groups, c->dispatches,
+              c->samples, c->warmup, c->shared, iterations, warmup);
+      for (unsigned i = 0; i < c->samples; i++) {
+         const struct wait_diagnostic *d = &wait_diagnostics[i];
+         fprintf(stderr, "dx_wait_diag sample=%u execute_enqueue_ns=%" PRIu64
+                 " signal_enqueue_ns=%" PRIu64 " null_wait_ns=%" PRIu64 "\n",
+                 i, d->execute_enqueue, d->signal_enqueue, d->null_wait);
+      }
+      fprintf(stderr, "dx_wait_diag fast_iterations=%u fast_elapsed_ns=%" PRIu64 "\n",
+              iterations, fast_elapsed);
+   }
 release:
    ID3D12GraphicsCommandList_Release(list);
    ID3D12CommandAllocator_Release(allocator);
