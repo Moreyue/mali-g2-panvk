@@ -141,7 +141,8 @@ run_bench(const struct config *c)
    uav.UAV.pResource = data;
    CHECK(ID3D12GraphicsCommandList_Close(list));
    uint64_t submitted, serial = 1;
-   execute(queue, list, fence, serial++, &submitted);
+   if (!c->record_only)
+      execute(queue, list, fence, serial++, &submitted);
    for (unsigned f = 0; f < c->samples + c->warmup; f++) {
       const uint64_t start = now_ns();
       CHECK(ID3D12CommandAllocator_Reset(allocator));
@@ -161,6 +162,8 @@ run_bench(const struct config *c)
       ID3D12GraphicsCommandList_ResolveQueryData(list, queries, D3D12_QUERY_TYPE_TIMESTAMP,
                                                0, 2, times, 0);
       CHECK(ID3D12GraphicsCommandList_Close(list));
+      if (c->record_only)
+         continue;
       const uint64_t recorded = now_ns();
       execute(queue, list, fence, serial++, &submitted);
       const uint64_t done = now_ns();
@@ -171,6 +174,9 @@ run_bench(const struct config *c)
       sample(c, f, recorded - start, submitted - recorded, done - submitted, gpu);
    }
 
+   int rc = 0;
+   if (c->record_only)
+      goto release;
    CHECK(ID3D12CommandAllocator_Reset(allocator));
    CHECK(ID3D12GraphicsCommandList_Reset(list, allocator, NULL));
    trans.Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -180,8 +186,9 @@ run_bench(const struct config *c)
    CHECK(ID3D12GraphicsCommandList_Close(list));
    execute(queue, list, fence, serial, &submitted);
    CHECK(ID3D12Resource_Map(back, 0, NULL, &ptr));
-   int rc = verify(c, ptr);
+   rc = verify(c, ptr);
    ID3D12Resource_Unmap(back, 0, &empty);
+release:
    ID3D12GraphicsCommandList_Release(list);
    ID3D12CommandAllocator_Release(allocator);
    ID3D12QueryHeap_Release(queries);

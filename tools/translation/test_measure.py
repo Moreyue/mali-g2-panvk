@@ -1,6 +1,7 @@
 import unittest
 
 from measure import parse, summarize
+import record
 
 
 def probe(api, *, abi="linux-arm64", digest="12345678", gpu=6000):
@@ -11,6 +12,22 @@ def probe(api, *, abi="linux-arm64", digest="12345678", gpu=6000):
 
 
 class MeasureTests(unittest.TestCase):
+    def test_record_only_is_not_a_timing_run(self):
+        header = ("record-only api=d3d12 abi=linux-arm64 mode=chain groups=1 "
+                  "dispatches=128 samples=1 warmup=3\nadapter=" + "a" * 32 +
+                  "\nrecorded batches=4 dispatches=512\n")
+        with self.assertRaises(ValueError):
+            parse(header)
+        prefix = "PANVK_G2_V1 pid=1 tid=1 t=0.0 "
+        dispatch = prefix + "dispatch 1x1x1 sh=12345678 wg=64x1x1 glob=1 tls=0 wls=0\n"
+        barrier = prefix + "barrier " + record.WIDE + "\n"
+        events = (dispatch + barrier) * 512
+        record.summarize(header, events, "d3d12", "chain")
+        for bad in (events[:-len(barrier)], events[len(dispatch):],
+                    events.replace(record.WIDE, record.NARROW)):
+            with self.assertRaises(ValueError):
+                record.summarize(header, bad, "d3d12", "chain")
+
     def test_wide_barrier_control(self):
         vk = parse(probe("vulkan"))
         wide = parse(probe("vulkan-uav", gpu=9000))

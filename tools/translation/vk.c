@@ -320,13 +320,15 @@ run_bench(const struct config *c)
       .commandBufferCount = 1,
       .pCommandBuffers = &command,
    };
-   VKBENCH_CHECK(vkBeginCommandBuffer(command, &begin_info));
-   vkCmdFillBuffer(command, buffer, 0, bytes, 0);
-   vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 1, &barrier, 0, NULL);
-   VKBENCH_CHECK(vkEndCommandBuffer(command));
-   VKBENCH_CHECK(vkQueueSubmit(queue, 1, &submit, fence));
-   VKBENCH_CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
+   if (!c->record_only) {
+      VKBENCH_CHECK(vkBeginCommandBuffer(command, &begin_info));
+      vkCmdFillBuffer(command, buffer, 0, bytes, 0);
+      vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 1, &barrier, 0, NULL);
+      VKBENCH_CHECK(vkEndCommandBuffer(command));
+      VKBENCH_CHECK(vkQueueSubmit(queue, 1, &submit, fence));
+      VKBENCH_CHECK(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX));
+   }
 
    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
    /* Match vkd3d-proton 3.2's legacy buffer UAV barrier on a graphics +
@@ -380,6 +382,8 @@ run_bench(const struct config *c)
                                    VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
       }
       VKBENCH_CHECK(vkEndCommandBuffer(command));
+      if (c->record_only)
+         continue;
       const uint64_t record_end = now_ns();
       VKBENCH_CHECK(vkResetFences(device, 1, &fence));
       VKBENCH_CHECK(vkQueueSubmit(queue, 1, &submit, fence));
@@ -406,6 +410,10 @@ run_bench(const struct config *c)
              wait_end - submit_end, gpu_ns);
    }
 
+   if (c->record_only) {
+      result = 0;
+      goto done;
+   }
    VKBENCH_CHECK(vkResetCommandBuffer(command, 0));
    VKBENCH_CHECK(vkBeginCommandBuffer(command, &begin_info));
    barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;

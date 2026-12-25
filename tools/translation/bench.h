@@ -12,7 +12,7 @@
 #endif
 
 struct config {
-   unsigned groups, dispatches, samples, warmup, independent, wide;
+   unsigned groups, dispatches, samples, warmup, independent, wide, record_only;
 };
 
 static void
@@ -124,17 +124,18 @@ int run_bench(const struct config *c);
 int
 main(int argc, char **argv)
 {
-   if (argc != 5 || (strcmp(argv[1], "chain") && strcmp(argv[1], "split")
+   if ((argc != 5 && (argc != 6 || strcmp(argv[5], "--record-only"))) ||
+       (strcmp(argv[1], "chain") && strcmp(argv[1], "split")
 #ifndef BENCH_D3D12
                      && strcmp(argv[1], "chain-uav")
 #endif
                      )) {
-      fprintf(stderr, "usage: %s chain|split groups dispatches samples\n", argv[0]);
+      fprintf(stderr, "usage: %s chain|split groups dispatches samples [--record-only]\n", argv[0]);
       return 2;
    }
    struct config c = {arg(argv[2], 65535), arg(argv[3], 4096),
                       arg(argv[4], 256), 3, !strcmp(argv[1], "split"),
-                      !strcmp(argv[1], "chain-uav")};
+                      !strcmp(argv[1], "chain-uav"), argc == 6};
    if ((uint64_t)c.groups * c.dispatches > 262144) {
       fprintf(stderr, "groups * dispatches exceeds 262144\n");
       return 2;
@@ -152,11 +153,17 @@ main(int argc, char **argv)
 #else
    const char *abi = "linux-host";
 #endif
-   printf("bench api=%s abi=%s mode=%s groups=%u dispatches=%u samples=%u warmup=%u\n",
-          api, abi, c.independent ? "split" : "chain", c.groups, c.dispatches, c.samples, c.warmup);
+   printf("%s api=%s abi=%s mode=%s groups=%u dispatches=%u samples=%u warmup=%u\n",
+          c.record_only ? "record-only" : "bench", api, abi, c.independent ? "split" : "chain",
+          c.groups, c.dispatches, c.samples, c.warmup);
    int status = run_bench(&c);
    if (status)
       return status;
+   if (c.record_only) {
+      printf("recorded batches=%u dispatches=%u\n", c.warmup + c.samples,
+             (c.warmup + c.samples) * c.dispatches);
+      return 0;
+   }
    printf("process_ns=%" PRIu64 "\n", cpu_start && cpu_end > cpu_start ? cpu_end - cpu_start : 0);
    for (unsigned i = 0; i < c.samples; i++) {
       const struct timing *t = &timings[i];
