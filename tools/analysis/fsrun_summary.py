@@ -48,14 +48,45 @@ def windows(lines, skip):
                 raise ValueError(f"Output hash mismatch for {case} {mode}")
             runs.append(dict(case=case, mode=mode, start=start, end=end,
                              hash=fields["hash"], submit_us=int(fields["frame_us"]),
-                             dispatches=frames * passes, samples=0,
+                             frames=frames, passes=passes, dispatches=frames * passes, samples=0,
                              totals=dict.fromkeys(COUNTERS, 0)))
     if pending or not runs:
         raise ValueError("Incomplete log or no measured runs")
     return runs
 
 
-def summarize(lines, stream, skip=0):
+def paired_runs(runs, baseline, end):
+    cases = defaultdict(list)
+    for run in runs:
+        cases[run["case"]].append(run)
+    kept, comparisons = [], []
+    for case, group in sorted(cases.items()):
+        modes = {r["mode"] for r in group} - {baseline}
+        if len(modes) != 1 or len(group) % 2:
+            raise ValueError(f"Expected pairs of two modes for {case}")
+        variant = modes.pop()
+        if len({(r["frames"], r["passes"]) for r in group}) != 1:
+            raise ValueError(f"Unequal workload for {case}")
+        deltas = []
+        for i in range(0, len(group), 2):
+            a, b = group[i:i+2]
+            if a["mode"] == b["mode"]:
+                raise ValueError(f"Repeated mode in pair for {case}")
+            if b["end"] > end:
+                continue
+            kept.extend((a, b))
+            if b["mode"] == baseline:
+                a, b = b, a
+            deltas.append(b["submit_us"] - a["submit_us"])
+        if not deltas:
+            raise ValueError(f"No complete counter pairs for {case}")
+        comparisons.append(dict(case=case, baseline=baseline, variant=variant,
+                                dropped_pairs=len(group) // 2 - len(deltas),
+                                delta_us=deltas, median_delta_us=statistics.median(deltas)))
+    return kept, comparisons
+
+
+def summarize(lines, stream, skip=0, paired_baseline=None):
     runs = windows(lines, skip)
     index = samples = 0
     previous = None
@@ -79,9 +110,12 @@ def summarize(lines, stream, skip=0):
         run["samples"] += 1
         for name, offset in COUNTERS.items():
             run["totals"][name] += row[offset]
-    if previous is None or previous < runs[-1]["end"]:
+    if previous is None or (paired_baseline is None and previous < runs[-1]["end"]):
         raise ValueError("Sampling ended too early")
 
+    summary = dict(samples=samples)
+    if paired_baseline is not None:
+        runs, summary["pairs"] = paired_runs(runs, paired_baseline, previous)
     groups = defaultdict(list)
     for run in runs:
         if not run["samples"]:
@@ -94,7 +128,8 @@ def summarize(lines, stream, skip=0):
         results.append(dict(case=case, mode=mode, hash=group[0]["hash"], runs=len(group),
                             submit_us=statistics.median(r["submit_us"] for r in group),
                             per_dispatch=counts))
-    return dict(samples=samples, medians=results)
+    summary["medians"] = results
+    return summary
 
 
 def main():
@@ -102,12 +137,14 @@ def main():
     parser.add_argument("log", type=Path, help="prefix FSRUN_WINDOW lines with '[case] mode '")
     parser.add_argument("counters", type=Path)
     parser.add_argument("--skip", type=int, default=0, help="discard leading warmup runs")
+    parser.add_argument("--paired-baseline", metavar="MODE",
+                        help="pair successive runs per case, dropping pairs past counter end")
     args = parser.parse_args()
     if args.skip < 0:
         parser.error("--skip must be nonnegative")
     try:
         with args.log.open(encoding="utf-8") as log, args.counters.open("rb") as stream:
-            print(json.dumps(summarize(log, stream, args.skip), indent=2))
+            print(json.dumps(summarize(log, stream, args.skip, args.paired_baseline), indent=2))
     except (ValueError, KeyError, OSError) as error:
         parser.error(str(error))
 
