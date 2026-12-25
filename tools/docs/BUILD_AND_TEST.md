@@ -306,7 +306,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
 ```
 
-实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute456` 目录跑五组检查，通过后再用 `quick456` 对照两种 API。其余开关恢复默认，两个结果目录都要是新目录。
+实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute457` 目录跑六组检查，通过后再用 `quick456` 对照两种 API。其余开关恢复默认，两个结果目录都要是新目录。
 
 ```sh
 PANVK_G2_DISPATCH_PACK=0 sh compute_checks.sh "$ANDROID_DRIVER"
@@ -317,15 +317,16 @@ PANVK_G2_DISPATCH_PACK=3 sh tablet.sh "$DRIVER" result-pack3
 ```
 
 <a id="四组计算着色器检查"></a>
+<a id="五组计算着色器检查"></a>
 
-### 五组计算着色器检查
+### 六组计算着色器检查
 
-优先用 Resilio 的 `drv/compute456.zip`。保留 `compute453.zip` 的四组用例（quick453a、quick452、quick451 含 `--half`、quick449），另加 [branch_load](../shaders/branch_load.comp)，共 10 个 SPIR-V。新用例用 `CSRUN_ROBUST=1` 分别测 `PAN_G2_GCM_VN` 4 和 20，核对两个 4 MiB 缓冲区的完整摘要。用 `python tools/analysis/branch_load.py` 生成 CPU 参考摘要。重建时在 WSL 仓库根目录执行以下命令。
+优先用 Resilio 的 `drv/compute457.zip`。保留 `compute456.zip` 的五组用例，另加 [spill_loop](../shaders/spill_loop.comp)，共 11 个 SPIR-V。循环用例测 `PAN_G2_SPILL` 1、5、17，手动导出后用 `python tools/analysis/spill_pressure.py --groups 8 dump/spill_loop.spv.out` 核对。分支加载用例 [branch_load](../shaders/branch_load.comp) 测 `PAN_G2_GCM_VN` 4 和 20，用 `python tools/analysis/branch_load.py` 生成 CPU 参考摘要。重建时在 WSL 仓库根目录执行以下命令。
 
 ```sh
 sh tools/csrun-build.sh
 mkdir -p tools/work/tg
-sh tools/compute-checks-build.sh tools/work/tg/compute456.zip
+sh tools/compute-checks-build.sh tools/work/tg/compute457.zip
 ```
 
 普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh compute_checks.sh /绝对路径/Android驱动.so`。[脚本](../device/compute_checks.sh) 拒绝 root，先验证 `SHA256SUMS`，再打印驱动哈希和每项的 PASS 或 FAIL。单项失败仍跑完其余项目，最后返回非零。详细日志留在当前目录，路径见首行 `log=`。
@@ -354,7 +355,7 @@ for n in 64 80 96; do
 done
 ```
 
-普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh spill_keep_check.sh /绝对路径/Android驱动.so --half`。脚本拒绝 root，以 `PAN_G2_SPILL` 1、5、13 各跑每种用例 3 次，校验哈希与重复结果，成功时显示 `All configurations match the reference`。省略 `--half` 时仅测 1、5 的普通分支。手动导出时分目录保存两组结果，给下方 CPU 检查命令分别加 `--branch` 和 `--half`。Linux 重场景对照用 3、7、15。
+普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh spill_keep_check.sh /绝对路径/Android驱动.so --half`。脚本拒绝 root，以 `PAN_G2_SPILL` 1、5、13 各跑每种用例 3 次，`compute457.zip` 内的新版脚本还测 17。校验哈希与重复结果，成功时显示 `All configurations match the reference`。省略 `--half` 时仅测 1、5 的普通分支。手动导出时分目录保存两组结果，给下方 CPU 检查命令分别加 `--branch` 和 `--half`。Linux 重场景对照用 3、7、15、19。
 
 在 v15 上对比同一管线的四种编译设置。Linux 版分别用 `PAN_G2_ISEL=12288255` 和 `29065471`，与 `PAN_G2_LATENCY=96` 和 `224` 交叉。保留最终选用的代码。用 `python tools/analysis/tls_verify.py base.bin candidate.bin` 比较 `PANVK_G2_DUMP_BIN` 的两份文件，`replay_nir` 的无头二进制加 `--raw`。不传路径会运行正反例。工具比较直接 TLS 地址、每个字对应的物理寄存器和先后次序，检查 16 字节边界与入口可达路径上的等待。查看 `unknown` 和 `reachable` 判断解码及路径覆盖。多入口、间接地址和分歧执行仍要用设备检查。溢出统计在寄存器分配时计算，后续合并的实际消息数看最终机器码。
 
