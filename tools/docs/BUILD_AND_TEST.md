@@ -322,16 +322,16 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 ### 计算派发网格和存储描述符
 
-在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本按 `PANVK_G2_DISPATCH_PACK` 0–7 八档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用。另按 3 种 `PANVK_G2_VT_TRACK` 设置和 7 种 WLS 阈值检查 WAIT 掩码与依赖。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
+在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本按 `PANVK_G2_DISPATCH_PACK` 0–15 十六档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用及超限回退。对录制结束时由 CPU 填写的 0–16 项逐字节比对完整描述符，包含 WLS 字段。另按 3 种 `PANVK_G2_VT_TRACK` 设置和 7 种 WLS 阈值检查 WAIT 掩码与依赖。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
 
 ```sh
 python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
 ```
 
-实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute461` 目录只跑一轮八组检查，网格用例自行切换 0、4、3、7，溢出槽压紧用例自行切换 17、49。通过后用 `quick458` 固定 WLS 阈值 108 MiB，只比较位 2 的影响。其余开关恢复默认，两个结果目录都要是新目录。
+实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute461` 目录用位 3 跑一轮八组检查，网格用例仍自行切换 0、4、3、7。重视角单独比较 0/8。现有 `quick458` 的着色器无需 TLS，固定 WLS 阈值 108 MiB，只比较位 2 的影响。其余开关恢复默认，两个结果目录都要是新目录。
 
 ```sh
-sh compute_checks.sh "$ANDROID_DRIVER"
+PANVK_G2_DISPATCH_PACK=8 sh compute_checks.sh "$ANDROID_DRIVER"
 # 切换到 quick458 解压目录
 PANVK_G2_WLS_BUDGET_MB=108 PANVK_G2_DISPATCH_PACK=3 sh tablet.sh "$DRIVER" result-pack3
 PANVK_G2_WLS_BUDGET_MB=108 PANVK_G2_DISPATCH_PACK=7 sh tablet.sh "$DRIVER" result-pack7

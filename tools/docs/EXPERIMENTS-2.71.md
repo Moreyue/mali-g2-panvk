@@ -426,3 +426,9 @@ Policy marker: biblioklept
    - 同开 ISEL 位 24 和 LATENCY 位 7 时有 5 个缩小。三组共 25 对变化的机器码经 [tls_verify.py](../analysis/tls_verify.py) 逐字核对，只有直接标量 TLS 地址改变，宽访问不动，未见别名、越界或漏等。每组各 13 个未知指令字保持一致，15+8 个自测通过。ARM64 QEMU 两档下 DX12 和 Vulkan 的 basic、shared 共 10 种录制与基线一致，这些着色器均无溢出。
    - 提交 `3b207f7` 增加[第八组检查](BUILD_AND_TEST.md#八组计算着色器检查)。模拟 Android 的直线和分支用例分别从 16 降至 0、80 降至 64 字节/线程。普通用户用 llvmpipe 跑八组通过，两个新用例共 512 个输出字与 CPU 参考一致，脚本拒绝 root、包篡改和错误摘要。
    - 电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp461a-5eb37ff-49a79d35.zip`、`drv/compute461.zip` 的 SHA256 分别为 `0797180575978b3a10a1c427c3d1ad04d1baae7c5b9d1bcd3e5639310f14d329`、`3f1ff4e815e6f6a3d8f5266d402cff5d981e869053da6de5cc1b5d6c507f1384`。平板离线，未安装、未发布。
+
+48. **录制结束时由 CPU 填写计算派发的 TLS 描述符（exp462a，2026-12-25）**。提交 `a2badaa` 新增 v15 的 `PANVK_G2_DISPATCH_PACK` 位 3，默认关闭。每个命令缓冲最多处理 16 项，保留各自的 WLS，超过后沿用 GPU 复制。全局 TLS 分配方式不变。
+   - §17 三帧按 SPIR-V 字节数唯一匹配 Linux 默认配置，每帧在同一命令缓冲内识别出 7 次需要 TLS 的派发，包括 2 次生成 mip、1 次生成 HZB、1 次 GI 候选追踪、3 次间接景深派发。实际耗时待测。
+   - [主机检查](BUILD_AND_TEST.md#计算派发网格和存储描述符)在 16 档各跑 3 轮，每轮重置后检查 1024 次派发。另对 0–16 项回填逐字节核对含 WLS 的完整描述符，21 × 2304 组 WLS 等待检查通过。157 个输入的 153 份唯一机器码与 exp461a 逐字节一致。
+   - WSL ARM64 QEMU 配合 fakekbase，8 个着色器各录制 17 次，0/8 的分配和派发统计相同。DX12 和 Vulkan 的 basic、shared 共 10 种录制及分配也一致，这些基准着色器的 TLS 均为 0。
+   - 电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp462a-5442b3a-b16c2790.zip` 的 SHA256 为 `c38fbcfce33222c28e923a036fd01fe53e25a46081b76aa8575459e7935d6450`。沿用 compute461 和 quick458。平板离线，未安装。
