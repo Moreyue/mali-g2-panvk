@@ -282,6 +282,7 @@ exp470a 起，预建应用可读写的 `$LIVE`（64 个 int32 全填 −1）。�
 
    - 景深 `197058` 用 `_dof_fullres.cs.hlsl_cs_main_6f1dd5dd8a66e104.spv`。核对 `s0b9` 偏移 137264、长度 64 字节。加载 `env.sh` 后再执行 `export FSRUN_NEAREST_s0b2=1`。网格 1220×1，回读 `s0b15`。要测间接命令，保留 `FSRUN_GROUPS=1220x1` 并加 `FSRUN_INDIRECT=1`。主机将 X、Y、1 写入参数缓冲区，实际发出 `vkCmdDispatchIndirect`。未指定网格时会拒绝运行。此方式不恢复上游 GPU 生成参数的依赖。
    - TAA `197075` 用 `_taa.cs.hlsl_cs_main_0.spv`。核对 `s0b9` 偏移 137328、长度 60 字节。用独立环境加载 `env.sh`，网格 160×92。默认回读 `s0b13`，另设 `FSRUN_OUTPUT=s0b14` 核对 `reference-s0b14.bin`。
+   - 同一命令缓冲的 GI `196823` 和景深 LOD1 `197048`（2.72 §66）也分开导出。加载各自的 `env.sh`，设 `FSRUN_NEAREST_s0b2=1 FSRUN_ROBUST=1`。GI 网格 80×46，分别回读 `s0b30` 和 `s0b31`。LOD1 网格 12845×1，回读 `s0b15`，测间接任务时加 `FSRUN_INDIRECT=1`。
 
    上述比较只验证同一主机软件驱动的单次派发和整帧回放。另行计时时关闭诊断和输出导出，设 `FSRUN_WINDOW=1` 记录提交循环的 `CLOCK_MONOTONIC_RAW` 起止纳秒，排除初始化和读回。按同一时钟下的采样中点筛选计数器，再除以窗口内的派发次数。
 
@@ -292,6 +293,8 @@ exp470a 起，预建应用可读写的 `$LIVE`（64 个 int32 全填 −1）。�
    ```
 
    脚本检查窗口配对与先后、计数器时间连续性和覆盖范围、同用例输出哈希。按用例和档位汇总，`submit_us` 为各进程提交加等待中位数的中位数，`per_dispatch` 先将窗口内各项原始计数之和除以 `frames × passes`，再跨进程取中位数。先回传摘要，原始日志和计数器文件留作复算。
+
+   加 `--paired-baseline 0` 时，同一用例按时间顺序每两次配成一对，基线和实验档可正反交替，不同用例可选不同实验档。只在计数器尾部未覆盖时剔除整对，仍核对输出哈希、采样连续性及同用例的 `frames`、`passes`。`pairs` 列出剔除对数 `dropped_pairs`、逐对提交加等待差 `delta_us`（实验档减基线）及差值的中位数 `median_delta_us`。
 
 3. **把计算派发与离线编译结果对上。** 从抓帧的 `vkCreateDevice` 调用查 `VkDeviceCreateInfo.pEnabledFeatures.robustBufferAccess`，或沿 `pNext` 查 `VkPhysicalDeviceFeatures2.features.robustBufferAccess`。按实际启用值设置 [vulkan_csbench](../vulkan_csbench.c) 的 `CSB_ROBUST`。Tiny Glade 为 1。用 `CSB_STATS=1` 通过 `VK_KHR_pipeline_executable_properties` 读取最终管线统计。这两个选项默认都关。
 
@@ -436,10 +439,18 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 ### 计算派发网格和存储描述符
 
-在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本先跑 [check_wait_reads.c](../analysis/check_wait_reads.c) 的 13 组 BIR 调度检查和 [check_spill_runs.c](../analysis/check_spill_runs.c) 的相邻和交错 TLS 访问合并正反例，再按 `PANVK_G2_DISPATCH_PACK` 0–31 共 32 档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用及超限回退。对录制结束时由 CPU 填写的 0–16 项逐字节比对完整描述符，包含 WLS 字段。另按 3 种 `PANVK_G2_VT_TRACK` 设置和 7 种 WLS 阈值检查 WAIT 掩码与依赖。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
+在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本先跑 [BIR 调度](../analysis/check_wait_reads.c)、[TLS 访问合并](../analysis/check_spill_runs.c)和 [uniform 转换重算](../analysis/check_uniform_remat.c)的正反例，再按 `PANVK_G2_DISPATCH_PACK` 0–31 共 32 档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用及超限回退。对录制结束时由 CPU 填写的 0–16 项逐字节比对完整描述符，包含 WLS 字段。另按 3 种 `PANVK_G2_VT_TRACK` 设置和 7 种 WLS 阈值检查 WAIT 掩码与依赖。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
 
 ```sh
 python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
+```
+
+**间接派发与工作组共享内存（2.72 §65）。** 在仓库根目录编译 [indirect_wls.comp](../fixtures/indirect_wls.comp)，下例为 4 行、72 字。其余 `ROWS/WORDS` 组合为 6/72、8/72、12/72、4/40、8/40、8/8。输出宽 1024、高为 `32 × ROWS`。用不同的 `FSRUN_DUMP` 文件比较 `PANVK_G2_INDIRECT_REG_TASK` 0/1，另去掉 `FSRUN_INDIRECT` 核对直接派发。
+
+```sh
+glslangValidator -V -DROWS=4 -DWORDS=72 tools/fixtures/indirect_wls.comp -o w4-72.spv
+FSRUN_GROUPS=128x32 FSRUN_ROBUST=1 FSRUN_INDIRECT=1 FSRUN_TEX_FORMAT_b0=109 \
+  PANVK_G2_INDIRECT_REG_TASK=1 FSRUN_DUMP=w4-72.1 vulkan_fsrun "$DRIVER" w4-72.spv 1024 128 1
 ```
 
 **计算纹理读取调度（2.72 §54）。** 普通用户将 `drv/quick465.zip` 解压到可写、可执行的目录，进入该目录，确认 `vulkan_fsrun` 有执行权限，运行 `sh wait_tex_check.sh /绝对路径/Android驱动.so`。[脚本](../device/wait_tex_check.sh) 对 [wait_tex.comp](../fixtures/wait_tex.comp) 的 128×128 和 512×512 输出按默认、位 26、位 26 加 29 正反序逐字节比对。应显示 `128 matched` 和 `512 matched`。此检查只比较三档输出。
