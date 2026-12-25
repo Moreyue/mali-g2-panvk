@@ -4,4 +4,4 @@ export NIR_DEBUG=novalidate BIFROST_MESA_DEBUG=novalidate B O
 one() { n=$(basename $(dirname $1))-$(basename $1 .nir); s=$(date +%s%N); $B "$1" $O/$n.bin > $O/$n.txt 2> /dev/null; r=$?; e=$(date +%s%N); echo "$(( (e - s) / 1000000 )) $r $n"; }
 export -f one
 ls /root/corpus/*/*.nir | xargs -P 6 -I{} bash -c 'one {}' > $O/times.txt
-awk '{n++; s+=$1; if ($2) f++} END {printf "shaders %d total %.1f s fail %d\n", n, s/1000, f}' $O/times.txt
+awk '{n++; s+=$1; if ($2) f++} END {printf "shaders %d total %.1f s fail %d\n", n, s/1000, f; exit (!n || f > 0)}' "$O/times.txt"
