@@ -89,14 +89,14 @@ exp414 的验收见 2.70 §56；以前各包的 md5 在 2.70 各节。
 4. 应用升级后重新确认内存导入仍然自动打开（日志里要有 `guest heap imported … 2144 MB`）。0.5.3-beta 上实测过，0.5.8-beta 只看过代码。
 5. **GPU 侧剩余差距**：同频下每三角形多 3.5%–4.5%（2.69 §132），主要在 tiler 迭代器和队列串行化，现在不影响实际帧率。已估价、不做的见第 4 节；逐项计数器对照见存档的交接和 2.69 §68、§74、§85。
 6. 原厂 shader 二进制在 `tools/work/vsnap290`（本地、不进 git），用 `vshader.py` 看；小用例用 `BUFBENCH_DUMP` 加 `mbs.py` 直接对比。
-7. **DroidDeck（2.72 §7–§49）**：平板上的显示驱动和运行时驱动都是 `panvk-mali-g2-droiddeck-exp432a-35b5e3d-912f0340.zip`（同步文件夹的 `drv/`，取代 exp416–exp423f），桥和 Venus 关着。步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。
+7. **DroidDeck（2.72 §7–§50）**：平板上的显示驱动和运行时驱动都是 `panvk-mali-g2-droiddeck-exp432a-35b5e3d-912f0340.zip`（同步文件夹的 `drv/`，取代 exp416–exp423f），桥和 Venus 关着。步骤见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md#droiddeck-整包)。
    - `droiddeck-env` 常驻五行，备份在平板 `/data/local/tmp/mali-g2/env8`：四行让 Steam overlay 透明，**exp419 或更早的包不能配它**，会把整机内存占满；`DD_HANDOFF=` 没有就两秒退出，原因没查。
    - 已将 `droiddeck-env` 恢复为 `env8`，游戏的 `settings.ron` 与原始备份一致。临时诊断驱动、GFXReconstruct 层和采集开关均未常驻。
-   - 电脑端 Resilio 的 `drv/` 已备好 exp462a 整包和 compute461，DX12 用 quick462。整包尚未安装或发布。计算依赖按整张图像跟踪，存储图像上限为 16。v15 的 Linux 版默认启用保守深度提前剔除、计算着色器溢出重试和块内重复常量写入消除，Android 版这三项仍默认关闭。录制结束时由 CPU 填写 TLS 描述符、压紧溢出槽和复用网格寄存器等试验项默认关闭，见 [KNOBS.md](KNOBS.md)。
+   - 电脑端 Resilio 的 `drv/` 已备好 exp463b 整包和 compute461，DX12 用 quick462。整包尚未安装或发布。计算依赖按整张图像跟踪，存储图像上限为 16。v15 的 Linux 版默认启用保守深度提前剔除、计算着色器溢出重试和块内重复常量写入消除，Android 版这三项仍默认关闭。合并交错的 TLS 读回、由 CPU 填写 TLS 描述符和复用网格寄存器等试验项默认关闭，见 [KNOBS.md](KNOBS.md)。
    - 只在 Linux 版默认打开的改动（GPU 组低一级优先级、录制线程门槛、间接绘制的 push uniform、按延迟重排、小 fill 等）见 [KNOBS.md](KNOBS.md)。
    - exp432a 验证过 Tiny Glade Demo（Vulkan，开场 60 fps 依赖抬频）和 ICEY 标题画面（D3D11，120 fps）。几何、细分和 DX12 游戏尚待验证。Bright Memory 要求光线追踪，无法用于这项测试。
-   - **下一步**平板恢复连接后，保留现有驱动和设置。普通用户用 [compute461.zip](BUILD_AND_TEST.md#八组计算着色器检查) 和 exp462a Android 库设 `PANVK_G2_DISPATCH_PACK=8` 跑一轮八组检查，网格用例仍自行切换四档。通过后用 [quick462](BUILD_AND_TEST.md#计算派发网格和存储描述符) 和同版 Linux 库固定 `PANVK_G2_WLS_BUDGET_MB=108`，只切换 `PANVK_G2_DISPATCH_PACK` 3/7，核对 DX12 和 Vulkan 输出、录制耗时、调用线程和同进程其他线程的 CPU 核时及 GPU 时间。
-   - 随后在同一重视角核对画面和帧间隔。先单测 `PANVK_G2_DISPATCH_PACK` 0/8，再对照 0/3/7、`PAN_G2_GCM_VN` 4/12/20/36、`PAN_G2_BDA_PUSH` 5/37、`PAN_G2_SPILL` 3/7/15/19/51（19 → 51 单测压紧），每组其余开关恢复默认。另做 [DX12 单项对照](BUILD_AND_TEST.md#dx12-和-vulkan-对照)，Wine 仅用已有启动器，核实后端和版本。
+   - **下一步**平板恢复连接后，保留现有驱动和设置。普通用户用 [compute461.zip](BUILD_AND_TEST.md#八组计算着色器检查) 和 exp463b Android 库设 `PANVK_G2_DISPATCH_PACK=8` 跑一轮八组检查，网格用例仍自行切换四档。通过后用 [quick462](BUILD_AND_TEST.md#计算派发网格和存储描述符) 和同版 Linux 库固定 `PANVK_G2_WLS_BUDGET_MB=108`，只切换 `PANVK_G2_DISPATCH_PACK` 3/7，核对 DX12 和 Vulkan 输出、录制耗时、调用线程和同进程其他线程的 CPU 核时及 GPU 时间。
+   - 随后在同一重视角核对画面和帧间隔。先单测 `PAN_G2_SPILL` 3/67，两个测试包均不覆盖位 6。再对照 `PANVK_G2_DISPATCH_PACK` 0/8 和 0/3/7、`PAN_G2_GCM_VN` 4/12/20/36、`PAN_G2_BDA_PUSH` 5/37、`PAN_G2_SPILL` 3/7/15/19/51（19 → 51 单测压紧），每组其余开关恢复默认。另做 [DX12 单项对照](BUILD_AND_TEST.md#dx12-和-vulkan-对照)，Wine 仅用已有启动器，核实后端和版本。
    - 驱动短测先核对新包的深度、原子写入和寄存器溢出用例。计算用例按 `top_compute_details` 选取实际派发尺寸，图形用例核对顶点和片元重排前后的画面，再比较同一重视角的帧间隔。保持默认画质、系统调频，不加载捕获层。已有 3 帧可在主机离屏回放，跨设备地址重映射后的画面一致性未验证。采集流程见 [BUILD_AND_TEST.md](BUILD_AND_TEST.md)。
    - 找一个不要求光线追踪的 DX12 游戏和一个用到几何或细分着色器的 3D 游戏。先看 `graphics-report.txt` 确认没有走桥，出问题用 `PANVK_G2_XFB=0`、`PANVK_G2_TESS=0`、`PANVK_G2_GS=0` 逐个对照。
    - 线框、多 viewport、裁剪距离仍由 DroidDeck 的兼容层顶替。光线追踪没有。

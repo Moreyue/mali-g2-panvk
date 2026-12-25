@@ -436,3 +436,8 @@ Policy marker: biblioklept
 49. **区分 DX12 和 Vulkan 调用线程与其他线程的 CPU 核时（2026-12-25）**。提交 `cd03879` 为[各项对照](BUILD_AND_TEST.md#dx12-和-vulkan-对照)增加 `_caller_mean_us` 和 `_other_threads_mean_us`。进程减去调用线程得到同进程其余线程的核时，不含进程外服务，不能单独归因于转译层。
    - 9 个单测通过。Windows 原生和 WSL 的 lavapipe 各跑 6 组、30 个进程，每次采样 7 批。逐组输出哈希相同，回读复算一致。WSL 核时完整，Windows 短测未取得可比的 CPU 核时。ARM64 QEMU 下 10 种录制和分配记录与旧版一致。平板离线，未测 Android 开销。
    - 电脑端 Resilio 的 `drv/quick462.zip` 仅更新 quick458 的 4 个程序和 `measure.py`，SHA256 为 `2718be2ea9a60f0c510a70668443d5338599f7e1687308cb5b3a4cc914ad98af`。
+
+50. **合并与 ALU 交替的 TLS 读回（exp463b，2026-12-25）**。提交 `38b79d7` 增加 v15 计算着色器的 `PAN_G2_SPILL` 位 6，默认关闭。同时修正 `PAN_G2_ISEL` 位 24 的宽访问起始寄存器对齐。Linux 固定 SPILL=19、ISEL=29065471、LATENCY=224，157 个输入中，exp461a 的宽写、宽读各有 12、9 条从奇数寄存器开始，exp463b 均为 0。
+   - ARM64 QEMU 下 12 档各编译 157 个输入，默认档 153 份唯一机器码与 exp462a 一致。Linux 3 → 67 改变 3 个，直接 TLS 消息与 flow 字段为 1–7 的指令各少 6 条。全分辨率景深 6f 分别从 42 降至 39、147 降至 144，总指令 2628 → 2625。19 → 83 时该着色器的 TLS 消息 25 → 22。模拟 Android 1 → 65 改变 2 个，合计少 5 条 TLS 消息，其中 6f 为 47 → 44。
+   - 独立比对寄存器分配后的 BIR，Linux 3/67、19/83 和模拟 Android 1/65 分别变化 25/381、25/381、4/187 对，仅合并加载并改写对应 ALU 源。六组对照的变化机器码均通过逐字 TLS 地址、等待和宽度检查。[主机合并正反例](BUILD_AND_TEST.md#计算派发网格和存储描述符)和 `tls_verify.py` 的 18+8 项自测通过。
+   - 沿用 compute461、quick462，均不覆盖位 6。后者的 DX12 和 Vulkan 着色器无需 TLS，ARM64 下 10 组录制和分配与基线一致。电脑端 Resilio 的 `drv/panvk-mali-g2-droiddeck-exp463b-7f7d851-3f972082.zip` 的 SHA256 为 `1066f72600d04103cfe8d94798a21a02eed706ba8be7f8aeea0111045e69e728`。未安装、未发布，重视角 3/67 的画面和帧间隔待实测。

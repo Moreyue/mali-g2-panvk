@@ -324,7 +324,7 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 ### 计算派发网格和存储描述符
 
-在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本按 `PANVK_G2_DISPATCH_PACK` 0–15 十六档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用及超限回退。对录制结束时由 CPU 填写的 0–16 项逐字节比对完整描述符，包含 WLS 字段。另按 3 种 `PANVK_G2_VT_TRACK` 设置和 7 种 WLS 阈值检查 WAIT 掩码与依赖。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
+在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本先跑 [check_spill_runs.c](../analysis/check_spill_runs.c) 的相邻和交错 TLS 访问合并正反例，再按 `PANVK_G2_DISPATCH_PACK` 0–15 十六档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用及超限回退。对录制结束时由 CPU 填写的 0–16 项逐字节比对完整描述符，包含 WLS 字段。另按 3 种 `PANVK_G2_VT_TRACK` 设置和 7 种 WLS 阈值检查 WAIT 掩码与依赖。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
 
 ```sh
 python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
@@ -384,9 +384,11 @@ done
 
 普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh spill_keep_check.sh /绝对路径/Android驱动.so --half`。脚本拒绝 root，以 `PAN_G2_SPILL` 1、5、13、17 各跑每种用例 3 次。校验哈希与重复结果，成功时显示 `All configurations match the reference`。省略 `--half` 时仅测 1、5 的普通分支。手动导出时分目录保存两组结果，给下方 CPU 检查命令分别加 `--branch` 和 `--half`。Linux 重场景对照用 3、7、15、19、51。
 
+单测交错 TLS 读回合并（2.72 §50），在同一重视角只切换 `PAN_G2_SPILL`，Linux 用 3/67，Android 用 1/65。compute461 和 quick462 均不覆盖此项。离线用 [tls_verify.py](../analysis/tls_verify.py) 的 `expanded_accesses` 按字比较读写方向和地址顺序，再用 `check_widths` 和 `check_waits` 检查两份机器码。合并会改变目标寄存器，默认的双文件比较还要求寄存器相同。
+
 单测溢出槽压紧时，固定其他开关，Linux 对比 `PAN_G2_SPILL` 19/51，Android 对比 17/49。运行 `python tools/analysis/tls_verify.py base.bin candidate.bin --compacted-size BYTES`，用候选着色器每线程的 TLS 字节数替换 `BYTES`（可为 0）。此模式只允许直接标量 TLS 偏移变化，检查槽映射、边界和等待。
 
-在 v15 上对比同一管线的四种编译设置。Linux 版分别用 `PAN_G2_ISEL=12288255` 和 `29065471`，与 `PAN_G2_LATENCY=96` 和 `224` 交叉。保留最终选用的代码。用 `python tools/analysis/tls_verify.py base.bin candidate.bin` 比较 `PANVK_G2_DUMP_BIN` 的两份文件，`replay_nir` 的无头二进制加 `--raw`。不传路径会运行正反例。工具比较直接 TLS 地址、每个字对应的物理寄存器和先后次序，检查 16 字节边界与入口可达路径上的等待。查看 `unknown` 和 `reachable` 判断解码及路径覆盖。多入口、间接地址和分歧执行仍要用设备检查。溢出统计在寄存器分配时计算，后续合并的实际消息数看最终机器码。
+在 v15 上对比同一管线的四种编译设置。Linux 版分别用 `PAN_G2_ISEL=12288255` 和 `29065471`，与 `PAN_G2_LATENCY=96` 和 `224` 交叉。保留最终选用的代码。用 `python tools/analysis/tls_verify.py base.bin candidate.bin` 比较 `PANVK_G2_DUMP_BIN` 的两份文件，`replay_nir` 的无头二进制加 `--raw`。不传路径会运行正反例。工具比较直接 TLS 地址、每个字对应的物理寄存器和先后次序，检查宽访问的偶数起始寄存器、16 字节边界与入口可达路径上的等待。查看 `unknown` 和 `reachable` 判断解码及路径覆盖。多入口、间接地址和分歧执行仍要用设备检查。溢出统计在寄存器分配时计算，后续合并的实际消息数看最终机器码。
 
 用 [spill_pressure.comp](../shaders/spill_pressure.comp) 跨工作组屏障保留一组中间值。必须展开循环，未展开时主要测到动态数组寻址。以下示例用主机 Vulkan 库建立参考值，`CSRUN` 指向编好的 [vulkan_csrun](../vulkan_csrun.c)，`DRIVER` 指向 ICD 的共享库。
 
