@@ -17,6 +17,9 @@ enum panvk_g2_live_slot {
    PANVK_G2_LIVE_SCISSOR,
    /* 0: no dispatch goes ahead of other work (PANVK_G2_VT_TRACK bit 12) */
    PANVK_G2_LIVE_AHEAD,
+   /* PANVK_G2_VT_TRACK bit 14: 0 off, 1 only at barriers no other subqueue waits at for compute
+    * work, 2 everywhere */
+   PANVK_G2_LIVE_CC,
    PANVK_G2_LIVE_COUNT = 64,
 };
 extern const volatile int32_t *panvk_g2_live_map;
@@ -220,6 +223,13 @@ enum panvk_g2_rec_stat {
    PANVK_G2_REC_AHEAD_F,
    PANVK_G2_REC_AHEAD_V = PANVK_G2_REC_AHEAD_F + 12,
    PANVK_G2_REC_AHEAD_END = PANVK_G2_REC_AHEAD_V + 11,
+   /* PANVK_G2_VT_TRACK bit 14: barriers that left the compute subqueue's wait for its own work
+    * for later, what was recorded without it, and where it was emitted after all: a dispatch or
+    * fill that needs it, anything else */
+   PANVK_G2_REC_CC_RELAX,
+   PANVK_G2_REC_CC_SKIP,
+   PANVK_G2_REC_CC_WAIT,
+   PANVK_G2_REC_CC_WAIT_OTHER,
    PANVK_G2_REC_COUNT,
 };
 

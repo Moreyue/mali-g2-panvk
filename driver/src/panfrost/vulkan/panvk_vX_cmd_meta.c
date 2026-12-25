@@ -1267,7 +1267,8 @@ panvk_per_arch(CmdFillBuffer)(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
 #if PAN_ARCH == 15
    /* PANVK_G2_VT_TRACK: what it writes, so that later work does not count it as writing all
     * of memory (exp310). */
-   panvk_per_arch(g2_track_fill_begin)(cmdbuf, addr, addr + range);
+   const bool inline_store = range <= G2_FILL_CS_MAX && debug_get_option_g2_fill_cs();
+   panvk_per_arch(g2_track_fill_begin)(cmdbuf, addr, addr + range, inline_store);
    if (panvk_per_arch(g2_vt_track)()) {
       struct g2_track *t = &cmdbuf->state.g2_track;
 
@@ -1276,7 +1277,7 @@ panvk_per_arch(CmdFillBuffer)(VkCommandBuffer commandBuffer, VkBuffer dstBuffer,
    }
 #endif
 #if PAN_ARCH == 15
-   if (range <= G2_FILL_CS_MAX && debug_get_option_g2_fill_cs()) {
+   if (inline_store) {
       struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
       struct cs_index dst = cs_scratch_reg64(b, 0), value = cs_scratch_reg32(b, 2);
 

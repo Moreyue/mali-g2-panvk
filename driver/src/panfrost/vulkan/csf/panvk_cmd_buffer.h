@@ -665,6 +665,18 @@ struct g2_track {
    struct g2_ranges vr[2];
 };
 
+/* PANVK_G2_VT_TRACK bit 14: compute work since the compute subqueue last waited for all of its
+ * own, what it wrote (w) and all it touched (a), [0] up to the last barrier that asked for that
+ * wait, [1] since. global: some of it reads through device addresses. */
+struct g2_cc {
+   /* The wait is still to come. */
+   bool pending;
+   /* What is being recorded does not need it. */
+   bool pass;
+   bool global[2];
+   struct g2_ranges w[2], a[2], flushed_stores[2];
+};
+
 /* What panvk_device::g2_views last said about the textures of draws, by the address of their
  * surfaces: no lock and no hash table for those that come back draw after draw. Kept when the
  * command buffer is reset, valid as long as gen is the table's. */
@@ -917,6 +929,7 @@ struct panvk_cmd_buffer {
       } g2_ahead;
       uint64_t g2_xfer_w[2], g2_xfer_r[2];
       struct g2_track g2_track;
+      struct g2_cc g2_cc;
       /* PANVK_G2_IDVS_EARLY: draws shade their varyings with their positions. */
       bool g2_idvs_early;
       /* PANVK_G2_INV_LAZY: subqueues that have to invalidate the read-only caches before their
@@ -1156,7 +1169,15 @@ void panvk_per_arch(g2_track_own_compute)(struct panvk_cmd_buffer *cmdbuf, bool 
  * (what is recorded in between depends on none of them). */
 /* Whether PANVK_G2_VT_TRACK bit 12 applies to what is recorded next on the compute subqueue. */
 bool panvk_per_arch(g2_ahead_on)(const struct panvk_cmd_buffer *cmdbuf);
-void panvk_per_arch(g2_track_fill_begin)(struct panvk_cmd_buffer *cmdbuf, uint64_t lo, uint64_t hi);
+void panvk_per_arch(g2_track_fill_begin)(struct panvk_cmd_buffer *cmdbuf, uint64_t lo, uint64_t hi,
+                                         bool inline_store);
+/* PANVK_G2_VT_TRACK bit 14: emit the wait of the compute subqueue for its own work if a barrier
+ * left it out. */
+void panvk_per_arch(g2_cc_settle)(struct panvk_cmd_buffer *cmdbuf);
+/* Call before recording a dispatch (after the state it uses is bound). */
+void panvk_per_arch(g2_cc_dispatch)(struct panvk_cmd_buffer *cmdbuf,
+                                    const struct panvk_shader *shader, uint64_t args,
+                                    uint64_t cond, bool wls);
 void panvk_per_arch(g2_track_own_compute_ex)(struct panvk_cmd_buffer *cmdbuf, bool begin,
                                              bool flush);
 void panvk_per_arch(g2_track_dispatch)(struct panvk_cmd_buffer *cmdbuf,
@@ -1180,6 +1201,9 @@ panvk_get_cs_builder(struct panvk_cmd_buffer *cmdbuf, uint32_t subqueue)
    if (cmdbuf->state.g2_lazy.mask[subqueue] && !cmdbuf->state.g2_lazy.suppress &&
        (subqueue != PANVK_SUBQUEUE_VERTEX_TILER || !cmdbuf->state.g2_lazy.in_render))
       panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, subqueue, 0, 1 /* BUILDER */);
+   if (subqueue == PANVK_SUBQUEUE_COMPUTE && cmdbuf->state.g2_cc.pending &&
+       !cmdbuf->state.g2_cc.pass && !cmdbuf->state.g2_lazy.suppress)
+      panvk_per_arch(g2_cc_settle)(cmdbuf);
    if (subqueue == PANVK_SUBQUEUE_VERTEX_TILER && cmdbuf->state.g2_track.open &&
        !cmdbuf->state.g2_lazy.suppress && !cmdbuf->state.g2_lazy.in_render)
       cmdbuf->state.g2_track.early_all |= G2_EARLY_BUILDER;

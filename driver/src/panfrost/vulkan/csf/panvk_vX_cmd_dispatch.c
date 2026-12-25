@@ -879,6 +879,9 @@ cmd_dispatch_record(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info 
          g2_ranges_add(&cmdbuf->state.g2_track.a[PANVK_SUBQUEUE_COMPUTE][1],
                        cmdbuf->state.cond_render.addr, cmdbuf->state.cond_render.addr + 4);
    }
+   panvk_per_arch(g2_cc_dispatch)(
+      cmdbuf, cmdbuf->state.compute.shader, info->indirect.buffer_dev_addr,
+      cmdbuf->state.cond_render.enabled ? cmdbuf->state.cond_render.addr : 0, cs->info.wls_size);
    __typeof__(cmdbuf->state.g2_ahead) *ahead = &cmdbuf->state.g2_ahead;
    ahead->active = panvk_per_arch(g2_ahead_on)(cmdbuf);
    ahead->valid = false;
@@ -1000,6 +1003,7 @@ cmd_dispatch(struct panvk_cmd_buffer *cmdbuf, struct panvk_dispatch_info *info)
 {
    cmd_dispatch_record(cmdbuf, info);
 #if PAN_ARCH == 15
+   cmdbuf->state.g2_cc.pass = false;
    cmdbuf->state.g2_ahead.active = false;
 #endif
 }

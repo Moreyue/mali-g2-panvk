@@ -1739,6 +1739,9 @@ g2_submit_stats(uint64_t enter_ns, uint64_t exit_ns, uint64_t blocked_ns, uint64
                         w[4] / secs, w[5] / secs, w[6] / secs, w[7] / secs, w[8] / secs,
                         w[9] / secs, w[10] / secs);
       }
+      panvk_g2_trace("recstat cc per_s relax=%.0f skip=%.0f wait=%.0f other=%.0f",
+                     rec[PANVK_G2_REC_CC_RELAX] / secs, rec[PANVK_G2_REC_CC_SKIP] / secs,
+                     rec[PANVK_G2_REC_CC_WAIT] / secs, rec[PANVK_G2_REC_CC_WAIT_OTHER] / secs);
       {
          const unsigned long *m = &rec[PANVK_G2_REC_MERGE_WHY];
 

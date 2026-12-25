@@ -47,6 +47,7 @@ g2_event_begin(struct panvk_cmd_buffer *cmdbuf, uint32_t src_mask, const struct 
    const uint32_t iters = to_panvk_device(cmdbuf->vk.base.device)->csf.sb.all_iters_mask;
    uint32_t done = 0;
 
+   panvk_per_arch(g2_cc_settle)(cmdbuf);
    s->on = mode != 0;
    if (!s->on)
       return;

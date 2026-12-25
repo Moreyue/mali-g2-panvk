@@ -15,6 +15,7 @@
  * SYNCFUZZ_INITWAIT=1: the commands that put the first values in place are done before the program starts.
  * SYNCFUZZ_PUSH=1: vkCmdPushDescriptorSetKHR in place of descriptor sets.
  * SYNCFUZZ_SMALLFILL=1: vkCmdFillBuffer writes only the cell itself, 32 bytes at a time.
+ * SYNCFUZZ_FILL_CHAIN=1: repeated small fills interleaved with independent and conflicting dispatches.
  * SYNCFUZZ_SECONDARY=<bits>, 1: every other stretch between two command buffer cuts that are no submits goes into a
  * secondary command buffer; 2: so do the draws of every render pass a primary one begins.
  * SYNCFUZZ_RESET=1: events are reset by the GPU once they have been waited for, and used again after a barrier.
@@ -396,7 +397,7 @@ model_item(Model *m, const Item *it)
 
 /* ---- making programs ---- */
 static uint32_t serial = 1000;
-static bool reset, repeat, depths, areas;
+static bool reset, repeat, depths, areas, fill_chain;
 static struct { Item it[MAX_ITEMS]; int n, max; Model m; int events, queries; uint32_t next_spot[IMAGES + DEPTHS], last_spot[IMAGES + DEPTHS], last_target, last_depth; } g;
 static Model scratch;
 static bool no_vst; /* the driver has no stores in vertex shaders */
@@ -662,6 +663,36 @@ generate(uint32_t seed, int items)
    memset(&g, 0, sizeof(g));
    for (int i = 0; i < IMAGES + DEPTHS; i++) { g.next_spot[i] = SHARED; }
    model_init(&g.m, 1);
+   if (fill_chain) {
+      const uint32_t marker = CELLS - 1 - rnd(2);
+      const uint32_t stages = S(CS) | S(XFER);
+      const uint32_t base = rnd(CELLS - 2);
+      for (int i = 0; g.n < items; i++) {
+         const uint32_t cell = (base + i / 2) % (CELLS - 2);
+         const uint32_t phase = i % 8;
+         Item it = {.slot = g.n * (MAX_DRAWS + 1), .value = new_value()};
+         if (phase == 0 || phase == 2 || phase == 5 || phase == 7) {
+            it.type = I_COPY;
+            it.kind = C_FILL;
+            it.dst = marker;
+         } else {
+            it.type = I_CS;
+            it.iters = CHANCE(50) ? 20000 : rnd_iters();
+            if (phase == 4 || phase == 6) {
+               it.kind = CHANCE(50) ? K_SSBO : K_UBO;
+               it.src = marker;
+            } else {
+               it.kind = K_NONE;
+               it.dstk = 1;
+               it.dst = phase == 3 && CHANCE(50) ? marker : cell;
+            }
+         }
+         emit(&it);
+         if (g.n < items)
+            emit(&(Item){.type = I_BAR, .b = {stages, stages, A_MW, A_MR | A_MW, 0, CHANCE(50), 0}});
+      }
+      return;
+   }
    while (g.n < items) {
       Item it;
       if (!make_op(&it, g.n)) continue;
@@ -1470,6 +1501,9 @@ main(int argc, char **argv)
    push = env && atoi(env);
    env = getenv("SYNCFUZZ_SMALLFILL");
    small_fill = env && atoi(env);
+   env = getenv("SYNCFUZZ_FILL_CHAIN");
+   fill_chain = env && atoi(env);
+   small_fill |= fill_chain;
 
    if (!strcmp(argv[1], "-")) { /* no driver: only the generator */
       for (uint32_t s = first; s < first + count; s++) {

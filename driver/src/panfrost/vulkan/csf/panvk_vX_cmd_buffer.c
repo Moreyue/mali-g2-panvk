@@ -377,6 +377,7 @@ panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
       }
       panvk_per_arch(g2_flush_lazy_waits_ex)(cmdbuf, i, 0, PANVK_G2_LAZY_SITE_END);
    }
+   panvk_per_arch(g2_cc_settle)(cmdbuf);
    if (cmdbuf->state.g2_track.carry) {
       /* Whoever recorded on the compute subqueue last may not have said what it wrote. */
       g2_track_check_compute(cmdbuf);
@@ -533,7 +534,11 @@ panvk_per_arch(g2_vt_follow_buffers)(void)
  * Bit 12, with bits 1 and 11: a dispatch goes ahead of the fragment and vertex/tiler work the
  * compute subqueue would wait for when it reads no buffer and no image that work writes, and
  * writes none that it touches; what a dispatch writes to storage images is listed as well. Default
- * off Android. Bit 13, with bit 12: whatever it touches, wrong, as a check of tests only. */
+ * off Android. Bit 13, with bit 12 or 14: whatever it touches, wrong, as a check of tests only.
+ * Bit 14, with bit 1 and PANVK_G2_BARRIER_SB: the same among dispatches. At a barrier the compute
+ * subqueue does not wait for its own work but for what comes next that depends on it: a dispatch
+ * or vkCmdFillBuffer that reads what that work wrote or writes what it touched, or anything it is
+ * not known of what it touches. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_vt_track, "PANVK_G2_VT_TRACK", -1)
 
 unsigned
@@ -1413,6 +1418,13 @@ panvk_per_arch(g2_compute_pos)(struct panvk_cmd_buffer *cmdbuf)
    return g2_cs_pos(&cmdbuf->state.cs[PANVK_SUBQUEUE_COMPUTE].builder);
 }
 
+/* PANVK_G2_VT_TRACK bit 14: what is recorded on the compute subqueue here touches memory nothing is known of. */
+static void
+g2_cc_unknown(struct panvk_cmd_buffer *cmdbuf)
+{
+   cmdbuf->state.g2_cc.w[1].all = cmdbuf->state.g2_cc.a[1].all = true;
+}
+
 /* Called before recording anything on the compute subqueue that is accounted for: whatever was
  * recorded since the last such thing is not. */
 static void
@@ -1430,11 +1442,208 @@ g2_track_check_compute(struct panvk_cmd_buffer *cmdbuf)
 
    if (!pos || pos != t->compute_pos) {
       g2_track_unknown(t, PANVK_SUBQUEUE_COMPUTE);
+      g2_cc_unknown(cmdbuf);
       panvk_g2_rec_stat(PANVK_G2_REC_TRACK_CUNK_OTHER);
       panvk_g2_rec_stat(PANVK_G2_REC_TRACK_CUNK_TAG + MIN2(cmdbuf->state.g2_cunk_tag, 7));
       t->compute_pos = pos;
    }
    cmdbuf->state.g2_cunk_tag = 0;
+}
+
+static bool
+g2_cc_on(const struct panvk_cmd_buffer *cmdbuf)
+{
+   return (panvk_per_arch(g2_vt_track)() & (16384 | 2)) == (16384 | 2) &&
+          cmdbuf->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+}
+
+/* The compute subqueue has just waited for all of its own work. */
+static void
+g2_cc_waited(struct panvk_cmd_buffer *cmdbuf)
+{
+   struct g2_cc *cc = &cmdbuf->state.g2_cc;
+
+   for (uint32_t w = 0; w < cmdbuf->wls.count; w++)
+      cmdbuf->wls.blocks[w].busy = false;
+   cmdbuf->wls.shared_busy = 0;
+
+   if (!g2_cc_on(cmdbuf))
+      return;
+   /* The caches may have been invalidated since the barrier, but ahead of this wait. */
+   if (cc->pending)
+      cmdbuf->state.g2_inv_owed |= g2_inv_lazy_mask() & BITFIELD_BIT(PANVK_SUBQUEUE_COMPUTE);
+   cc->pending = false;
+   for (uint32_t k = 0; k < 2; k++) {
+      cc->global[k] = false;
+      g2_ranges_clear(&cc->w[k]);
+      g2_ranges_clear(&cc->a[k]);
+      g2_ranges_clear(&cc->flushed_stores[k]);
+   }
+}
+
+static void
+g2_cc_emit(struct panvk_cmd_buffer *cmdbuf)
+{
+   const struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   struct cs_builder *b = &cmdbuf->state.cs[PANVK_SUBQUEUE_COMPUTE].builder;
+   const uintptr_t before = g2_cs_pos(b);
+
+   assert(cs_cur_block(b) == NULL);
+   cs_wait_slots(b, dev->csf.sb.all_iters_mask);
+   const uintptr_t after = g2_cs_pos(b);
+
+   /* It touches no memory. */
+   if (cmdbuf->state.g2_track.compute_pos == before)
+      cmdbuf->state.g2_track.compute_pos = after;
+   if (cmdbuf->state.g2_lazy.compute_pos == before)
+      cmdbuf->state.g2_lazy.compute_pos = after;
+   g2_cc_waited(cmdbuf);
+}
+
+void
+panvk_per_arch(g2_cc_settle)(struct panvk_cmd_buffer *cmdbuf)
+{
+   if (!cmdbuf->state.g2_cc.pending)
+      return;
+   g2_cc_emit(cmdbuf);
+   /* Nobody said what comes now. */
+   g2_cc_unknown(cmdbuf);
+   panvk_g2_rec_stat(PANVK_G2_REC_CC_WAIT_OTHER);
+}
+
+/* Adds [lo, hi) to what is recorded now. Returns whether that has to wait for what came before. */
+static bool
+g2_cc_access(struct panvk_cmd_buffer *cmdbuf, uint64_t lo, uint64_t hi, bool write,
+             bool inline_store)
+{
+   struct g2_cc *cc = &cmdbuf->state.g2_cc;
+   bool hit = false;
+
+   if (hi <= lo)
+      return false;
+   if (cc->pending) {
+      hit = g2_ranges_hit(&cc->w[0], lo, hi) || (write && g2_ranges_hit(&cc->a[0], lo, hi));
+      if (!inline_store)
+         hit |= g2_ranges_hit(&cc->flushed_stores[0], lo, hi);
+      if (!hit && write && cc->global[0]) {
+         struct panvk_g2_buf_list *l =
+            &to_panvk_device(cmdbuf->vk.base.device)->g2_bufs[1];
+
+         simple_mtx_lock(&l->lock);
+         hit = panvk_g2_bufs_hit(l, lo, hi);
+         simple_mtx_unlock(&l->lock);
+      }
+   }
+   if (inline_store) {
+      g2_ranges_add(&cc->flushed_stores[1], lo, hi);
+      return hit;
+   }
+   if (write)
+      g2_ranges_add(&cc->w[1], lo, hi);
+   g2_ranges_add(&cc->a[1], lo, hi);
+   return hit;
+}
+
+static bool
+g2_cc_add(struct panvk_cmd_buffer *cmdbuf, uint64_t lo, uint64_t hi, bool write)
+{
+   return g2_cc_access(cmdbuf, lo, hi, write, false);
+}
+
+/* Lists what the dispatch being recorded touches. */
+static bool
+g2_cc_add_dispatch(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *shader,
+                   uint64_t args, uint64_t cond)
+{
+   struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   struct g2_cc *cc = &cmdbuf->state.g2_cc;
+   const struct panvk_descriptor_state *ds = &cmdbuf->state.compute.desc_state;
+   const struct panvk_g2_mem_info *m = &shader->desc_info.g2_mem;
+   struct panvk_g2_view_cache *vc = &cmdbuf->g2_view_cache;
+   bool hit = false, known, known_w;
+   uint64_t lo, hi;
+
+   if (args)
+      hit |= g2_cc_add(cmdbuf, args, args + 12, false);
+   if (cond)
+      hit |= g2_cc_add(cmdbuf, cond, cond + 4, false);
+
+   if (cmdbuf->state.g2_meta_compute) {
+      known = known_w = cmdbuf->state.g2_xfer_known;
+      if (known) {
+         hit |= g2_cc_add(cmdbuf, cmdbuf->state.g2_xfer_w[0], cmdbuf->state.g2_xfer_w[1], true);
+         hit |= g2_cc_add(cmdbuf, cmdbuf->state.g2_xfer_r[0], cmdbuf->state.g2_xfer_r[1], false);
+      }
+   } else {
+      known_w = m->valid && !m->unknown_w;
+      known = known_w && !m->unknown_r && !m->img_unknown;
+      for (uint32_t k = 0; k < m->count; k++) {
+         for (uint32_t e = 0; e < m->use[k].count; e++) {
+            if (g2_track_use_range(ds, &m->use[k], e, &lo, &hi)) {
+               hit |= g2_cc_add(cmdbuf, lo, hi, m->use[k].write);
+            } else {
+               known = false;
+               known_w &= !m->use[k].write;
+            }
+         }
+      }
+      g2_track_views_begin(dev, vc);
+      for (uint32_t k = 0; k < m->img_count; k++) {
+         if (dev->g2_views.ht && g2_track_view(dev, vc, ds, m, k, &lo, &hi))
+            hit |= g2_cc_add(cmdbuf, lo, hi, false);
+         else
+            known = false;
+      }
+      for (uint32_t k = 0; k < m->simg_count; k++) {
+         if (dev->g2_views.ht && g2_track_desc_view(dev, vc, ds, m->simg[k].set,
+                                                    m->simg[k].index, &lo, &hi)) {
+            hit |= g2_cc_add(cmdbuf, lo, hi, m->simg[k].write);
+         } else {
+            known = false;
+            known_w &= !m->simg[k].write;
+         }
+      }
+      if (m->global_r) {
+         hit |= cc->pending && (g2_ranges_hit_bufs(dev, &cc->w[0], 1) ||
+                                g2_ranges_hit_bufs(dev, &cc->flushed_stores[0], 1));
+         cc->global[1] = true;
+      }
+   }
+
+   if (g2_track_aliased(dev))
+      known = known_w = false;
+   if (!known)
+      cc->a[1].all = true;
+   if (!known_w)
+      cc->w[1].all = true;
+   return hit || !known;
+}
+
+void
+panvk_per_arch(g2_cc_dispatch)(struct panvk_cmd_buffer *cmdbuf, const struct panvk_shader *shader,
+                               uint64_t args, uint64_t cond, bool wls)
+{
+   struct g2_cc *cc = &cmdbuf->state.g2_cc;
+
+   if (!g2_cc_on(cmdbuf))
+      return;
+
+   const bool pending = cc->pending;
+   bool wait = g2_cc_add_dispatch(cmdbuf, shader, args, cond);
+
+   if (panvk_per_arch(g2_vt_track)() & 8192)
+      wait = false;
+   /* Out of shared memory that no dispatch still uses. */
+   if (wls && cmdbuf->wls.shared_busy >=
+                 ARRAY_SIZE(to_panvk_device(cmdbuf->vk.base.device)->wls.slot))
+      wait = true;
+   if (pending && wait) {
+      g2_cc_emit(cmdbuf);
+      g2_cc_add_dispatch(cmdbuf, shader, args, cond);
+   }
+   if (pending)
+      panvk_g2_rec_stat(wait ? PANVK_G2_REC_CC_WAIT : PANVK_G2_REC_CC_SKIP);
+   cc->pass = true;
 }
 
 void
@@ -1456,7 +1665,8 @@ panvk_per_arch(g2_ahead_on)(const struct panvk_cmd_buffer *cmdbuf)
  * reset a counter with one before nearly every group of dispatches, which would then find nothing
  * left to go ahead of. */
 void
-panvk_per_arch(g2_track_fill_begin)(struct panvk_cmd_buffer *cmdbuf, uint64_t lo, uint64_t hi)
+panvk_per_arch(g2_track_fill_begin)(struct panvk_cmd_buffer *cmdbuf, uint64_t lo, uint64_t hi,
+                                    bool inline_store)
 {
    __typeof__(cmdbuf->state.g2_ahead) *ah = &cmdbuf->state.g2_ahead;
 
@@ -1474,6 +1684,22 @@ panvk_per_arch(g2_track_fill_begin)(struct panvk_cmd_buffer *cmdbuf, uint64_t lo
                                           ah->active ? PANVK_G2_LAZY_SITE_BUILDER
                                                      : PANVK_G2_LAZY_SITE_OTHER);
    panvk_per_arch(g2_track_own_compute_ex)(cmdbuf, true, false);
+
+   if (g2_cc_on(cmdbuf)) {
+      struct g2_cc *cc = &cmdbuf->state.g2_cc;
+      const bool pending = cc->pending;
+      const bool wait = (g2_cc_access(cmdbuf, lo, hi, true, inline_store) ||
+                         g2_track_aliased(to_panvk_device(cmdbuf->vk.base.device))) &&
+                        !(panvk_per_arch(g2_vt_track)() & 8192);
+
+      if (pending && wait) {
+         g2_cc_emit(cmdbuf);
+         g2_cc_access(cmdbuf, lo, hi, true, inline_store);
+      }
+      if (pending)
+         panvk_g2_rec_stat(wait ? PANVK_G2_REC_CC_WAIT : PANVK_G2_REC_CC_SKIP);
+      cc->pass = true;
+   }
 }
 
 void
@@ -1488,10 +1714,14 @@ panvk_per_arch(g2_track_own_compute_ex)(struct panvk_cmd_buffer *cmdbuf, bool be
       if (flush)
          panvk_per_arch(g2_flush_lazy_waits)(cmdbuf, PANVK_SUBQUEUE_COMPUTE);
       g2_track_check_compute(cmdbuf);
+      /* No shader sees it, but other commands of the same kind do. */
+      if (flush)
+         g2_cc_unknown(cmdbuf);
    } else {
       t->compute_pos = panvk_per_arch(g2_compute_pos)(cmdbuf);
       cmdbuf->state.g2_cunk_tag = 0;
       cmdbuf->state.g2_ahead.active = false;
+      cmdbuf->state.g2_cc.pass = false;
    }
    t->own_compute = begin;
 }
@@ -2647,9 +2877,13 @@ emit_barrier_csf(struct panvk_cmd_buffer *cmdbuf, struct panvk_cs_deps deps)
       if (i == PANVK_SUBQUEUE_COMPUTE &&
           (deps.src[i].wait_sb_mask & dev->csf.sb.all_iters_mask) ==
              dev->csf.sb.all_iters_mask) {
+#if PAN_ARCH == 15
+         g2_cc_waited(cmdbuf);
+#else
          for (uint32_t w = 0; w < cmdbuf->wls.count; w++)
             cmdbuf->wls.blocks[w].busy = false;
          cmdbuf->wls.shared_busy = 0;
+#endif
       }
 #if PAN_ARCH == 15
       if (i == PANVK_SUBQUEUE_VERTEX_TILER &&
@@ -3110,6 +3344,52 @@ g2_vt_relax_barrier(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *inf
    cmdbuf->state.g2_track.vt_open = true;
    panvk_g2_rec_stat(PANVK_G2_REC_VT_ASYNC);
 }
+
+/* PANVK_G2_VT_TRACK bit 14 (g2_cc_dispatch()): the compute subqueue does not wait for its own work
+ * at the barrier. Its signal for other subqueues does. */
+static void
+g2_cc_relax_barrier(struct panvk_cmd_buffer *cmdbuf, const VkDependencyInfo *info,
+                    struct panvk_cs_deps *deps)
+{
+   const struct panvk_device *dev = to_panvk_device(cmdbuf->vk.base.device);
+   const uint32_t c = PANVK_SUBQUEUE_COMPUTE;
+   const uint32_t iters = dev->csf.sb.all_iters_mask;
+   struct g2_cc *cc = &cmdbuf->state.g2_cc;
+
+   if (!g2_cc_on(cmdbuf) || (deps->src[c].wait_sb_mask & iters) != iters)
+      return;
+
+   const int64_t mode = panvk_g2_live(PANVK_G2_LIVE_CC, 2);
+   if (!mode || !debug_get_option_g2_barrier_sb() || cmdbuf->state.g2_lazy.in_render ||
+       deps->crc.count || cmdbuf->state.uses_poly_heap ||
+       !panvk_cache_flush_is_nop(&deps->src[c].cache_flush) || g2_barrier_touches_host(info))
+      return;
+
+   bool waiter = false;
+   for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++) {
+      if (deps->dst[i].conditional)
+         return;
+      waiter |= i != c && (deps->dst[i].wait_subqueue_mask & BITFIELD_BIT(c));
+   }
+   if (waiter && mode == 1)
+      return;
+
+   if (waiter)
+      deps->g2_signal_defer_sb[c] = iters;
+   deps->src[c].wait_sb_mask &= ~iters;
+   deps->dst[c].wait_subqueue_mask &= ~BITFIELD_BIT(c);
+   g2_track_check_compute(cmdbuf);
+   cc->pending = true;
+   cc->global[0] |= cc->global[1];
+   cc->global[1] = false;
+   g2_ranges_merge(&cc->w[0], &cc->w[1]);
+   g2_ranges_merge(&cc->a[0], &cc->a[1]);
+   g2_ranges_merge(&cc->flushed_stores[0], &cc->flushed_stores[1]);
+   g2_ranges_clear(&cc->flushed_stores[1]);
+   g2_ranges_clear(&cc->w[1]);
+   g2_ranges_clear(&cc->a[1]);
+   panvk_g2_rec_stat(PANVK_G2_REC_CC_RELAX);
+}
 #endif
 
 VKAPI_ATTR void VKAPI_CALL
@@ -3231,6 +3511,7 @@ panvk_per_arch(CmdPipelineBarrier2)(VkCommandBuffer commandBuffer,
    if (panvk_per_arch(g2_ird_mode)() & 2)
       g2_ird_relax_barrier(cmdbuf, pDependencyInfo, &deps);
    g2_vt_relax_barrier(cmdbuf, pDependencyInfo, &deps, g2_f_follows);
+   g2_cc_relax_barrier(cmdbuf, pDependencyInfo, &deps);
    if (cmdbuf->state.g2_pm.barrier_ok) {
       /* Whoever waits here waits for the held job, and that invalidates them once it is done. */
       cmdbuf->state.g2_pm.others |= deps.g2_defer_others[PANVK_SUBQUEUE_FRAGMENT];
@@ -3599,6 +3880,7 @@ panvk_per_arch(BeginCommandBuffer)(VkCommandBuffer commandBuffer,
       !(panvk_per_arch(g2_vt_track)() & 4);
    cmdbuf->state.g2_track.vt_wrote = cmdbuf->state.g2_track.vt_open = true;
    cmdbuf->state.g2_track.vr[1].all = true;
+   g2_cc_unknown(cmdbuf);
    /* Earlier command buffers may have left it to this one. */
    cmdbuf->state.g2_inv_owed = g2_inv_lazy_mask();
    cmdbuf->state.g2_idvs_early = g2_early_begin(to_panvk_device(cmdbuf->vk.base.device));
@@ -3699,6 +3981,7 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
    /* Secondaries don't know about waits the primary deferred. */
    for (uint32_t i = 0; i < PANVK_SUBQUEUE_COUNT; i++)
       panvk_per_arch(g2_flush_lazy_waits)(primary, i);
+   panvk_per_arch(g2_cc_settle)(primary);
 
    /* Nor about fragment self-waits barriers left to IRD. */
    if (primary->state.g2_ird.owed) {
@@ -3871,6 +4154,7 @@ panvk_per_arch(CmdExecuteCommands)(VkCommandBuffer commandBuffer,
    primary->state.g2_ird.need_drain = true;
    g2_track_unknown(&primary->state.g2_track, PANVK_SUBQUEUE_FRAGMENT);
    g2_track_unknown(&primary->state.g2_track, PANVK_SUBQUEUE_COMPUTE);
+   g2_cc_unknown(primary);
 #endif
 }
 
