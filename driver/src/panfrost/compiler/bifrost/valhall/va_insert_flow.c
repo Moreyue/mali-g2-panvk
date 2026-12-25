@@ -790,9 +790,12 @@ va_insert_flow_control_nops(bi_context *ctx)
    va_assign_scoreboard(ctx);
    if (ctx->arch == 15 && !(bifrost_debug & BIFROST_DBG_NOSB)) {
       unsigned isel = pan_g2_isel();
-      bool graphics = (ctx->stage == MESA_SHADER_VERTEX ||
-                       ctx->stage == MESA_SHADER_FRAGMENT) &&
-                      (isel & BITFIELD_BIT(28));
+      bool vertex_reads = ctx->stage == MESA_SHADER_VERTEX &&
+                          (isel & BITFIELD_BIT(31));
+      bool graphics = vertex_reads ||
+                      ((ctx->stage == MESA_SHADER_VERTEX ||
+                        ctx->stage == MESA_SHADER_FRAGMENT) &&
+                       (isel & BITFIELD_BIT(28)));
       bool compute = ctx->stage == MESA_SHADER_COMPUTE;
       bool look_through = compute && (isel & BITFIELD_BIT(30));
       bool compute_reads = compute && !look_through && (isel & BITFIELD_BIT(29));

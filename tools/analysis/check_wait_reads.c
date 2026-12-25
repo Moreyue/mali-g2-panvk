@@ -2,7 +2,7 @@
 #include "valhall/va_insert_flow.c"
 
 enum test_case {
-   CHAIN, ALU_ONLY, GRAPHICS, WAITED_SLOT, READ_PENDING, OVERWRITE_PENDING,
+   CHAIN, ALU_ONLY, FRAGMENT, VERTEX, WAITED_SLOT, READ_PENDING, OVERWRITE_PENDING,
    READ_ALU, OVERWRITE_ALU, CLOBBER_SRC, WAIT_ON_READ, UBO, STORAGE, BARRIER,
 };
 
@@ -21,7 +21,8 @@ static void
 check(enum test_case test)
 {
    bi_context *ctx = rzalloc(NULL, bi_context);
-   ctx->stage = test == GRAPHICS ? MESA_SHADER_FRAGMENT : MESA_SHADER_COMPUTE;
+   ctx->stage = test == FRAGMENT ? MESA_SHADER_FRAGMENT :
+                test == VERTEX ? MESA_SHADER_VERTEX : MESA_SHADER_COMPUTE;
    ctx->arch = 15;
    ctx->num_blocks = 1;
    list_inithead(&ctx->blocks);
@@ -56,7 +57,7 @@ check(enum test_case test)
    g2_fill_waits(ctx, test != ALU_ONLY, false);
 
    const bool both = test == CHAIN || test == UBO;
-   const bool any = both || test == GRAPHICS;
+   const bool any = both || test == FRAGMENT || test == VERTEX;
    bi_instr *expected[] = {any ? first : alu, both ? second : any ? alu : first,
                            both ? alu : second, use, blocked};
    unsigned i = 0;
@@ -143,5 +144,5 @@ int main(void)
       check(i);
    for (unsigned i = INDEPENDENT; i <= OWN_WAIT; ++i)
       check_motion(i);
-   puts("v15 independent compute read scheduling passed");
+   puts("v15 independent compute, vertex and fragment read scheduling passed");
 }
