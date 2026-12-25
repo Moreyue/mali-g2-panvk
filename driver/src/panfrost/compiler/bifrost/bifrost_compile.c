@@ -4496,6 +4496,12 @@ g2_fuse_rshift_and(bi_context *ctx)
    unsigned *uses = calloc(ctx->ssa_alloc, sizeof(unsigned));
    bi_instr **defs = calloc(ctx->ssa_alloc, sizeof(bi_instr *));
 
+   if (!uses || !defs) {
+      free(uses);
+      free(defs);
+      return;
+   }
+
    bi_foreach_instr_global(ctx, I) {
       bi_foreach_ssa_src(I, s)
          uses[I->src[s].value]++;
@@ -4504,26 +4510,40 @@ g2_fuse_rshift_and(bi_context *ctx)
    }
 
    bi_foreach_instr_global_safe(ctx, I) {
-      if (I->op != BI_OPCODE_LSHIFT_AND_I32 || I->not_result ||
-          I->src[2].type != BI_INDEX_CONSTANT || I->src[2].value != 0)
+      if (I->op != BI_OPCODE_LSHIFT_AND_I32 &&
+          (ctx->arch != 15 || (I->op != BI_OPCODE_LSHIFT_XOR_I32 &&
+                              I->op != BI_OPCODE_LSHIFT_OR_I32)))
+         continue;
+      if (I->not_result || !bi_is_zero(I->src[2]) || I->src[2].neg ||
+          I->src[2].abs)
          continue;
 
       for (unsigned k = 0; k < 2; ++k) {
          bi_index r = I->src[k], m = I->src[1 - k];
 
-         if (!bi_is_ssa(r) || r.neg || r.abs || r.swizzle != BI_SWIZZLE_H01 ||
+         if (!bi_is_ssa(r) || r.offset || r.neg || r.abs || r.swizzle != BI_SWIZZLE_H01 ||
              uses[r.value] != 1 || m.neg || m.abs || m.swizzle != BI_SWIZZLE_H01)
             continue;
 
          bi_instr *S = defs[r.value];
-         if (!S || S->op != BI_OPCODE_RSHIFT_OR_I32 || S->arithmetic || S->not_result ||
-             S->nr_dests != 1 || !bi_is_equiv(S->src[1], bi_zero()) || S->src[1].neg ||
+         if (!S || (S->op != BI_OPCODE_RSHIFT_OR_I32 &&
+                    (ctx->arch != 15 || S->op != BI_OPCODE_LSHIFT_OR_I32)) ||
+             S->arithmetic || S->not_result || S->nr_dests != 1 ||
+             !bi_is_value_equiv(S->dest[0], r) ||
+             !bi_is_zero(S->src[1]) || S->src[1].neg || S->src[1].abs ||
              S->src[0].neg || S->src[0].abs || S->src[0].swizzle != BI_SWIZZLE_H01)
             continue;
 
-         bi_builder b = bi_init_builder(ctx, bi_before_instr(I));
-         bi_rshift_and_i32_to(&b, I->dest[0], S->src[0], m, S->src[2], false);
-         bi_remove_instruction(I);
+         if (S->op == BI_OPCODE_RSHIFT_OR_I32) {
+            I->op = I->op == BI_OPCODE_LSHIFT_AND_I32 ? BI_OPCODE_RSHIFT_AND_I32 :
+                    I->op == BI_OPCODE_LSHIFT_XOR_I32 ? BI_OPCODE_RSHIFT_XOR_I32 :
+                                                       BI_OPCODE_RSHIFT_OR_I32;
+            I->arithmetic = false;
+         }
+         I->src[0] = S->src[0];
+         I->src[1] = m;
+         I->src[2] = S->src[2];
+         defs[r.value] = NULL;
          bi_remove_instruction(S);
          break;
       }
