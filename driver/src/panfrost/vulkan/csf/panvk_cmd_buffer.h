@@ -906,6 +906,7 @@ struct panvk_cmd_buffer {
       struct {
          struct g2_ranges att[2];
          uint8_t read;
+         uint8_t want;
       } g2_self;
 
       /* g2_bda_push_widen_dst(): subqueues the vertex/tiler subqueue has waited for at a

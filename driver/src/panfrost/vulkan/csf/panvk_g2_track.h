@@ -389,12 +389,10 @@ g2_track_image_reads(struct panvk_device *dev, struct panvk_g2_view_cache *vc, s
 /* Which of the two range sets a texture of a shader lies in, bit 0 and bit 1; both when not known. */
 static inline uint8_t
 g2_track_image_hits2(struct panvk_device *dev, struct panvk_g2_view_cache *vc,
-                     const struct g2_ranges w[2], const struct panvk_descriptor_state *ds,
-                     const struct panvk_g2_mem_info *m)
+                     const struct g2_ranges w[2], uint8_t want,
+                     const struct panvk_descriptor_state *ds, const struct panvk_g2_mem_info *m)
 {
-   const uint8_t want = (g2_ranges_empty(&w[0]) ? 0 : 1) | (g2_ranges_empty(&w[1]) ? 0 : 2);
-
-   if (!want || (m->valid && !m->img_unknown && !m->img_count))
+   if (m->valid && !m->img_unknown && !m->img_count)
       return 0;
    if (!m->valid || m->img_unknown || !dev->g2_views.ht)
       return want;

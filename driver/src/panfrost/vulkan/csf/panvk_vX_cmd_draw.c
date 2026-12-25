@@ -6693,6 +6693,8 @@ g2_self_begin(struct panvk_cmd_buffer *cmdbuf, const VkRenderingInfo *info)
             g2_ranges_add(r, base, base + layout->slices[0].offset_B + layout->data_size_B);
       }
    }
+   self->want = (g2_ranges_empty(&self->att[0]) ? 0 : 1) |
+                (g2_ranges_empty(&self->att[1]) ? 0 : 2);
 }
 
 /* PANVK_G2_PASS_MERGE, before anything of a draw is recorded in a pass that goes on with the ones
@@ -6942,16 +6944,18 @@ panvk_cmd_draw_one(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
       if (vs->info.reads_images)
          panvk_per_arch(g2_inv_now)(cmdbuf, PANVK_SUBQUEUE_VERTEX_TILER);
 
-      panvk_g2_rec_stat(PANVK_G2_REC_DRAW);
-      cmdbuf->state.g2_pprof.draws++;
-      g2_pprof_draw(cmdbuf, vs, &draw);
-      if (fs_var && fs_var->info.fs.g2_no_atest) {
-         panvk_g2_rec_stat(PANVK_G2_REC_NOATEST);
-         if (cmdbuf->vk.dynamic_graphics_state.ms.alpha_to_coverage_enable)
-            panvk_g2_rec_stat(PANVK_G2_REC_NOATEST_A2C);
+      if (unlikely(panvk_g2_diagnostics)) {
+         panvk_g2_rec_stat(PANVK_G2_REC_DRAW);
+         cmdbuf->state.g2_pprof.draws++;
+         g2_pprof_draw(cmdbuf, vs, &draw);
+         if (fs_var && fs_var->info.fs.g2_no_atest) {
+            panvk_g2_rec_stat(PANVK_G2_REC_NOATEST);
+            if (cmdbuf->vk.dynamic_graphics_state.ms.alpha_to_coverage_enable)
+               panvk_g2_rec_stat(PANVK_G2_REC_NOATEST_A2C);
+         }
+         if (vs->info.writes_global || (fs_var && fs_var->info.writes_global))
+            panvk_g2_rec_stat(PANVK_G2_REC_DRAW_WRITES);
       }
-      if (vs->info.writes_global || (fs_var && fs_var->info.writes_global))
-         panvk_g2_rec_stat(PANVK_G2_REC_DRAW_WRITES);
       if (fs_var && fs_var->info.writes_global) {
          const struct panvk_device *g2_dev = to_panvk_device(cmdbuf->vk.base.device);
 
@@ -6970,13 +6974,14 @@ panvk_cmd_draw_one(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
             cmdbuf->state.g2_ird.force_drain = true;
       }
       /* While the pass goes on with the ones before, g2_pm_draw() has looked at it. */
-      if (fs_var && cmdbuf->state.g2_self.read != 3 && !cmdbuf->state.g2_pm.cont) {
+      __typeof__(cmdbuf->state.g2_self) *self = &cmdbuf->state.g2_self;
+      if (fs_var && (self->want & ~self->read) && !cmdbuf->state.g2_pm.cont) {
          const uint8_t hits =
             g2_track_image_hits2(to_panvk_device(cmdbuf->vk.base.device), &cmdbuf->g2_view_cache,
-                                 cmdbuf->state.g2_self.att,
+                                 self->att, self->want,
                                  &cmdbuf->state.gfx.desc_state, &get_fs(cmdbuf)->desc_info.g2_mem);
 
-         if (panvk_g2_diagnostics && (hits & ~cmdbuf->state.g2_self.read)) {
+         if (panvk_g2_diagnostics && (hits & ~self->read)) {
             const struct panvk_g2_mem_info *m = &get_fs(cmdbuf)->desc_info.g2_mem;
 
             panvk_g2_trace("selfread hits=%u draws=%u zwrite=%d zsdirty=%d rtdirty=%#x valid=%u "
@@ -6986,7 +6991,7 @@ panvk_cmd_draw_one(struct panvk_cmd_buffer *cmdbuf, struct panvk_draw_info draw)
                            cmdbuf->state.gfx.render.g2_rt_dirty, m->valid, m->img_count,
                            m->img_unknown, fs_var->bin_size);
          }
-         cmdbuf->state.g2_self.read |= hits;
+         self->read |= hits;
       }
       if (fs_var && (fs_var->info.uses_global || fs_var->info.writes_global)) {
          lazy->fs_global_after = true;
