@@ -467,7 +467,7 @@ struct panvk_g2_mem_use {
  * there are others. Materials of games have more than a dozen. */
 #define PANVK_G2_MEM_IMAGES 32
 /* Storage images, compute shaders only. */
-#define PANVK_G2_MEM_SIMAGES 12
+#define PANVK_G2_MEM_SIMAGES 16
 struct panvk_g2_mem_info {
    uint8_t valid, unknown_r, unknown_w;
    /* It reads through device addresses. Those only reach buffers (panvk_device::g2_bufs[1]). */
