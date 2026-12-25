@@ -12,7 +12,7 @@ Policy marker: biblioklept
 | 构建用 clone | WSL2 `Ubuntu-26.04` 的 `/root/mali-g2-project`（`wsl-build.sh` 自动同步到工作树的提交再打补丁） |
 | NDK | `/opt/android-ndk-r29`（WSL） |
 | 编译依赖 | apt：`llvm-17-dev libclang-17-dev clang-17 libclc-17-dev libllvmspirvlib-17-dev spirv-tools-dev`、meson、ninja、glslang-tools、python3-mako / packaging / yaml / pycparser。构建时 PATH 只留 Linux 路径并把 `/usr/lib/llvm-17/bin` 放最前 |
-| 平板 | XRing O3，Mali-G2-Ultra-NX（v15），adb `100.126.137.8:<端口>`（现在是 5555；无线调试端口在平板重启或断网后会变，在 30000–49999 里扫，再 `adb connect`） |
+| 平板 | XRing O3，Mali-G2-Ultra-NX（v15），内网 `192.168.78.247:5555` 已核对型号 `M367FC`（2.72 §52），另可用 adb `100.126.137.8:<端口>`（现在是 5555；无线调试端口在平板重启或断网后会变，在 30000–49999 里扫，再 `adb connect`） |
 | 平板工作目录 | `/data/local/tmp/mali-g2/`：`drv/<名字>/` 驱动，`bin/` 测试程序，`sgtotk/cN/` 链结果，`lor-orig.so` LOR 驱动槽的备份 |
 | 大文件传输 | Resilio Sync 文件夹 `mali-g2-sync`（PC 本地目录 ↔ 平板 `/storage/emulated/0/mali-g2-sync`，平板和 PC 是同一个身份）。QNAP 和两台 VPS 上也有节点，VPS 用只读密钥，只负责转发；中转节点都只走 TCP 并打开 BBR，平板多数时候从它们取，2026-12-23 从 QNAP 取测到 0.5–3.9 MB/s。平板上的“选择性同步”每次重新连接文件夹都会自己打开，要再关掉，不然只有占位文件；应用设成常驻（省电白名单、自启动、后台无限制）。这个文件夹会到 VPS 上，只放驱动包和自己的测试文件，着色器、ROM 和厂商二进制用完就移走。adb 直传只有约 40–300 KB/s，只用来传几 KB 的脚本 |
 
@@ -324,19 +324,19 @@ adb shell 'su -c "cp /data/local/tmp/cN.sh /data/local/tmp/mali-g2/chainN.sh; cd
 
 ### 计算派发网格和存储描述符
 
-在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本先跑 [check_spill_runs.c](../analysis/check_spill_runs.c) 的相邻和交错 TLS 访问合并正反例，再按 `PANVK_G2_DISPATCH_PACK` 0–15 十六档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用及超限回退。对录制结束时由 CPU 填写的 0–16 项逐字节比对完整描述符，包含 WLS 字段。另按 3 种 `PANVK_G2_VT_TRACK` 设置和 7 种 WLS 阈值检查 WAIT 掩码与依赖。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
+在 WSL 仓库根目录用已构建 PanVK v15 的主机 Mesa 目录运行 [check_dispatch.py](../analysis/check_dispatch.py)。脚本先跑 [check_spill_runs.c](../analysis/check_spill_runs.c) 的相邻和交错 TLS 访问合并正反例，再按 `PANVK_G2_DISPATCH_PACK` 0–31 共 32 档解码实际 CSF 指令并核对寄存器，模拟底层分配以检查描述符复用及超限回退。对录制结束时由 CPU 填写的 0–16 项逐字节比对完整描述符，包含 WLS 字段。另按 3 种 `PANVK_G2_VT_TRACK` 设置和 7 种 WLS 阈值检查 WAIT 掩码与依赖。可省略 `--events` 和路径，只跑内置用例。附加日志须为未压缩的派发记录。
 
 ```sh
 python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-host --events tools/work/tg/post439b/events.log
 ```
 
-实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute463` 目录用位 3 跑一轮八组检查，网格用例仍自行切换 0、4、3、7。重视角单独比较 0/8。现有 `quick462` 的着色器无需 TLS，固定 WLS 阈值 108 MiB，只比较位 2 的影响。其余开关恢复默认，两个结果目录都要是新目录。
+实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute464b` 目录用位 3 跑一轮八组检查，网格用例自行切换 0、4、3、7、16、23。重视角分别比较 0/8 和 0/16。下例复现 §52 的 `quick462` 对照，固定 WLS 阈值 108 MiB，先测 7 再测 3。该基准只做直接派发，着色器无需 TLS，不能检验位 3、4。其余开关恢复默认，两个结果目录都要是新目录。
 
 ```sh
 PANVK_G2_DISPATCH_PACK=8 sh compute_checks.sh "$ANDROID_DRIVER"
 # 切换到 quick462 解压目录
-PANVK_G2_WLS_BUDGET_MB=108 PANVK_G2_DISPATCH_PACK=3 sh tablet.sh "$DRIVER" result-pack3
-PANVK_G2_WLS_BUDGET_MB=108 PANVK_G2_DISPATCH_PACK=7 sh tablet.sh "$DRIVER" result-pack7
+SAMPLES=61 PANVK_G2_WLS_BUDGET_MB=108 PANVK_G2_DISPATCH_PACK=7 sh tablet.sh "$DRIVER" full7
+SAMPLES=61 PANVK_G2_WLS_BUDGET_MB=108 PANVK_G2_DISPATCH_PACK=3 sh tablet.sh "$DRIVER" full3
 ```
 
 <a id="四组计算着色器检查"></a>
@@ -346,16 +346,16 @@ PANVK_G2_WLS_BUDGET_MB=108 PANVK_G2_DISPATCH_PACK=7 sh tablet.sh "$DRIVER" resul
 
 ### 八组计算着色器检查
 
-优先用 Resilio 的 `drv/compute463.zip`，共 15 个 SPIR-V。[spill_compact](../device/spill_compact_check.sh) 用 `PAN_G2_SPILL` 17 和 49 各启动一次，每次把直线用例 `62.spv` 和分支用例 `75.spv` 一起跑 3 遍。另以 `PAN_G2_SPILL=65` 启动一次，跑 3 遍减法用例 `84.spv`。三种用例都核对完整输出哈希。脚本退出时清理临时输出，另行导出减法用例后，可用 `python3 tools/analysis/spill_pressure.py --groups 8 --reloads 84.spv.out` 核对 CPU 参考值。
+优先用 Resilio 的 `drv/compute464b.zip`，共 15 个 SPIR-V。[spill_compact](../device/spill_compact_check.sh) 用 `PAN_G2_SPILL` 17 和 49 各启动一次，每次把直线用例 `62.spv` 和分支用例 `75.spv` 一起跑 3 遍。另以 `PAN_G2_SPILL=65` 启动一次，跑 3 遍减法用例 `84.spv`。三种用例都核对完整输出哈希。使用 464b 版脚本，临时目录设在当前可写目录下，避免 DroidDeck 无权写入系统临时目录。脚本退出时清理临时输出，另行导出减法用例后，可用 `python3 tools/analysis/spill_pressure.py --groups 8 --reloads 84.spv.out` 核对 CPU 参考值。
 
-[grid_reuse](../device/grid_reuse_check.sh) 每档跑 3 遍，核对整块 4 MiB 输出。用 `python tools/analysis/grid_reuse.py` 生成 CPU 参考摘要，附加 `grid_reuse.spv.out` 路径可定位首个不符字节。
+[grid_reuse](../device/grid_reuse_check.sh) 在同一管线和同一输出位置连续执行直接、间接、间接、直接派发，检查工作组数量是否刷新。每档跑 3 遍，确认 `0=5cf0af6e differ=0` 并核对整块 4 MiB 输出。用 `python tools/analysis/grid_reuse.py` 生成 CPU 参考摘要，附加 `grid_reuse.spv.out` 路径可定位首个不符字节。
 
 [spill_loop](../shaders/spill_loop.comp) 测 `PAN_G2_SPILL` 1、5、17，手动导出后用 `python tools/analysis/spill_pressure.py --groups 8 dump/spill_loop.spv.out` 核对。[branch_load](../shaders/branch_load.comp) 测 `PAN_G2_GCM_VN` 4 和 20，用 `python tools/analysis/branch_load.py` 生成 CPU 参考摘要。重建时在 WSL 仓库根目录执行以下命令。
 
 ```sh
 sh tools/csrun-build.sh
 mkdir -p tools/work/tg
-sh tools/compute-checks-build.sh tools/work/tg/compute463.zip
+sh tools/compute-checks-build.sh tools/work/tg/compute464b.zip
 ```
 
 按上一节跑过八组检查后无需重跑。单独运行时，普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh compute_checks.sh /绝对路径/Android驱动.so`。[脚本](../device/compute_checks.sh) 拒绝 root，先验证 `SHA256SUMS`，再打印驱动哈希和每项的 PASS 或 FAIL。单项失败仍跑完其余项目，最后返回非零。详细日志留在当前目录，路径见首行 `log=`。
@@ -368,7 +368,7 @@ sh tools/compute-checks-build.sh tools/work/tg/compute463.zip
 
 ### 工作组共享内存基址
 
-优先用 `compute463.zip` 中的 [wls_base_check.sh](../device/wls_base_check.sh)。单独重建时，在仓库根目录运行 `glslangValidator -V --target-env vulkan1.1 tools/shaders/wls_base.comp -o wls_base.spv`。将生成的 SPIR-V、Android 版 `vulkan_csrun` 和脚本放在同一目录。用 `python tools/analysis/wls_base.py` 复核完整输出的参考摘要。
+优先用 `compute464b.zip` 中的 [wls_base_check.sh](../device/wls_base_check.sh)。单独重建时，在仓库根目录运行 `glslangValidator -V --target-env vulkan1.1 tools/shaders/wls_base.comp -o wls_base.spv`。将生成的 SPIR-V、Android 版 `vulkan_csrun` 和脚本放在同一目录。用 `python tools/analysis/wls_base.py` 复核完整输出的参考摘要。
 
 普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh wls_base_check.sh /绝对路径/Android驱动.so`。脚本拒绝 root，按 `PAN_G2_BDA_PUSH` / `PAN_G2_GCM_VN` 的 5/4、37/4、5/36 各跑 3 次，成功时显示 `All three outputs match the reference`。旧版 quick452 只测前两组（2.72 §35）。
 
@@ -386,7 +386,7 @@ done
 
 普通用户解压到可写、可执行的目录，进入该目录，确认 `vulkan_csrun` 有执行权限，运行 `sh spill_keep_check.sh /绝对路径/Android驱动.so --half`。脚本拒绝 root，以 `PAN_G2_SPILL` 1、5、13、17 各跑每种用例 3 次。校验哈希与重复结果，成功时显示 `All configurations match the reference`。省略 `--half` 时仅测 1、5 的普通分支。手动导出时分目录保存两组结果，给下方 CPU 检查命令分别加 `--branch` 和 `--half`。Linux 重场景对照用 3、7、15、19、51。
 
-单测交错 TLS 读回合并（2.72 §50、§51），在同一重视角只切换 `PAN_G2_SPILL`，Linux 用 3/67，Android 用 1/65。compute463 中的减法用例只测 65 的输出，quick462 不覆盖此项。离线用 [tls_verify.py](../analysis/tls_verify.py) 的 `expanded_accesses` 按字比较读写方向和地址顺序，再用 `check_widths` 和 `check_waits` 检查两份机器码。合并会改变目标寄存器，默认的双文件比较还要求寄存器相同。
+单测交错 TLS 读回合并（2.72 §50、§51），在同一重视角只切换 `PAN_G2_SPILL`，Linux 用 3/67，Android 用 1/65。compute464b 中的减法用例只测 65 的输出，quick462 不覆盖此项。离线用 [tls_verify.py](../analysis/tls_verify.py) 的 `expanded_accesses` 按字比较读写方向和地址顺序，再用 `check_widths` 和 `check_waits` 检查两份机器码。合并会改变目标寄存器，默认的双文件比较还要求寄存器相同。
 
 单测溢出槽压紧时，固定其他开关，Linux 对比 `PAN_G2_SPILL` 19/51，Android 对比 17/49。运行 `python tools/analysis/tls_verify.py base.bin candidate.bin --compacted-size BYTES`，用候选着色器每线程的 TLS 字节数替换 `BYTES`（可为 0）。此模式只允许直接标量 TLS 偏移变化，检查槽映射、边界和等待。
 
