@@ -401,6 +401,8 @@ python3 -B tools/analysis/check_dispatch.py /root/mali-g2-project/driver/build-h
 
 **计算纹理读取调度（2.72 §54）。** 普通用户将 `drv/quick465.zip` 解压到可写、可执行的目录，进入该目录，确认 `vulkan_fsrun` 有执行权限，运行 `sh wait_tex_check.sh /绝对路径/Android驱动.so`。[脚本](../device/wait_tex_check.sh) 对 [wait_tex.comp](../fixtures/wait_tex.comp) 的 128×128 和 512×512 输出按默认、位 26、位 26 加 29 正反序逐字节比对。应显示 `128 matched` 和 `512 matched`。此检查只比较三档输出。
 
+**有条件执行纹理聚集（2.72 §63）。** 在仓库根目录用 `glslangValidator -V tools/fixtures/guard_gather.comp -o guard.spv` 编译[正例](../fixtures/guard_gather.comp)，再加 `-DSHARED_GATHER` 编为 `shared.spv`。设 `FSRUN_ROBUST=1`，以普通用户运行 `vulkan_fsrun "$DRIVER" "$SPV" 256 256 1`。固定 Linux 库，`$SPV` 依次取上述两个文件，每个文件分别设 `PAN_G2_GCM_VN=4` 和 `68`，用不同 `FSRUN_DUMP` 文件逐字节比较同一模块两档输出。检查 NIR，正例开启后 `tg4` 应移入分支，反例还要在分支外读取采样值，两档应一致。
+
 实机以普通用户运行。`ANDROID_DRIVER` 和 `DRIVER` 分别指向同版 Android 和 Linux 驱动库的绝对路径。在 `compute464b` 目录用位 3 跑一轮八组检查，网格用例自行切换 0、4、3、7、16、23。重视角分别比较 0/8 和 0/16。下例复现 §52 的 `quick462` 对照，固定 WLS 阈值 108 MiB，先测 7 再测 3。该基准只做直接派发，着色器无需 TLS，不能检验位 3、4。其余开关恢复默认，两个结果目录都要是新目录。
 
 ```sh
