@@ -74,14 +74,14 @@ DEBUG_GET_ONCE_BOOL_OPTION(g2_shared_sb, "PANVK_G2_SHARED_SB", true)
  * themselves. Bit 2: a subqueue that does not signal does not load its sync object address
  * either. */
 DEBUG_GET_ONCE_NUM_OPTION(g2_pass_nosig, "PANVK_G2_PASS_NOSIG", 3)
-/* PANVK_G2_ZS_EXP (debug.mesa.panvk.g2.zs.exp), default 0. A fragment shader that
+/* PANVK_G2_ZS_EXP (debug.mesa.panvk.g2.zs.exp). A fragment shader that
  * writes depth forces late depth/stencil kill. Bit 0: keep the early kill (on the rasterized
  * depth; the update stays late) when the declared depth layout makes it exact: unchanged, or
  * greater with a less/less-equal test, or less with a greater/greater-equal test, depth test on,
  * depth bias off, one sample, no occlusion query, and a stencil test that changes nothing when
  * it or the depth test fails. Bit 1: keep it for every such shader (wrong results possible,
  * for measuring only). */
-DEBUG_GET_ONCE_NUM_OPTION(g2_zs_exp, "PANVK_G2_ZS_EXP", 0)
+DEBUG_GET_ONCE_NUM_OPTION(g2_zs_exp, "PANVK_G2_ZS_EXP", DETECT_OS_ANDROID ? 0 : 1)
 /* PANVK_G2_FRAG_SKIP (debug.mesa.panvk.g2.frag.skip), measuring only, default off: W * 10000 + H.
  * Render passes whose render area is W x H get a one-tile fragment bounding box, so their
  * fragment cost drops out of the frame (tiling is unchanged). Output is wrong. */
@@ -4191,9 +4191,12 @@ build_dcd_flags(struct panvk_cmd_buffer *cmdbuf,
                 ds->stencil.front.op.depth_fail == VK_STENCIL_OP_KEEP &&
                 ds->stencil.back.op.fail == VK_STENCIL_OP_KEEP &&
                 ds->stencil.back.op.depth_fail == VK_STENCIL_OP_KEEP);
-            if (ds->depth.test_enable && st_keep && !rs->depth_bias.enable &&
+            if (has_depth_att(cmdbuf) && ds->depth.test_enable && st_keep &&
+                !ds->depth.bounds_test.enable && !rs->depth_bias.enable &&
+                !rs->depth_clamp_enable && vk_rasterization_state_depth_clip_enable(rs) &&
+                rs->conservative_mode == VK_CONSERVATIVE_RASTERIZATION_MODE_DISABLED_EXT &&
                 occlusion_mode == MALI_OCCLUSION_MODE_DISABLED &&
-                dyns->ms.rasterization_samples <= 1) {
+                dyns->ms.rasterization_samples == VK_SAMPLE_COUNT_1_BIT) {
                switch (fs->info.fs.depth_layout) {
                case FRAG_DEPTH_LAYOUT_UNCHANGED:
                   exact = true;
@@ -4748,6 +4751,13 @@ prepare_dcd(struct panvk_cmd_buffer *cmdbuf,
                      gfx_state_dirty(cmdbuf, RENDER_STATE);
 
 #if PAN_ARCH == 15
+   if (fs && fs->info.fs.writes_depth &&
+       (unlikely(panvk_g2_live_map != NULL) ||
+        dyn_gfx_state_dirty(cmdbuf, RS_DEPTH_CLAMP_ENABLE) ||
+        dyn_gfx_state_dirty(cmdbuf, RS_DEPTH_CLIP_ENABLE) ||
+        dyn_gfx_state_dirty(cmdbuf, DS_DEPTH_BOUNDS_TEST_ENABLE)))
+      dcd0_dirty = dcd2_dirty = true;
+
    /* PANVK_G2_ZS_GUARD: the word can change with every draw, so guarded draws decide every
     * time; after a command-stream choice the registers hold an unknown value. */
    const bool guard = fs && debug_get_option_g2_zs_guard() && fs->fau.zs_guard.valid &&

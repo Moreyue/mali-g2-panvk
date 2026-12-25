@@ -3,10 +3,11 @@
  * layout: 0 arbitrary, 1 unchanged, 2 greater, 3 less. compare uses VkCompareOp (0..7).
  * flags: 0 normal, 1 no depth write, 2 discard, 4 increment stencil on depth failure,
  * 8 increment stencil on stencil failure, 16 enable zero depth bias, 32 occlusion query,
- * 64 increment stencil on pass, 128 disable depth testing. Flags may be combined.
- * Defaults sweep every layout and compare, with each flag separately and discard combined
- * with each stencil operation, twice.
- * The host predicts color, depth, stencil, and occlusion results independently. Run with
+ * 64 increment stencil on pass, 128 disable depth testing, 256 SSBO atomic before discard,
+ * 512 depth clamp to [0.25,0.75], 1024 clamp to [0,0.5], 2048 clamp to [0.5,1].
+ * Clamp cases use a depth offset of 0.5 to cross the viewport bounds. Flags may be combined.
+ * Defaults sweep every layout and compare with separate and combined cases, twice.
+ * The host predicts color, depth, stencil, occlusion, and per-pixel atomic results. Run with
  * PANVK_G2_ZS_EXP=0 and 1. Mode 2 is an unsafe negative control and should fail.
  */
 #define VK_NO_PROTOTYPES
@@ -34,15 +35,22 @@
    F(vkCmdEndRenderPass) F(vkCmdBindPipeline) F(vkCmdPushConstants) F(vkCmdDraw) \
    F(vkCmdCopyImageToBuffer) F(vkCreateFence) F(vkResetFences) F(vkQueueSubmit) F(vkWaitForFences) \
    F(vkCreateQueryPool) F(vkCmdResetQueryPool) F(vkCmdBeginQuery) F(vkCmdEndQuery) F(vkGetQueryPoolResults)
+/* The SSBO is also present in the layout used by shaders without side effects. */
+#define DESCRIPTOR_FUNCS(F) \
+   F(vkCreateDescriptorSetLayout) F(vkCreateDescriptorPool) F(vkAllocateDescriptorSets) \
+   F(vkUpdateDescriptorSets) F(vkCmdBindDescriptorSets)
 #define F(n) static PFN_##n n;
 DEVICE_FUNCS(F)
+DESCRIPTOR_FUNCS(F)
 #undef F
 
 static VkDevice device;
 static VkPhysicalDeviceMemoryProperties mp;
 static VkPipelineLayout layout;
 static VkRenderPass passes[2];
-static VkShaderModule shaders[6];
+static VkShaderModule shaders[10];
+
+#define CLAMP_FLAGS (512u | 1024u | 2048u)
 
 struct params { uint32_t seed, discard_enabled; };
 
@@ -86,6 +94,10 @@ pipeline(unsigned shader, VkCompareOp op, unsigned flags)
       .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
       .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
    VkViewport viewport = {0, 0, W, H, 0, 1};
+   if (flags & CLAMP_FLAGS) {
+      viewport.minDepth = flags & 1024 ? 0.0f : flags & 2048 ? 0.5f : 0.25f;
+      viewport.maxDepth = flags & 1024 ? 0.5f : flags & 2048 ? 1.0f : 0.75f;
+   }
    VkRect2D scissor = {{0, 0}, {W, H}};
    VkPipelineViewportStateCreateInfo vp = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
@@ -93,6 +105,7 @@ pipeline(unsigned shader, VkCompareOp op, unsigned flags)
    VkPipelineRasterizationStateCreateInfo raster = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
       .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE,
+      .depthClampEnable = (flags & CLAMP_FLAGS) != 0,
       .depthBiasEnable = (flags & 16) != 0, .lineWidth = 1};
    VkPipelineMultisampleStateCreateInfo ms = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
@@ -129,9 +142,10 @@ main(int argc, char **argv)
    const int only_compare = argc > 3 ? atoi(argv[3]) : -1;
    const int only_flags = argc > 4 ? atoi(argv[4]) : -1;
    const int iterations = argc > 5 ? atoi(argv[5]) : 2;
-   const unsigned flags_list[] = {0, 1, 2, 4, 8, 16, 32, 64, 128, 6, 10, 66};
+   const unsigned flags_list[] = {0, 1, 2, 4, 8, 16, 32, 64, 128, 6, 10, 66,
+      256, 258, 260, 264, 288, 320, 512, 1024, 2048, 514, 1026, 2050, 768, 1280, 2304};
    if (only_layout < -1 || only_layout > 3 || only_compare < -1 || only_compare > 7 ||
-       only_flags < -1 || only_flags > 255 || iterations < 1 || iterations > 100) return 2;
+       only_flags < -1 || only_flags > 4095 || iterations < 1 || iterations > 100) return 2;
 
    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
    if (!library) { fprintf(stderr, "%s\n", dlerror()); return 1; }
@@ -172,6 +186,8 @@ main(int argc, char **argv)
    VkPhysicalDeviceFeatures supported, enabled = {0};
    vkGetPhysicalDeviceFeatures(physical, &supported);
    enabled.occlusionQueryPrecise = supported.occlusionQueryPrecise;
+   enabled.fragmentStoresAndAtomics = supported.fragmentStoresAndAtomics;
+   enabled.depthClamp = supported.depthClamp;
    VkFormatProperties fp;
    vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_D32_SFLOAT_S8_UINT, &fp);
    if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) ||
@@ -196,6 +212,7 @@ main(int argc, char **argv)
    CHECK(vkCreateDevice(physical, &di, NULL, &device));
 #define F(n) n = (PFN_##n)vkGetDeviceProcAddr(device, #n); if (!n) return 1;
    DEVICE_FUNCS(F)
+   DESCRIPTOR_FUNCS(F)
 #undef F
    VkQueue queue;
    vkGetDeviceQueue(device, family, 0, &queue);
@@ -225,8 +242,11 @@ main(int argc, char **argv)
          .subresourceRange = {aspects[i], 0, 1, 0, 1}};
       CHECK(vkCreateImageView(device, &vi, NULL, &views[i]));
    }
+   const VkDeviceSize alignment = props.limits.minStorageBufferOffsetAlignment;
+   const VkDeviceSize hit_offset = ((PIXELS * 9 + alignment - 1) / alignment) * alignment;
    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-      .size = PIXELS * 9, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+      .size = hit_offset + PIXELS * sizeof(uint32_t),
+      .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
    VkBuffer buffer;
    CHECK(vkCreateBuffer(device, &bi, NULL, &buffer));
    VkMemoryRequirements req;
@@ -265,14 +285,37 @@ main(int argc, char **argv)
    VkFramebuffer framebuffer;
    CHECK(vkCreateFramebuffer(device, &fi, NULL, &framebuffer));
    VkPushConstantRange push = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(struct params)};
+   VkDescriptorSetLayoutBinding binding = {.binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT};
+   VkDescriptorSetLayoutCreateInfo dli = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+      .bindingCount = 1, .pBindings = &binding};
+   VkDescriptorSetLayout descriptor_layout;
+   CHECK(vkCreateDescriptorSetLayout(device, &dli, NULL, &descriptor_layout));
+   VkDescriptorPoolSize pool_size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+   VkDescriptorPoolCreateInfo dpi = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+      .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &pool_size};
+   VkDescriptorPool descriptor_pool;
+   CHECK(vkCreateDescriptorPool(device, &dpi, NULL, &descriptor_pool));
+   VkDescriptorSetAllocateInfo dai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      .descriptorPool = descriptor_pool, .descriptorSetCount = 1, .pSetLayouts = &descriptor_layout};
+   VkDescriptorSet descriptor;
+   CHECK(vkAllocateDescriptorSets(device, &dai, &descriptor));
+   VkDescriptorBufferInfo dbi = {.buffer = buffer, .offset = hit_offset, .range = PIXELS * sizeof(uint32_t)};
+   VkWriteDescriptorSet write = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      .dstSet = descriptor, .dstBinding = 0, .descriptorCount = 1,
+      .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &dbi};
+   vkUpdateDescriptorSets(device, 1, &write, 0, NULL);
    VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+      .setLayoutCount = 1, .pSetLayouts = &descriptor_layout,
       .pushConstantRangeCount = 1, .pPushConstantRanges = &push};
    CHECK(vkCreatePipelineLayout(device, &li, NULL, &layout));
    const uint32_t *codes[] = {zs_vert_spv, zs_prepare_spv,
-      zs_frag0_spv, zs_frag1_spv, zs_frag2_spv, zs_frag3_spv};
+      zs_frag0_spv, zs_frag1_spv, zs_frag2_spv, zs_frag3_spv,
+      zs_sidefx0_spv, zs_sidefx1_spv, zs_sidefx2_spv, zs_sidefx3_spv};
    const size_t sizes[] = {sizeof(zs_vert_spv), sizeof(zs_prepare_spv),
-      sizeof(zs_frag0_spv), sizeof(zs_frag1_spv), sizeof(zs_frag2_spv), sizeof(zs_frag3_spv)};
-   for (unsigned i = 0; i < 6; i++) {
+      sizeof(zs_frag0_spv), sizeof(zs_frag1_spv), sizeof(zs_frag2_spv), sizeof(zs_frag3_spv),
+      sizeof(zs_sidefx0_spv), sizeof(zs_sidefx1_spv), sizeof(zs_sidefx2_spv), sizeof(zs_sidefx3_spv)};
+   for (unsigned i = 0; i < sizeof(shaders) / sizeof(shaders[0]); i++) {
       VkShaderModuleCreateInfo smi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
          .codeSize = sizes[i], .pCode = codes[i]};
       CHECK(vkCreateShaderModule(device, &smi, NULL, &shaders[i]));
@@ -293,7 +336,7 @@ main(int argc, char **argv)
       .queryType = VK_QUERY_TYPE_OCCLUSION, .queryCount = 1};
    VkQueryPool query_pool;
    CHECK(vkCreateQueryPool(device, &qci, NULL, &query_pool));
-   unsigned cases = 0, failed = 0;
+   unsigned cases = 0, failed = 0, skipped = 0;
    uint64_t mismatches = 0;
    for (int depth_layout = 0; depth_layout < 4; depth_layout++) {
       if (only_layout != -1 && only_layout != depth_layout) continue;
@@ -302,9 +345,17 @@ main(int argc, char **argv)
          const unsigned flag_count = only_flags < 0 ? sizeof(flags_list) / sizeof(flags_list[0]) : 1;
          for (unsigned fc = 0; fc < flag_count; fc++) {
             const unsigned flags = only_flags < 0 ? flags_list[fc] : (unsigned)only_flags;
-            VkPipeline test = pipeline(2 + depth_layout, cmp, flags);
+            if (((flags & 256) && !enabled.fragmentStoresAndAtomics) ||
+                ((flags & CLAMP_FLAGS) && !enabled.depthClamp)) {
+               printf("ZS_SKIP layout=%d compare=%d flags=%u feature=%s\n", depth_layout, cmp, flags,
+                  (flags & 256) && !enabled.fragmentStoresAndAtomics ? "fragmentStoresAndAtomics" : "depthClamp");
+               skipped += iterations;
+               continue;
+            }
+            VkPipeline test = pipeline(2 + depth_layout + ((flags & 256) ? 4 : 0), cmp, flags);
             for (int iter = 0; iter < iterations; iter++) {
-               struct params p = {(uint32_t)iter, (flags & 2) != 0};
+               struct params p = {(uint32_t)iter, ((flags & 2) != 0) | ((flags & CLAMP_FLAGS) ? 2u : 0u)};
+               memset(mapped + hit_offset, 0, PIXELS * sizeof(uint32_t));
                CHECK(vkResetCommandBuffer(cmd, 0));
                VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
                CHECK(vkBeginCommandBuffer(cmd, &begin));
@@ -335,6 +386,7 @@ main(int argc, char **argv)
                rbi.renderPass = passes[1];
                vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, test);
+               vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &descriptor, 0, NULL);
                if (flags & 32)
                   vkCmdBeginQuery(cmd, query_pool, 0, enabled.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
                vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -350,9 +402,10 @@ main(int argc, char **argv)
                      .imageExtent = {W, H, 1}};
                   vkCmdCopyImageToBuffer(cmd, images[i != 0], VK_IMAGE_LAYOUT_GENERAL, buffer, 1, &copy);
                }
-               barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+               barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
                barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-               vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+               vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                    VK_PIPELINE_STAGE_HOST_BIT,
                                     0, 1, &barrier, 0, NULL, 0, NULL);
                CHECK(vkEndCommandBuffer(cmd));
                CHECK(vkResetFences(device, 1, &fence));
@@ -365,11 +418,16 @@ main(int argc, char **argv)
                   for (unsigned x = 0; x < W; x++) {
                      const unsigned i = y * W + x;
                      const float stored = (1 + (y + p.seed) % 3) * 0.25f;
-                     const float delta = ((x + p.seed) & 1) * 0.25f;
-                     float z = 0.5f;
+                     const float delta = ((x + p.seed) & 1) * ((flags & CLAMP_FLAGS) ? 0.5f : 0.25f);
+                     float z = flags & 1024 ? 0.25f : flags & 2048 ? 0.75f : 0.5f;
                      if (depth_layout == 2) z += delta;
                      else if (depth_layout == 3) z -= delta;
                      else if (depth_layout == 0) z += ((x + p.seed) & 2) ? -delta : delta;
+                     if (flags & CLAMP_FLAGS) {
+                        const float lo = flags & 1024 ? 0.0f : flags & 2048 ? 0.5f : 0.25f;
+                        const float hi = flags & 1024 ? 0.5f : flags & 2048 ? 1.0f : 0.75f;
+                        z = z < lo ? lo : z > hi ? hi : z;
+                     }
                      const int discarded = (flags & 2) && ((x + y + p.seed) & 3) == 0;
                      const int zpass = (flags & 128) || compare(cmp, z, stored);
                      const int survives = !discarded && !(flags & 8) && zpass;
@@ -380,12 +438,14 @@ main(int argc, char **argv)
                      const uint32_t got_color = ((const uint32_t *)mapped)[i];
                      const float got_depth = ((const float *)(mapped + PIXELS * 4))[i];
                      const uint8_t got_stencil = mapped[PIXELS * 8 + i];
+                     const uint32_t got_hits = ((const uint32_t *)(mapped + hit_offset))[i];
+                     const uint32_t hits = (flags & 256) != 0;
                      passed += survives;
-                     if (color != got_color || depth != got_depth || stencil != got_stencil) {
+                     if (color != got_color || depth != got_depth || stencil != got_stencil || hits != got_hits) {
                         if (!bad)
                            fprintf(stderr, "ZS_MISMATCH layout=%d compare=%d flags=%u iter=%d x=%u y=%u "
-                              "color=%08x/%08x depth=%f/%f stencil=%u/%u\n", depth_layout, cmp, flags,
-                              iter, x, y, got_color, color, got_depth, depth, got_stencil, stencil);
+                              "color=%08x/%08x depth=%f/%f stencil=%u/%u hits=%u/%u\n", depth_layout, cmp, flags,
+                              iter, x, y, got_color, color, got_depth, depth, got_stencil, stencil, got_hits, hits);
                         bad++;
                      }
                   }
@@ -409,7 +469,7 @@ main(int argc, char **argv)
          }
       }
    }
-   printf("ZS_RESULT dev=%s cases=%u failed=%u bad=%llu\n",
-      props.deviceName, cases, failed, (unsigned long long)mismatches);
+   printf("ZS_RESULT dev=%s cases=%u failed=%u bad=%llu skipped=%u\n",
+      props.deviceName, cases, failed, (unsigned long long)mismatches, skipped);
    return failed != 0;
 }

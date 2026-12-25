@@ -7,6 +7,9 @@ layout(depth_greater) out float gl_FragDepth;
 layout(depth_less) out float gl_FragDepth;
 #endif
 layout(push_constant) uniform Params { uint seed; uint discard_enabled; } pc;
+#ifdef SIDE_EFFECTS
+layout(set = 0, binding = 0, std430) buffer Hits { uint hits[]; } side_effects;
+#endif
 layout(location = 0) out uint color;
 void main()
 {
@@ -16,9 +19,13 @@ void main()
    gl_FragDepth = float(1u + ((p.y + pc.seed) % 3u)) * 0.25;
    color = 0u;
 #else
-   if (pc.discard_enabled != 0u && ((p.x + p.y + pc.seed) & 3u) == 0u)
+#ifdef SIDE_EFFECTS
+   atomicAdd(side_effects.hits[p.y * 64u + p.x], 1u);
+#endif
+   if ((pc.discard_enabled & 1u) != 0u && ((p.x + p.y + pc.seed) & 3u) == 0u)
       discard;
-   float delta = float((p.x + pc.seed) & 1u) * 0.25;
+   float delta = float((p.x + pc.seed) & 1u) *
+                 ((pc.discard_enabled & 2u) != 0u ? 0.5 : 0.25);
 #if DEPTH_LAYOUT == 1
    gl_FragDepth = gl_FragCoord.z;
 #elif DEPTH_LAYOUT == 2

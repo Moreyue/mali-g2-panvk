@@ -34,7 +34,7 @@ Policy marker: biblioklept
 | HSR 预处理 | `PANVK_G2_HSR`（0） | TOTK 比不开慢（20.73 / 20.43，2.2）。LOR 无收益，+10% 为噪声 | 2.2、2.23 |
 | HSR 对有 discard 的片元 | `PANVK_G2_HSR_DISCARD`（0） | 剔除约 3.9 万图元，但 GPU_ACTIVE +9–12%，帧率无收益 | 2.23 |
 | ZS 深度预载模式 | `PANVK_G2_ZS_PRELOAD`（**1**，2.55 起） | 计数器的 quad 和线程减少，帧率不变（LOR 28.10 / 29.80 对 28.22 / 28.52，2.12）。DDR 锁频重测设 1：每帧 GPU_ACTIVE −4.8%，片元线程、quad、late-ZS 测试数都落在原厂值上（2.27） | 2.12、2.27 |
-| 写深度 shader 保留 early kill | `PANVK_G2_ZS_EXP`（0） | 值 1 在 Tiny Glade 重视角减少约 31% 片元线程，值 2 会出错 | 2.72 §16、§17 |
+| 写深度 shader 保留 early kill | `PANVK_G2_ZS_EXP`（v15 Linux 1，Android 0） | exp439a 重视角短测值 1 减少约 31% 片元线程。exp440a 收紧条件后尚未实机验证 | 2.72 §16–§18 |
 | push constant 指针常量预载进 FAU | `PAN_G2_BDA_PUSH`（**5**，2.55 起；7 加顶点，2.69 测过无额外收益） | 锁 DDR 后 `=5` 是 −7.1%（LS 读 59 → 23 M，片元 −9%，tiler +0.44 M），两个构建上重复。2.19 的三个问题修了两个（旧值、分支外读取，2.37），每 draw 重拷没动，默认关。原厂对应的做法是 pilot 程序（2.27） | 2.13、2.27、2.28、2.29、2.37 |
 | `x * frag_w * (1/frag_w)` 折成 `x` | `PAN_G2_FOLD_FRAG_W`（**1**，2.61 起） | TOTK 每 quad `GPU_ACTIVE` −2.2%，指令 −4.4%，FMA −8.3%；LOR 的 shader 不命中 | 2.61 |
 | 三输入按位逻辑按真值表重建 | `PAN_G2_LUT3`（**1**，2.61 起） | TOTK CVT −2%，时间在噪声内；逐位精确，回放里没有变长的 | 2.61 |
@@ -161,7 +161,7 @@ Android 上的属性名由环境变量名转换而来：全部小写，`_` 换�
 | `PANVK_G2_CRC_ALIAS` | **1**（exp369 起） | 和别的图像或缓冲共用内存的图像不靠 CRC 省写回：后绑定的一开始就没有 CRC 表，先绑定的照常写和作废、只是不再读（exp370 起，已录好的命令缓冲也对）。0：旧做法，共用内存的 render target 会留下别人的画面（`vulkan_alias`，2.70 §49） |
 | `PANVK_G2_AFBC_STORAGE` | **3**（exp409 起；之前是 0） | 带 storage 用途的颜色目标怎么压缩。Eden 等 yuzu 系模拟器给几乎所有颜色目标都加这个用途，驱动原来因此不用 AFBC。2：照样压缩，第一次写 storage 描述符时另分配一份不压缩的内存，把内容转过去，之后不再压缩（exp409 及以前在每张图像后面都预留这份内存）；只适合边录命令边写描述符的程序。3：只对引擎名是 `yuzu Emulator` 的程序按 2 做，并且记住被写过的尺寸和格式，之后同样的图像一开始就不压缩。0：不压缩。1：只用来估价，往压缩图像的 storage 写入会丢掉。只管 2D、单层、单 mip、单采样、不小于 128×128 的图像。它按线程认“谁写的描述符”，所以 2 生效时不建录制线程（`PANVK_G2_RECORD_THREAD` 设成什么都一样，日志里有 `panvk record: off, afbc.storage is on`）。卡比热机整机功耗 8.9 → 7.7 W（2.70 §54） |
 | `PANVK_G2_CRC_INTERSECT` | **1**（2.69 §46 起） | 1 时 `force_clean_tile` 不再因为有 CRC 把 INTERSECT 改成 ALWAYS（去掉 `has_crc` 项）；只和 `PANVK_G2_AFBC_CRC=1`、`PANVK_G2_CRC_BPP=8` 一起开才有意义。2.69 起默认开。上机结果见 2.43 A |
-| `PANVK_G2_ZS_EXP` | 0 | 写深度的 shader 提前剔除，深度仍在片元着色后更新。位 0 只在深度不变或声明的保守深度方向与比较匹配等条件下生效，排除多重采样、深度偏移、遮挡查询、着色器全局写入及模板失败时有写入等情况。位 1 强制提前剔除，**会出错**，仅用作负对照（2.72 §16、§17） |
+| `PANVK_G2_ZS_EXP` | v15 Linux 1，Android 0（exp440a 起） | 位 0 允许写深度的片元着色器提前剔除，深度仍在着色后更新。要求深度不变或声明的保守深度方向与比较匹配，有深度附件、开深度测试和裁剪、单采样。深度边界测试、深度偏移、深度钳制、保守光栅化、遮挡查询、着色器全局写入、模板测试或深度测试失败时修改模板等情况均回退。位 1 强制提前剔除，**会出错**，仅用作负对照（2.72 §16–§18） |
 | `PANVK_G2_ZS_PRELOAD` | **1**（2.55 起） | ZS 预载 frame shader 的模式：0 `PREPASS_ALWAYS`（默认），1 `PREPASS_INTERSECT`，2 `INTERSECT`（2.12）。开 HSR 时 2 会画错（2.69 §31） |
 | `PANVK_G2_ZS_PRE_HSR` | 0 | 位 0：深度预载 DCD 设 HSR 可被剔除、late 更新、z_write_or_stencil（照原厂合成抓帧）；TOTK 开 HSR 时无变化（2.69 §32） |
 | `PANVK_G2_SKIP_OPS` | 0 | **不安全，只测量**。位 0 丢掉 `vkCmdClearAttachments`，位 1 丢掉写 AFBC 的 `vkCmdCopyImage2`（2.12） |
