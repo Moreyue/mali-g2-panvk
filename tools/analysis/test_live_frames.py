@@ -27,6 +27,8 @@ class LiveFramesTest(unittest.TestCase):
             for t in range(1000, 1900, 10):
                 row = [t, t+10] + [0]*512
                 row[6], row[34], row[35], row[51] = 100, 50, 10, 2
+                row[395], row[397], row[400] = 21, 93, 52
+                row[436], row[437], row[499] = 23, 38, 17
                 f.write(live.RECORD.pack(*row))
         (self.d / "perf.log").write_text("90 samples, 0 lost")
 
@@ -37,6 +39,10 @@ class LiveFramesTest(unittest.TestCase):
         self.assertEqual([r["intervals"] for r in result["runs"]], [8]*8)
         self.assertEqual(result["medians"][0]["gpu_per_frame"], 100)
         self.assertEqual(result["medians"][1]["compute_per_frame"], 50)
+        for name, value in (("fragment_warps", 21), ("raster_quads", 93),
+                            ("early_zs_killed_quads", 52), ("vary_stalled", 17),
+                            ("vary_slots_32", 23), ("vary_slots_16", 38)):
+            self.assertEqual(result["medians"][1][name + "_per_frame"], value)
 
     def test_switched_layer(self):
         (self.win / "list").write_text("game#1\ngame#2\n")
