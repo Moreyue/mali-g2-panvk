@@ -1,12 +1,12 @@
-"""CPU reference for word_math.comp, 64 workgroups of 64 invocations."""
+"""CPU references for word_math.comp and word_mix.comp, 64 threads per group."""
+import argparse
 from pathlib import Path
 import struct
-import sys
 
 
-def reference():
+def reference(groups=64):
     mask = (1 << 32) - 1
-    for i in range(4096):
+    for i in range(groups * 64):
         x = ((i ^ 0x5a5a) * 0x9e3779b9 & mask) ^ 0xb9e16a53
         y = ((i + 17) * 0x85ebca6b & mask) ^ 0xa61b433b
         a, b, c, d = x % 65536, x // 65536, y % 65536, y // 65536
@@ -25,5 +25,29 @@ def reference():
         yield struct.pack("<32I", *(value & mask for value in values))
 
 
+def mix(groups=64):
+    mask = (1 << 32) - 1
+    for i in range(groups * 64):
+        x = (i * 1664525 ^ 0x97c8af31) & mask
+        y = (i * 22695477 ^ 0xe42b7815) & mask
+        for _ in range(64):
+            a, b = x * 1025 & mask, y * 9 & mask
+            a ^= a >> 6
+            b ^= b >> 11
+            c = (a % 65536) * (b // 65536)
+            d = (b % 65536) + (a // 65536)
+            x = (a * 32769 ^ (c + d)) & mask
+            y = (b * 129 ^ (c - d)) & mask
+        yield struct.pack("<2I", x, y)
+
+
 if __name__ == "__main__":
-    Path(sys.argv[1]).write_bytes(b"".join(reference()))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--mix", action="store_true")
+    parser.add_argument("--groups", type=int, default=64)
+    args = parser.parse_args()
+    if args.groups < 1:
+        parser.error("--groups must be positive")
+    generate = mix if args.mix else reference
+    args.output.write_bytes(b"".join(generate(args.groups)))

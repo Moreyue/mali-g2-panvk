@@ -1,0 +1,23 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) writeonly buffer Output {
+   uvec2 words[];
+};
+
+void main()
+{
+   uint i = gl_GlobalInvocationID.x;
+   uint x = (i * 1664525u) ^ 0x97c8af31u;
+   uint y = (i * 22695477u) ^ 0xe42b7815u;
+   for (uint step = 0u; step < 64u; ++step) {
+      uint a = x + (x << 10);
+      uint b = y + (y << 3);
+      a ^= a >> 6;
+      b ^= b >> 11;
+      uint c = (a & 65535u) * (b >> 16);
+      uint d = (b & 65535u) + (a >> 16);
+      x = (a + (a << 15)) ^ (c + d);
+      y = (b + (b << 7)) ^ (c - d);
+   }
+   words[i] = uvec2(x, y);
+}
