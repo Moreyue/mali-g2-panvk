@@ -1,4 +1,4 @@
-"""Exercise the v15 CSF grid emitter and local storage descriptors in a native Mesa build."""
+"""Exercise v15 dispatch, local storage and compute spill handling in a native Mesa build."""
 import argparse
 import json
 import os
@@ -11,16 +11,22 @@ import tempfile
 
 def build_test(build, exe, unit):
     entries = json.loads((build / "compile_commands.json").read_text())
-    entry = next(e for e in entries
-                 if f"libpanvk_v15.a.p/csf_panvk_vX_cmd_{unit}.c.o" in e["command"])
+    if unit == "bifrost":
+        entry = next(e for e in entries if e["file"].endswith("/bifrost_compile.c"))
+        libs = ["panfrost/compiler/bifrost/libpanfrost_bifrost.a", "util/libmesa_util.a",
+                "compiler/nir/libnir.a", "compiler/libcompiler.a"]
+    else:
+        entry = next(e for e in entries
+                     if f"libpanvk_v15.a.p/csf_panvk_vX_cmd_{unit}.c.o" in e["command"])
+        libs = ["panfrost/lib/libpan-arch-v15.a", "panfrost/lib/libpanfrost_lib.a",
+                "vulkan/runtime/libvulkan_runtime.a", "vulkan/runtime/libvulkan_lite_runtime.a",
+                "util/libmesa_util.a", "vulkan/util/libvulkan_util.a"]
     flags = shlex.split(entry["command"].split(" -MD ")[0])
     if "-c" in flags or "-o" in flags:
         raise ValueError("unrecognized Meson compile command")
-    libs = ["panfrost/lib/libpan-arch-v15.a", "panfrost/lib/libpanfrost_lib.a",
-            "vulkan/runtime/libvulkan_runtime.a", "vulkan/runtime/libvulkan_lite_runtime.a",
-            "util/libmesa_util.a", "vulkan/util/libvulkan_util.a"]
     source = Path(__file__).with_name(exe.name + ".c").resolve()
-    subprocess.run([*flags, "-DNDEBUG", "-fno-strict-aliasing", "-Wl,--gc-sections",
+    subprocess.run([*flags, "-DNDEBUG", "-fno-strict-aliasing", "-ffunction-sections",
+                    "-fdata-sections", "-Wl,--gc-sections",
                     "-o", exe, source, "-Wl,--start-group", *("src/" + f for f in libs),
                     "-Wl,--end-group", "-lm", "-lz", "-lzstd"], cwd=build, check=True)
 
@@ -40,6 +46,9 @@ def main():
         if not grids:
             p.error("no direct dispatches in the trace")
     with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "check_spill_runs"
+        build_test(args.build.resolve(), exe, "bifrost")
+        subprocess.run([exe], check=True)
         exe = Path(tmp) / "check_dispatch"
         build_test(args.build.resolve(), exe, "dispatch")
         for cfg in range(16):

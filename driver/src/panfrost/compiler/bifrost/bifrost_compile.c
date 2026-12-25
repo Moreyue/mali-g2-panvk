@@ -4957,12 +4957,13 @@ g2_drop_redundant_copies(bi_context *ctx)
    }
 }
 
+static const enum bi_opcode g2_tls_loads[] = {
+   BI_OPCODE_LOAD_I32, BI_OPCODE_LOAD_I64, BI_OPCODE_LOAD_I96, BI_OPCODE_LOAD_I128,
+};
+
 static void
 g2_merge_tls(bi_context *ctx)
 {
-   static const enum bi_opcode loads[] = {
-      BI_OPCODE_LOAD_I32, BI_OPCODE_LOAD_I64, BI_OPCODE_LOAD_I96, BI_OPCODE_LOAD_I128,
-   };
    static const enum bi_opcode stores[] = {
       BI_OPCODE_STORE_I32, BI_OPCODE_STORE_I64, BI_OPCODE_STORE_I96, BI_OPCODE_STORE_I128,
    };
@@ -4986,17 +4987,103 @@ g2_merge_tls(bi_context *ctx)
          }
 
          if (prev && I->nr_dests == prev->nr_dests &&
+             !((load ? prev->dest[0] : prev->src[0]).value & 1) &&
              (I->byte_offset >> 4) == (prev->byte_offset >> 4) &&
              I->byte_offset == prev->byte_offset + (int)count * 4 &&
              reg.value == (load ? prev->dest[0] : prev->src[0]).value + count) {
             count += words;
             assert(count <= 4);
-            prev->op = (load ? loads : stores)[count - 1];
+            prev->op = (load ? g2_tls_loads : stores)[count - 1];
             bi_remove_instruction(I);
          } else {
             prev = I;
             count = words;
          }
+      }
+   }
+}
+
+static void
+g2_merge_fill_run(bi_block *block, bi_instr *tail, uint64_t busy, unsigned limit)
+{
+   bi_instr *fill[4], *use[4];
+   unsigned count = 0, reg = 0;
+   bi_instr *alu = tail;
+   while (count < ARRAY_SIZE(fill) && alu->link.prev != &block->instructions) {
+      bi_instr *load = bi_prev_op(alu);
+      if (load->op != BI_OPCODE_LOAD_I32 || va_direct_tls_words(load) != 1 ||
+          load->dest[0].type != BI_INDEX_REGISTER ||
+          !bi_is_value_equiv(load->dest[0], bi_register(load->dest[0].value)))
+         break;
+
+      if (!count)
+         reg = load->dest[0].value;
+      if ((reg & 1) || load->dest[0].value != reg || reg + count >= limit ||
+          (count && load->byte_offset + 4 != fill[count - 1]->byte_offset) ||
+          (load->byte_offset & 15) + (count + 1) * 4 > 16)
+         break;
+
+      const struct va_opcode_info *op = &valhall_opcodes[alu->op];
+      if (op->unit > VA_UNIT_SFU || !op->has_dest || op->nr_staging_dests ||
+          op->nr_staging_srcs || op->nr_srcs != alu->nr_srcs ||
+          bi_get_opcode_props(alu)->message || bi_side_effects(alu) || bi_is_branch(alu) ||
+          alu->nr_dests != 1 || alu->dest[0].type != BI_INDEX_REGISTER ||
+          bi_count_write_registers(alu, 0) != 1 || alu->op == BI_OPCODE_MMUL_F32 ||
+          alu->op == BI_OPCODE_MMUL_V2F16 || alu->op == BI_OPCODE_MMUL_V4S8 ||
+          alu->op == BI_OPCODE_MMUL_V4U8)
+         break;
+
+      uint64_t read = bi_instr_read_mask(alu, false);
+      if (!(read & BITFIELD64_BIT(reg)))
+         break;
+      bi_foreach_src(alu, s) {
+         if (alu->src[s].type == BI_INDEX_REGISTER &&
+             (alu->src[s].offset || bi_count_read_registers(alu, s) != 1 ||
+              va_src_info(alu->op, s).size == VA_SIZE_64))
+            return;
+      }
+      busy |= bi_instr_write_mask(alu) | (read & ~BITFIELD64_BIT(reg));
+      if (busy & (BITFIELD64_MASK(count + 1) << reg))
+         break;
+
+      fill[count] = load;
+      use[count++] = alu;
+      if (load->link.prev == &block->instructions)
+         break;
+      alu = bi_prev_op(load);
+   }
+
+   if (count < 2)
+      return;
+   fill[count - 1]->op = g2_tls_loads[count - 1];
+   for (unsigned i = 0; i < count - 1; i++) {
+      bi_foreach_src(use[i], s) {
+         bi_index *src = &use[i]->src[s];
+         if (src->type == BI_INDEX_REGISTER && src->value == reg)
+            src->value += count - 1 - i;
+      }
+      bi_remove_instruction(fill[i]);
+   }
+}
+
+static void
+g2_merge_interleaved_fills(bi_context *ctx)
+{
+   uint64_t partial = 0;
+   bi_foreach_instr_global(ctx, I) {
+      bi_foreach_dest(I, d) {
+         if (I->dest[d].type == BI_INDEX_REGISTER && I->dest[d].swizzle != BI_SWIZZLE_H01)
+            partial |= bi_instr_write_mask(I);
+      }
+   }
+
+   bi_postra_liveness(ctx);
+   bi_foreach_block(ctx, block) {
+      uint64_t live = block->reg_live_out;
+      bi_foreach_instr_in_block_rev(block, I) {
+         if (I->link.prev != &block->instructions && bi_prev_op(I)->op == BI_OPCODE_LOAD_I32)
+            g2_merge_fill_run(block, I, live | partial, ctx->info.work_reg_count);
+         live = bi_postra_liveness_ins(live, I);
       }
    }
 }
@@ -5125,6 +5212,10 @@ bi_opt_post_ra(bi_context *ctx)
 
    if (ctx->g2_saved_spills && (pan_g2_spill() & BITFIELD_BIT(5)))
       g2_compact_spill_slots(ctx);
+
+   if (ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE && ctx->info.tls_size &&
+       (pan_g2_spill() & BITFIELD_BIT(6)))
+      g2_merge_interleaved_fills(ctx);
 
    if (ctx->arch == 15 && ctx->stage == MESA_SHADER_COMPUTE &&
        (pan_g2_gcm_vn() & BITFIELD_BIT(5)))

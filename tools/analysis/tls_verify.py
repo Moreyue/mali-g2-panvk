@@ -109,6 +109,8 @@ def check_widths(code):
         words = (end - start) // 4
         if start % 4 or start // 16 != (end - 1) // 16 or reg + words > 64:
             violations.append((pc, start, end, reg))
+        if words > 1 and reg % 2:
+            violations.append((pc, "unaligned staging register", reg))
         if ins[2].get("sr_count") != words:
             violations.append((pc, "staging count", ins[2].get("sr_count"), words))
     return violations
@@ -183,11 +185,14 @@ def self_test():
     assert not check_widths([tls("STORE", 128, 16, 60, 0)])
     assert check_widths([tls("STORE", 64, 12, 4, 0)])
     assert check_widths([tls("STORE", 128, 0, 61, 0)])
+    assert check_widths([tls("STORE", 96, 0, 3, 0)])
+    assert check_widths([tls("LOAD", 64, 0, 5, 0)])
+    assert not check_widths([tls("LOAD", 32, 0, 5, 0)])
     assert not check_waits([tls("STORE", 32, 0, 4, 0), tls("LOAD", 32, 4, 8, 1), end])[0]
     assert check_waits([tls("STORE", 32, 0, 4, 0), tls("STORE", 32, 0, 8, 1), end])[0]
     assert not check_waits([store, ("NOP", "", {"flow": 9}), load, end])[0]
     assert check_waits([store, load, ("NOP", "", {"flow": 1}), end])[0]
-    print("15 TLS comparison, boundary and dependency cases passed")
+    print("18 TLS comparison, boundary and dependency cases passed")
     def compact(old, new, size=16, extra=0):
         def encode(seq):
             return b"".join(struct.pack("<Q", i[2]["offset"] << 8) for i in seq)
